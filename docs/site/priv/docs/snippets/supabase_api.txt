@@ -1,0 +1,12 @@
+-module(tasknotes_api).
+-export([routes/0, list/1]).
+
+routes() ->
+    [{get, ~"/api/todos", [zev_supabase_web:require(#{auth => bearer})],
+        fun ?MODULE:list/1}].
+
+list(#{supabase := Supabase}) ->
+    case tasknotes_todos:list(Supabase) of
+        {ok, Page} -> zev_http:json(Page);
+        {error, _} -> zev_http:json(503, #{error => ~"Storage unavailable."})
+    end.

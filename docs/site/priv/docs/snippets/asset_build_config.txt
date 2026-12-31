@@ -1,0 +1,8 @@
+{
+  "imports": {
+    "esbuild": "npm:esbuild@0.28.2"
+  },
+  "tasks": {
+    "assets": "deno run --allow-read --allow-write=. --allow-env --allow-run scripts/build-assets.js"
+  }
+}

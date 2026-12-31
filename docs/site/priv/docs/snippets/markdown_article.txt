@@ -1,0 +1,17 @@
+# Welcome to the garden
+
+We grow **herbs**, share recipes, and write about what we learn.
+
+## Getting started
+
+- Choose a sunny spot.
+- Start with basil.
+- Water regularly.
+
+See https://garden.example/basil for growing tips.
+
+Template examples stay literal:
+
+```mustache
+{{data.name}} {{> card}}
+```

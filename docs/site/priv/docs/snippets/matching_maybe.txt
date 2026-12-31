@@ -1,0 +1,10 @@
+Assignment = fun(Profile) ->
+    maybe
+        {ok, Person} ?= maps:find(name, Profile),
+        {ok, Group} ?= maps:find(team, Profile),
+        {Person, Group}
+    else
+        error -> incomplete
+    end
+end.
+{Assignment(User), Assignment(#{name => ~"Sam"}), Assignment(#{})}.

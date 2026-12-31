@@ -1,0 +1,8 @@
+const helloButton = document.querySelector("#hello-button");
+const browserMessage = document.querySelector("#browser-message");
+
+if (helloButton && browserMessage) {
+  helloButton.addEventListener("click", () => {
+    browserMessage.textContent = "Hello from your browser!";
+  });
+}

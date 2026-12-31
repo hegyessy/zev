@@ -1,0 +1,12 @@
+{{#data.team}}
+<h1>{{name}}</h1>
+<p>{{description}}</p>
+<ul>
+  {{#members}}
+  <li>{{> components/member_card}}</li>
+  {{/members}}
+</ul>
+{{^members}}
+<p>No members yet. Check back soon.</p>
+{{/members}}
+{{/data.team}}

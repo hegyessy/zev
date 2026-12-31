@@ -1,0 +1,28 @@
+#!/usr/bin/env escript
+%% Repository documentation checks; independent of the framework build.
+-mode(compile).
+
+main(Args) ->
+    Root = filename:dirname(filename:dirname(filename:absname(escript:script_name()))),
+    try
+        {ok, zev_tooling, Beam} = compile:file(filename:join(Root, "scripts/zev_tooling.erl"), [binary]),
+        {module, zev_tooling} = code:load_binary(zev_tooling, "zev_tooling.erl", Beam),
+        {Command, Target} = case Args of
+            [] -> {["compile"], Root};
+            ["--root", Directory] -> {["compile"], filename:absname(Directory)};
+            ["--test"] -> {["eunit", "--module", "zev_check_docs_tests"], test};
+            _ -> error("Usage: escript scripts/check_docs [--root DIRECTORY | --test]")
+        end,
+        zev_tooling:load(Root, Command),
+        case Target of
+            test -> ok;
+            _ ->
+                #{pages := Pages, documents := Documents} = zev_check_docs:check(Target),
+                io:format("Passed: ~p site pages, displayed snippets, internal links, "
+                    "~p classified documents, and repository compatibility pointers.~n", [Pages, Documents])
+        end,
+        zev_tooling:complete()
+    catch Class:Reason ->
+        io:format(standard_error, "Documentation check failed: ~p:~tp~n", [Class, Reason]),
+        halt(1)
+    end.

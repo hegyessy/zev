@@ -1,0 +1,6 @@
+zev new tasknotes
+cd tasknotes
+bin/zev g resource todo title:text completed:boolean --path /todos \
+  --search title --display title --with-delete --dry-run
+bin/zev g resource todo title:text completed:boolean --path /todos \
+  --search title --display title --with-delete

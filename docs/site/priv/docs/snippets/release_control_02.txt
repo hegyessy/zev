@@ -1,0 +1,3 @@
+{vm_args, "config/vm.args"},
+{overlay, [{copy, "config/cookie.sh", "bin/hooks/cookie.sh"}]},
+{extended_start_script_hooks, [{pre_start, [{custom, "hooks/cookie.sh"}]}]},

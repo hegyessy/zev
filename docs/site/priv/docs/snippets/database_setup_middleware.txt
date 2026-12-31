@@ -1,0 +1,7 @@
+database() -> {zev_store, your_app_db:options()}.
+
+children() -> [zev_pool:child_spec(your_app_db, your_app_db:options())].
+
+config() ->
+    #{views => #{layout => ~"layouts/site"},
+      middleware => [fun your_app_db:assign/2]}.

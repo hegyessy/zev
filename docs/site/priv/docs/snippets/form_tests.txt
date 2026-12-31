@@ -1,0 +1,35 @@
+-module(fieldnotes_preferences_page_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+form_test() ->
+    {ok, _} = application:ensure_all_started(zev_csrf),
+    Settings = #{sessions => #{origin => ~"http://127.0.0.1:4000", development_http => true}},
+    zev_test:with_app(fieldnotes, Settings, fun(Client0) ->
+        {First, Client1} = zev_test:get(Client0, ~"/preferences"),
+        ?assertMatch(#{status := 200}, First),
+        Form = zev_test:form(First, ~"/preferences"),
+        Headers = #{~"origin" => ~"http://127.0.0.1:4000",
+            ~"content-type" => ~"application/x-www-form-urlencoded"},
+        %% Raw requests let us deliberately omit the hidden CSRF token.
+        {Forbidden, Client2} = zev_test:request(Client1, post, ~"/preferences",
+            #{headers => Headers, body => ~"name=Ada"}),
+        ?assertMatch(#{status := 403}, Forbidden),
+        {Invalid, Client3} = zev_test:submit(Client2, Form, #{~"name" => <<>>}),
+        ?assertMatch(#{status := 422}, Invalid),
+        ?assertNotEqual(nomatch, binary:match(zev_test:body(Invalid), ~"Enter a name")),
+        %% Browser decoding rejects malformed UTF-8 before the page runs.
+        #{fields := #{~"csrf" := Token}} = Form,
+        {Malformed, Client4} = zev_test:request(Client3, post, ~"/preferences",
+            #{headers => Headers, body => <<"csrf=", Token/binary, "&name=%FF">>}),
+        ?assertMatch(#{status := 400}, Malformed),
+        TooLong = <<"<", (binary:copy(~"x", 80))/binary, ">">>,
+        {Rejected, Client5} = zev_test:submit(Client4, Form, #{~"name" => TooLong}),
+        ?assertMatch(#{status := 422}, Rejected),
+        ?assertNotEqual(nomatch, binary:match(zev_test:body(Rejected),
+            <<"value=\"&lt;", (binary:copy(~"x", 80))/binary, "&gt;\"">>)),
+        {Saved, Client6} = zev_test:submit(Client5, Form, #{~"name" => ~"<Ada>"}),
+        ?assertMatch(#{status := 303, headers := #{~"location" := ~"/preferences"}}, Saved),
+        {Again, _Client7} = zev_test:follow(Client6, Saved, 1),
+        ?assertMatch(#{status := 200}, Again),
+        ?assertNotEqual(nomatch, binary:match(zev_test:body(Again), ~"value=\"&lt;Ada&gt;\""))
+    end).

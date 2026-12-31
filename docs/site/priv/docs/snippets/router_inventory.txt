@@ -1,0 +1,3 @@
+%% Continue with Router from the example above:
+zev_router:routes(Router).
+%% Returns: [{<<"GET">>, <<"/hello/:name">>, greeting}]

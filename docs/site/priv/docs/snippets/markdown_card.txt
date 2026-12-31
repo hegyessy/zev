@@ -1,0 +1,4 @@
+<article class="card">
+  <p class="eyebrow">{{data.label}}</p>
+  {{data.article}}
+</article>

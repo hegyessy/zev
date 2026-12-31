@@ -1,0 +1,11 @@
+<h1>todo records</h1>
+<form method="post" action="/logout">
+  <input type="hidden" name="csrf" value="{{state.csrf}}">
+  <button type="submit">Sign out</button>
+</form>
+<p><a href="/todos/new">Create a record</a></p>
+<ul>
+{{#data.members}}<li><a href="{{url}}">{{label}}</a></li>{{/data.members}}
+{{^data.members}}<li>No records yet.</li>{{/data.members}}
+</ul>
+{{#data.more}}<p>Showing the first 100 records. This example has no search or pagination.</p>{{/data.more}}

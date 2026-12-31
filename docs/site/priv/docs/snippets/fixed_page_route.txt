@@ -1,0 +1,1 @@
+{get, <<"/about">>, zev_view:page(<<"about">>, #{data => #{title => <<"about">>}})}

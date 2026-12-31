@@ -1,0 +1,147 @@
+-module(garden_content_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+pages_test() ->
+    {ok, _} = application:ensure_all_started(zev),
+    Marker = fun(Ctx, Next) -> zev_http:header(<<"x-guide">>, <<"active">>, Next(Ctx)) end,
+    App = zev:compile(garden, #{middleware => [Marker]}),
+    #{status := 200, body := Html, headers := Headers} = request(App, get, <<"/journal/welcome/">>),
+    ?assertEqual(<<"active">>, maps:get(<<"x-guide">>, Headers)),
+    contains(Html, <<"<title>Welcome to the garden</title>">>),
+    contains(Html, <<"{{data.name}} stays literal">>),
+    ?assertEqual(1, length(binary:matches(iolist_to_binary(Html), <<"<!doctype html>">>))),
+    ?assertEqual(Html, maps:get(body, request(App, head, <<"/journal/welcome/">>))),
+    [ ?assertMatch(#{status := 404}, request(App, get, Path)) || Path <-
+        [<<"/journal/missing">>, <<"/journal/about">>, <<"/journal/welcome-file">>,
+         <<"/notes/about">>]],
+    ?assertMatch(#{status := 405}, request(App, post, <<"/journal/welcome/">>)),
+    ?assertMatch(#{status := 400}, request(App, get, <<"/journal/%2e%2e">>)),
+    contains(maps:get(body, request(App, get, <<"/about">>)), <<"About this garden">>),
+    contains(maps:get(body, request(App, get, <<"/notes/reminder/">>)), <<"Garden note: reminder">>),
+    contains(maps:get(body, request(App, get, <<"/journal">>)), <<"href=\"/journal/welcome/\"">>),
+    %% A fixed template route and its equivalent page module share layout behavior.
+    Views = #{engine => mustache, layout => ~"layouts/site",
+        engines => #{mustache => {zev_mustache, zev_mustache:discover(views())}}},
+    Classic = zev_web:compile([{get, <<"/about">>, zev_view:page(garden_about_page)}],
+        [fun(Ctx, Next) -> Next(Ctx#{assets => #{prefix => <<"/static">>,
+            urls => #{<<"site.css">> => <<"/static/site.css">>}}}) end,
+         zev_view:middleware(Views)]),
+    ?assertEqual(maps:get(body, request(App, get, <<"/about">>)),
+        maps:get(body, request(Classic, get, <<"/about">>))).
+
+reload_test() ->
+    {ok, _} = application:ensure_all_started(zev),
+    {ok, _} = application:ensure_all_started(inets),
+    File = filename:join([views(), "articles", "welcome-file.md"]),
+    Added = filename:join([views(), "articles", "added.md"]),
+    {ok, Original} = file:read_file(File),
+    {ok, _} = zev:start(garden, #{port => 0, request_log => false}),
+    try
+        Port = zev:port(garden),
+        OldApp = zev:compile(garden),
+        ?assertMatch(#{status := 200}, request(Port, get, <<"/journal/welcome/">>)),
+        ok = file:write_file(File, binary:replace(Original, <<"slug: welcome">>, <<"slug: renamed">>)),
+        ok = file:write_file(Added, <<"---\ntitle: Added\n---\n# Added\n">>),
+        ok = zev:reload_resources(garden),
+        ?assertMatch(#{status := 404}, request(Port, get, <<"/journal/welcome/">>)),
+        ?assertMatch(#{status := 200}, request(Port, get, <<"/journal/renamed/">>)),
+        ?assertMatch(#{status := 200}, request(Port, get, <<"/journal/added/">>)),
+        contains(maps:get(body, request(Port, get, <<"/journal">>)), <<"/journal/renamed/">>),
+        contains(maps:get(body, request(OldApp, get, <<"/journal">>)), <<"/journal/welcome/">>),
+        %% Duplicate public slugs fail the whole reload, preserving pages AND listing.
+        Paths = [<<"/journal">>, <<"/journal/renamed/">>, <<"/journal/added/">>],
+        Working = responses(Port, Paths),
+        ok = file:write_file(Added, <<"---\nslug: renamed\n---\n# Duplicate\n">>),
+        ?assertMatch({error, _}, zev:reload_resources(garden)),
+        ?assertEqual(Working, responses(Port, Paths)),
+        ok = file:write_file(Added, <<"---\ntitle: [invalid\n---\n">>),
+        ?assertMatch({error, _}, zev:reload_resources(garden)),
+        ?assertEqual(Working, responses(Port, Paths)),
+        %% Removing a source and making the remaining article a draft removes both.
+        ok = file:delete(Added),
+        ok = file:write_file(File, binary:replace(Original, <<"draft: false">>, <<"draft: true">>)),
+        ok = zev:reload_resources(garden),
+        ?assertMatch(#{status := 404}, request(Port, get, <<"/journal/renamed/">>)),
+        ?assertMatch(#{status := 404}, request(Port, get, <<"/journal/welcome/">>)),
+        ?assertMatch(#{status := 404}, request(Port, get, <<"/journal/added/">>)),
+        ?assertEqual(nomatch, binary:match(iolist_to_binary(maps:get(body,
+            request(Port, get, <<"/journal">>))), <<"/journal/welcome/">>)),
+        ok = file:write_file(File, Original),
+        ok = zev:reload_resources(garden),
+        ?assertMatch(#{status := 200}, request(Port, get, <<"/journal/welcome/">>)),
+        ?assertMatch(#{status := 200}, request(OldApp, get, <<"/journal/welcome/">>))
+    after
+        zev:stop(garden), file:write_file(File, Original), file:delete(Added)
+    end.
+
+bundle_reload_test() ->
+    {ok, _} = application:ensure_all_started(zev),
+    {ok, _} = application:ensure_all_started(inets),
+    Folder = filename:join([views(), "articles", "my-trip"]),
+    File = filename:join(Folder, "my-trip.md"),
+    Photo = filename:join(Folder, "photo-1.png"),
+    Duplicate = filename:join(Folder, "index.md"),
+    Unrelated = filename:join(views(), "unrelated.md"),
+    {ok, Original} = file:read_file(File), {ok, Image} = file:read_file(Photo),
+    %% The article renderer must not load Markdown outside its configured folder.
+    ok = file:write_file(Unrelated, <<"---\ninvalid: [unterminated">>),
+    {ok, _} = zev:start(garden, #{port => 0, request_log => false}),
+    try
+        Port = zev:port(garden),
+        OldApp = zev:compile(garden),
+        ?assertMatch(#{status := 308, headers := #{<<"location">> := <<"/journal/my-trip/">>}},
+            request(Port, get, <<"/journal/my-trip">>)),
+        ?assertMatch(#{status := 200, body := Image},
+            request(Port, get, <<"/journal/my-trip/photo-1.png">>)),
+        contains(maps:get(body, request(Port, get, <<"/journal/my-trip/">>)), <<"src=\"photo-1.png\"">>),
+        ?assertMatch(#{status := 404}, request(Port, get, <<"/journal/my-trip/my-trip.md">>)),
+        %% An overridden slug carries all images with it without rewriting Markdown.
+        Renamed = binary:replace(Original, <<"title: My trip">>, <<"title: My trip\nslug: mountain-trip">>),
+        ok = file:write_file(File, Renamed),
+        ok = file:write_file(Photo, <<Image/binary, "changed">>),
+        ok = zev:reload_resources(garden),
+        ?assertMatch(#{status := 404}, request(Port, get, <<"/journal/my-trip/photo-1.png">>)),
+        Changed = <<Image/binary, "changed">>,
+        ?assertMatch(#{status := 200, body := Changed},
+            request(Port, get, <<"/journal/mountain-trip/photo-1.png">>)),
+        ?assertMatch(#{body := Image}, request(OldApp, get, <<"/journal/my-trip/photo-1.png">>)),
+        Paths = [<<"/journal">>, <<"/journal/mountain-trip/">>,
+            <<"/journal/mountain-trip/photo-1.png">>],
+        Working = responses(Port, Paths),
+        ok = file:write_file(Duplicate, <<"# Ambiguous article">>),
+        ?assertMatch({error, _}, zev:reload_resources(garden)),
+        ?assertEqual(Working, responses(Port, Paths)),
+        ok = file:delete(Duplicate),
+        ok = file:write_file(File, binary:replace(Renamed, <<"draft: false">>, <<"draft: true">>)),
+        ok = zev:reload_resources(garden),
+        ?assertMatch(#{status := 404}, request(Port, get, <<"/journal/mountain-trip/">>)),
+        ?assertMatch(#{status := 404}, request(Port, get, <<"/journal/mountain-trip/photo-1.png">>)),
+        %% Deleting just an image removes it, while the article remains published.
+        ok = file:write_file(File, Original), ok = file:delete(Photo),
+        ok = zev:reload_resources(garden),
+        ?assertMatch(#{status := 200}, request(Port, get, <<"/journal/my-trip/">>)),
+        ?assertMatch(#{status := 404}, request(Port, get, <<"/journal/my-trip/photo-1.png">>)),
+        %% Deleting the document unpublishes its remaining images as well.
+        ok = file:delete(File), ok = zev:reload_resources(garden),
+        ?assertMatch(#{status := 404}, request(Port, get, <<"/journal/my-trip/photo-2.png">>)),
+        ok = file:write_file(File, Original), ok = file:write_file(Photo, Image),
+        ok = zev:reload_resources(garden),
+        ?assertMatch(#{status := 200, body := Image},
+            request(Port, get, <<"/journal/my-trip/photo-1.png">>))
+    after
+        zev:stop(garden), file:write_file(File, Original), file:write_file(Photo, Image),
+        file:delete(Duplicate), file:delete(Unrelated)
+    end.
+
+views() -> filename:join(code:priv_dir(garden), "views").
+%% Compare observable responses; HTTP headers such as Date can change between calls.
+responses(Port, Paths) ->
+    [maps:with([status, body], request(Port, get, Path)) || Path <- Paths].
+request(Port, Method, Path) when is_integer(Port) ->
+    Url = "http://127.0.0.1:" ++ integer_to_list(Port) ++ binary_to_list(Path),
+    {ok, {{_, Status, _}, Headers, Body}} = httpc:request(Method, {Url, []},
+        [{timeout, 5000}, {autoredirect, false}], [{body_format, binary}]),
+    #{status => Status, body => Body, headers => maps:from_list(
+        [{list_to_binary(Name), list_to_binary(Value)} || {Name, Value} <- Headers])};
+request(App, Method, Path) -> zev_web:handle(App, zev_web:request(Method, Path)).
+contains(Body, Text) -> ?assertNotEqual(nomatch, binary:match(iolist_to_binary(Body), Text)).

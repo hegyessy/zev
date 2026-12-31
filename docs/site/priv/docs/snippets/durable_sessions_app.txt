@@ -1,0 +1,24 @@
+-module(durable_preferences).
+-behaviour(zev_app).
+-export([config/0, children/0, routes/0, forget/1]).
+
+config() ->
+    Port = zev_env:integer("PORT", 4002),
+    Suffix = integer_to_binary(Port),
+    #{port => Port, ip => {127, 0, 0, 1}, views => false, static => false,
+      sessions => #{store => {zev_session_mnesia, preference_sessions},
+          namespace => <<"durable_preferences">>, development_http => true,
+          origin => <<"http://127.0.0.1:", Suffix/binary>>,
+          origins => [<<"http://localhost:", Suffix/binary>>]}}.
+
+children() ->
+    [zev_session_mnesia:child_spec(#{table => preference_sessions})].
+
+routes() ->
+    Browser = [zev:browser()],
+    Page = zev_view:page(durable_preferences_page),
+    [{get, <<"/">>, Browser, Page},
+     {post, <<"/">>, Browser, Page},
+     {post, <<"/forget">>, Browser, fun forget/1}].
+
+forget(_) -> zev_session:clear(zev_http:redirect(<<"/">>)).

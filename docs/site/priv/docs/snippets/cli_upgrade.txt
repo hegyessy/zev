@@ -1,0 +1,2 @@
+bin/zev upgrade --dry-run
+bin/zev upgrade

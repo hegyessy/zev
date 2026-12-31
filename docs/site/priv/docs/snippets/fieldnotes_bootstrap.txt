@@ -1,0 +1,2 @@
+zev new fieldnotes
+cd fieldnotes

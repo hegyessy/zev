@@ -1,0 +1,36 @@
+.world #map { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(19rem,1fr); gap:clamp(1.1rem,4vw,4rem); align-items:center }
+.world .sea { display:grid; grid-template-columns:repeat(8,1fr); grid-template-rows:repeat(8,1fr); aspect-ratio:1; background:radial-gradient(ellipse at 25% 15%,#ceeede,transparent 58%),linear-gradient(150deg,#a8e2d1,#73bfbd); border:1px solid #449793; border-radius:1rem; overflow:hidden }
+.world .sea span { display:grid; position:relative; place-items:center; box-shadow:inset 0 0 0 .5px #246c692b }
+.world .sea span::before,.world .sea span::after { content:""; position:absolute }
+.world .wave::before { width:35%; height:10%; border-radius:50%; border-bottom:2px solid #fff9; box-shadow:0 5px 0 -1px #fff8 }
+.world .islet::before { width:70%; height:49%; border-radius:45% 55% 40% 65%; background:#f7d492; box-shadow:0 0 0 5px #fffb,0 0 0 12px #fffae52b; transform:rotate(-21deg) }
+.world .islet::after { width:24%; height:27%; border-radius:50%; background:#34876a; box-shadow:.5rem .12rem #22654f,-.3rem .2rem #489d65; top:30% }
+.world .own,.world .peer { --sail:#17605d; background:#ffffff35 }
+.world .own { --sail:#f45c1e; background:#fff8d2; box-shadow:inset 0 0 0 2px #f45c1e !important }
+.world .own::before,.world .peer::before { width:74%; height:65%; background:linear-gradient(90deg,var(--sail) 45%,#fffef5 45%); clip-path:polygon(40% 2%,40% 100%,0 100%,40% 2%,48% 2%,100% 100%,48% 100%,48% 2%); top:4% }
+.world .own::after,.world .peer::after { width:83%; height:17%; background:var(--ink); bottom:11%; clip-path:polygon(0 0,100% 0,83% 100%,17% 100%) }
+.world .sea strong { position:absolute; z-index:1; top:0; right:0; padding:1px 4px; background:var(--ink); color:white; border-radius:.6rem; font:700 clamp(.68rem,1.4vw,.85rem)/1.4 system-ui }
+.world .helm { display:grid; gap:1.35rem }
+.world .helm p { margin:.35rem 0 0; color:var(--muted); line-height:1.45 }
+.world .sea-log strong { font:700 .8rem/1.3 ui-monospace,monospace; text-transform:uppercase; letter-spacing:.1em; color:var(--green) }
+.world .sea-log h2 { font-size:clamp(1.6rem,3vw,2.75rem); line-height:1.1; margin:.35rem 0 }
+.world .helm form { display:grid; gap:.4rem; grid-template-columns:repeat(3,3.5rem); grid-template-areas:". n ." "w . e" ". s ."; justify-content:center; position:relative; margin:0 }
+.world .helm form::after { content:"✦"; grid-column:2; grid-row:2; align-self:center; justify-self:center; font-size:1.8rem; color:var(--accent) }
+.world .helm button { padding:0; min-width:0; height:3rem; font:600 1.5rem/1 system-ui; color:white; background:var(--ink); border-radius:.8rem }
+.world .helm button:hover { background:var(--green) }
+.world .helm [value=north] { grid-area:n }
+.world .helm [value=west] { grid-area:w }
+.world .helm [value=east] { grid-area:e }
+.world .helm [value=south] { grid-area:s }
+.world .logbook { display:flex; align-items:center; gap:1.2rem; border-top:1px solid var(--line); padding-top:1.2rem }
+.world .chart { display:grid; grid-template-columns:repeat(4,1rem); gap:3px }
+.world .chart span { height:1rem; border-radius:3px; background:#ccddd7 }
+.world .chart .visited { background:var(--green) }
+.world .chart .current { background:var(--accent) }
+.world .helm .key { font-size:.87rem }
+@media(max-width:760px) {
+ .world #map { grid-template-columns:1fr }
+ .world .sea { width:min(100%,27rem); margin:auto }
+ .world .helm { gap:1rem; justify-self:center; max-width:27rem }
+ .world .sea-log { text-align:center }
+}

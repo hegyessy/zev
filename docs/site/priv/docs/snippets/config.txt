@@ -1,0 +1,5 @@
+%% In fieldnotes.erl; include config/0 in -export([...]).
+config() ->
+    #{port => 4000,
+      views => #{layout => ~"layouts/site"},
+      static => #{prefix => <<"/assets">>}}.

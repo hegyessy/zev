@@ -1,0 +1,10 @@
+config() ->
+    #{ip => {127, 0, 0, 1}, port => 4000,
+      views => #{layout => ~"layouts/site"},
+      cors => #{origins => [<<"https://frontend.example">>],
+          methods => [<<"GET">>, <<"POST">>],
+          headers => [<<"content-type">>, <<"x-csrf-token">>],
+          credentials => true},
+      sessions => #{store => memory,
+          origin => <<"https://api.example.com">>,
+          origins => [<<"https://frontend.example">>], same_site => none}}.

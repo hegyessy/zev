@@ -1,0 +1,64 @@
+-module(fieldnotes_search_live).
+-behaviour(zev_live).
+-include_lib("zev_html/include/zev_html.hrl").
+-export([mount/1, handle_event/3, handle_info/2, render/1]).
+
+mount(_) ->
+    {ok, #{query => <<>>, job => none, next => discard, text => ~"Enter a title."}}.
+
+handle_event(~"search", #{~"q" := <<>>}, S) ->
+    {ok, S#{query := <<>>, next := discard, text := ~"Enter a title."}};
+handle_event(~"search", #{~"q" := Q}, #{query := Q, job := {_, _}} = S) ->
+    {ok, S};
+handle_event(~"search", #{~"q" := Q}, S) when is_binary(Q), byte_size(Q) =< 320 ->
+    Loading = S#{query := Q, text := [~"Looking for ", Q, ~"…"]},
+    case S of
+        #{job := none} -> {ok, start(Loading)};
+        _ -> {ok, Loading#{next := search_again}}
+    end;
+handle_event(~"search", _, S) ->
+    {ok, S#{query := <<>>, next := discard, text := ~"Check the title."}};
+handle_event(_, _, S) -> {ok, S}.
+
+start(#{query := Q} = S) ->
+    Job = spawn_monitor(fun() -> read(Q) end),
+    S#{job := Job, next := display}.
+
+handle_info({'DOWN', Ref, process, Pid, Reason}, #{job := {Pid, Ref}} = S) ->
+    Free = S#{job := none},
+    case maps:get(next, S) of
+        search_again -> {ok, start(Free)};
+        discard -> {ok, Free};
+        display -> {ok, Free#{text := answer(Reason)}}
+    end;
+handle_info(_, S) -> {ok, S}.
+
+answer({found, Text}) -> Text;
+answer(timeout) -> ~"Search timed out. Try again.";
+answer(_) -> ~"Search failed. Try again.".
+
+read(Q) ->
+    process_flag(sensitive, true),
+    {ok, Timer} = timer:exit_after(1500, timeout),
+    Result = try {found, lookup(Q)}
+             catch _:_ -> failed
+             after timer:cancel(Timer) end,
+    exit(Result).
+
+lookup(~"fail") -> error(offline);
+lookup(~"timeout") -> timer:sleep(3000), ~"Too late";
+lookup(Q) ->
+    timer:sleep(500),
+    Titles = [~"Lake walk", ~"Lake birds", ~"Hill walk"],
+    case [T || T <- Titles, binary:match(T, Q) =/= nomatch] of
+        [] -> ~"No matches.";
+        Matches -> lists:join(~", ", Matches)
+    end.
+
+render(#{query := Q, text := Text}) ->
+    zev_html:render(?Form(#{id => ~"titles", 'data-zev-change' => ~"search",
+        'data-zev-submit' => ~"search"}, [
+        ?Label(#{for => ~"title"}, ~"Find a note"),
+        ?Input(#{id => ~"title", name => ~"q", value => Q, maxlength => ~"80"}),
+        ?P(#{role => ~"status"}, Text)
+    ])).

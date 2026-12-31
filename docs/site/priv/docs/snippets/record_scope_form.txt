@@ -1,0 +1,19 @@
+create(Store, Fields) ->
+    save(Store, zev_store:new(Store, category), Fields).
+
+edit(Store, Id, Fields) ->
+    Revision = maps:get(~"revision", Fields, undefined),
+    case zev_store:get(Store, category, Id) of
+        {ok, #{'__meta__' := #{revision := Revision}} = Row} ->
+            save(Store, Row, Fields);
+        {ok, _} -> {error, conflict};
+        Other -> Other
+    end.
+
+save(Store, Category, Fields) ->
+    Form = zev_model_form:bind(Category, [name], Fields),
+    case zev_store:save(Store, Form) of
+        {error, {validation, Errors}} ->
+            {invalid, maps:get(values, Form), Errors};
+        Result -> Result
+    end.

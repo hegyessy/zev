@@ -1,0 +1,102 @@
+<p>Build <code>tasknotes</code> with PostgreSQL. Alice and Bob sign in, create and edit their own todos, and find them again after restarting the app. The public home page stays available at <code>/</code>.</p>
+<h2 id="before">Before you start</h2>
+<p>Use OTP 28+, rebar3, and <code>psql</code>, PostgreSQL’s command-line client. Complete <a href="/docs/getting-started">Your first app</a>. Keep every Ze’ev dependency on the same version, including the generated app’s existing dependencies.</p>
+<p>You need a UTF-8 PostgreSQL server with verified TLS (tested with PostgreSQL 17.9), its hostname, port and trusted CA certificate, and a database operator who can create two fresh databases and roles. A CA certificate lets your app verify the server it connects to. The example uses a development database and a separate test database. Application tests use temporary tables that disappear when their connection closes.</p>
+<p>Your Erlang app handles sign-in. An operator creates accounts with lowercase usernames and prompts for each password. This example has no public registration or password recovery. It uses the same account verification and ownership rules as <a href="/docs/private-todos">the local sign-in tutorial</a>. Browser sessions stay in memory, so restarting signs everyone out while their records remain saved.</p>
+<figure class="journey" aria-labelledby="sql-request-caption"><figcaption id="sql-request-caption">A private-record request</figcaption><ol><li>Browser sends its session cookie and a protected form.</li><li>Ze’ev checks the session and form token; your application gets the verified account ID.</li><li>Your page checks record ownership and uses the server’s PostgreSQL connection.</li><li>PostgreSQL saves the record; your app renders the response.</li></ol></figure>
+<p>No database password or API key goes to the browser. The application’s runtime database role can read all application records: your server code enforces Alice/Bob isolation. These connections do not carry Supabase JWT identity or provide per-user database policies.</p>
+<h2 id="generate">1. Generate the application</h2>
+<p>From a projects folder without an existing <code>tasknotes/</code> directory, run these commands with the current CLI on <code>PATH</code>. The preview prints the planned files and the final command writes them. All later paths are relative to <code>tasknotes/</code>.</p>
+<div class="code-block"><div class="code-label">Terminal · your projects folder, then tasknotes/</div><pre tabindex="0"><code>{{data.snippets.postgres_private_generate}}</code></pre></div>
+
+<p>Read <code>docs/generated/todo.md</code> for the generated files. Use the PostgreSQL setup below for this application.</p>
+<p>Keep the session and CSRF libraries. Switch the database dependency from <code>zev_sqlite</code> to <code>zev_postgres</code>. Both adapters support the same models, pages and forms.</p>
+<p>Replace the entire <code>deps</code> term in <code>rebar.config</code> with the following, keeping matching Ze’ev versions as described above. Retain the other generated configuration. The default bundle does not include PostgreSQL persistence.</p>
+<div class="code-block"><div class="code-label">rebar.config · complete deps term</div><pre tabindex="0"><code>{{data.snippets.postgres_private_dependencies}}</code></pre></div>
+
+<p>Replace only the <code>applications</code> list in <code>src/tasknotes.app.src</code>, retaining its other metadata:</p>
+<div class="code-block"><div class="code-label">src/tasknotes.app.src · applications list</div><pre tabindex="0"><code>{{data.snippets.postgres_private_applications}}</code></pre></div>
+
+<h2 id="database">2. Prepare two empty databases</h2>
+<p>Create <code>priv/migrations/</code> in the app root. Save the next snippet as <code>priv/migrations/000_databases.sql</code>. From the app root, have your database operator run <code>\i priv/migrations/000_databases.sql</code> once in <code>psql</code>, connected to their administrative <code>postgres</code> database. A role is a database identity with permissions. <code>tasknotes_migration</code> owns the databases and tables; <code>tasknotes_app</code> is a separate login for normal reads and writes.</p>
+<div class="code-block"><div class="code-label">priv/migrations/000_databases.sql</div><pre tabindex="0"><code>{{data.snippets.postgres_private_database_setup}}</code></pre></div>
+
+<p>In the operator’s <code>psql</code> session, run <code>\password tasknotes_app</code> and <code>\password tasknotes_migration</code>. Choose separate passwords at the hidden prompts. Keep migration credentials out of the running app.</p>
+<p>Save this schema as <code>priv/migrations/001_private_todos.sql</code>. In the operator’s <code>psql</code> session, execute <code>\connect tasknotes</code>, then <code>SET ROLE tasknotes_migration;</code>, then <code>\i priv/migrations/001_private_todos.sql</code>. Expect <code>CREATE</code>, <code>REVOKE</code>, and <code>GRANT</code> results. Run <code>RESET ROLE;</code> and repeat in <code>tasknotes_test</code>. Run <code>psql</code> from the app root so the relative path resolves. Use the verified TLS settings supplied by your operator for every connection.</p>
+<div class="code-block"><div class="code-label">priv/migrations/001_private_todos.sql</div><pre tabindex="0"><code>{{data.snippets.postgres_private_schema}}</code></pre></div>
+
+<p>The runtime role can access this schema. After the migration you’ll grant access to specific tables.</p>
+<h2 id="connect">3. Connect your application</h2>
+<p>Use one terminal for building, testing and running the app. Set these variables in its environment. You’ll open a second terminal for migrations in step 5.</p>
+<ul>
+<li>Set <code>ZEV_PG_HOST</code> to the hostname on the server certificate, <code>ZEV_PG_PORT</code> to its port and <code>ZEV_PG_CA</code> to the absolute path of the trusted CA file.</li>
+<li>Set <code>ZEV_PG_DATABASE=tasknotes</code> and <code>ZEV_PG_TEST_DATABASE=tasknotes_test</code>. The tests reject a test database with the runtime database’s name.</li>
+<li>Set <code>ZEV_PG_USERNAME=tasknotes_app</code> and supply <code>ZEV_PG_PASSWORD</code> through your host’s secret mechanism. Keep it out of shell history, source control and packaged configuration.</li>
+</ul>
+<p>Create the password, account and model modules below. Usernames are permanent account IDs. Password verification stores a salted PBKDF2-HMAC-SHA-256 result, never the original password. Pass the store to account functions explicitly to reuse them in pages, jobs and tests.</p>
+<details class="explainer"><summary>Create account verification and the model</summary>
+<div class="code-block"><div class="code-label">src/tasknotes_password.erl · complete file</div><pre tabindex="0"><code>{{data.snippets.private_resource_password}}</code></pre></div>
+<div class="code-block"><div class="code-label">src/tasknotes_accounts.erl · complete file</div><pre tabindex="0"><code>{{data.snippets.private_resource_accounts}}</code></pre></div>
+<div class="code-block"><div class="code-label">src/tasknotes_todo.erl · complete file</div><pre tabindex="0"><code>{{data.snippets.private_resource_model}}</code></pre></div>
+</details>
+
+<p>Replace the generated database module. The application supervises four PostgreSQL connections and verifies the server certificate. Each signed-in request borrows a store for the todo page.</p>
+<div class="code-block"><div class="code-label">src/tasknotes_db.erl · complete file</div><pre tabindex="0"><code>{{data.snippets.postgres_private_db}}</code></pre></div>
+
+<h2 id="private">4. Add sign-in and private pages</h2>
+<p>Create these sign-in files and replace <code>src/tasknotes.erl</code>. The login handler releases the connection before checking the password. A successful login rotates the session identifier and form-protection token. Logout clears the session. Private routes check sign-in before assigning the store; the public home remains available while the database is unavailable.</p>
+<p><code>zev_web:group/2</code> applies browser protection and sign-in checks before each route’s store assignment. Logout stays in the signed-in group without a store; the home and login routes remain outside it. Each todo route chooses its action explicitly with <code>zev_view:page(Module, Action)</code>.</p>
+<details class="explainer"><summary>Create login, logout and the application routes</summary>
+<div class="code-block"><div class="code-label">src/tasknotes_auth.erl · complete file</div><pre tabindex="0"><code>{{data.snippets.private_resource_auth}}</code></pre></div>
+<div class="code-block"><div class="code-label">src/tasknotes_login_page.erl · complete file</div><pre tabindex="0"><code>{{data.snippets.private_resource_login}}</code></pre></div>
+<div class="code-block"><div class="code-label">priv/views/login.mustache · complete file</div><pre tabindex="0"><code>{{data.snippets.private_resource_login_template}}</code></pre></div>
+<div class="code-block"><div class="code-label">src/tasknotes_logout.erl · complete file</div><pre tabindex="0"><code>{{data.snippets.private_resource_logout}}</code></pre></div>
+<div class="code-block"><div class="code-label">src/tasknotes.erl · complete file</div><pre tabindex="0"><code>{{data.snippets.private_resource_app}}</code></pre></div>
+</details>
+
+<p>Replace the page below and prepend the logout form to the existing index template. Keep the generated path helpers. Listing and search both filter by the verified account ID. On creation, the server sets the owner. Every read, edit and deletion checks ownership before returning a record or accepting a revision.</p>
+<details class="explainer"><summary>Replace the private todo page and list</summary>
+<div class="code-block"><div class="code-label">src/tasknotes_todo_page.erl · complete file</div><pre tabindex="0"><code>{{data.snippets.private_resource_ownership}}</code></pre></div>
+<div class="code-block"><div class="code-label">priv/views/todo/index.mustache · prepend this form</div><pre tabindex="0"><code>{{data.snippets.private_resource_logout_form}}</code></pre></div>
+</details>
+
+<p>The <code>zev_model_form:bind/3</code> call accepts edits to title and completion only. A stale revision returns 409 with the draft intact. An inaccessible todo returns 404.</p>
+<p>The generated index offers title search and a Next link after 100 results. The next page keeps the search term and filters by the signed-in owner.</p>
+<h2 id="accounts">5. Create Alice and Bob</h2>
+<p>With the server stopped, run <code>bin/zev build</code> from <code>tasknotes/</code>. In a second terminal in <code>tasknotes/</code>, use the same host, port and CA settings, set <code>ZEV_PG_USERNAME=tasknotes_migration</code> and supply its password through the host environment. For each <code>ZEV_PG_DATABASE</code> value (<code>tasknotes</code>, then <code>tasknotes_test</code>) run <code>bin/zev db status --offline</code> to see the proposed changes and <code>bin/zev db setup --offline</code> to install both tables and the ownership index.</p>
+<p>Save the grants below as <code>priv/migrations/002_grants.sql</code>. In your operator’s <code>psql</code> session, run <code>\connect tasknotes</code>, <code>SET ROLE tasknotes_migration;</code>, <code>\i priv/migrations/002_grants.sql</code> and <code>RESET ROLE;</code> in order. Repeat for <code>tasknotes_test</code>. Skip the earlier schema creation script. The runtime role needs read access to the migration journal to check the model definitions.</p>
+<div class="code-block"><div class="code-label">priv/migrations/002_grants.sql</div><pre tabindex="0"><code>{{data.snippets.postgres_private_migration}}</code></pre></div>
+<p>Back in the runtime terminal, confirm <code>ZEV_PG_USERNAME=tasknotes_app</code>, its own password, and <code>ZEV_PG_DATABASE=tasknotes</code>. Open an operator shell without starting HTTP.</p>
+<div class="code-block"><div class="code-label">Terminal · tasknotes/</div><pre tabindex="0"><code>{{data.snippets.postgres_private_operator_shell}}</code></pre></div>
+
+<p>At the Erlang prompt, execute the next snippet, including its final period. It opens the existing database and prompts for each account password without echoing your input. Use a UTF-8 terminal and distinct passwords of at least 15 characters. Do not put account passwords in source, commands, environment variables or shell expressions.</p>
+<div class="code-block"><div class="code-label">Erlang operator shell</div><pre tabindex="0"><code>{{data.snippets.postgres_private_setup}}</code></pre></div>
+
+<p>Expect two hidden password prompts and <code>{ok,&lt;&lt;&quot;bob&quot;&gt;&gt;}</code> after both accounts are created. Run <code>q().</code> to leave the shell. Repeating a username returns a conflict and preserves the original password. Retry a rejected password with that account’s <code>tasknotes_accounts:create_prompt/1</code> call.</p>
+<h2 id="test">6. Test and try both users</h2>
+<p>Remove generated <code>test/tasknotes_todo_tests.erl</code> and <code>test/tasknotes_todo_page_tests.erl</code>, which assume a public resource. Keep the home-page test. Add the following files. Each application test uses temporary tables in a separate PostgreSQL session on <code>tasknotes_test</code>. The permissions check connects with the runtime role and verifies that schema changes and writes to the migration journal are denied.</p>
+<details class="explainer"><summary>Install the isolated application tests</summary>
+<div class="code-block"><div class="code-label">test/tasknotes_test_db.erl · complete file</div><pre tabindex="0"><code>{{data.snippets.postgres_private_test_db}}</code></pre></div>
+<div class="code-block"><div class="code-label">test/tasknotes_auth_tests.erl · complete file</div><pre tabindex="0"><code>{{data.snippets.private_resource_tests}}</code></pre></div>
+<div class="code-block"><div class="code-label">test/tasknotes_accounts_tests.erl · complete file</div><pre tabindex="0"><code>{{data.snippets.private_resource_accounts_tests}}</code></pre></div>
+<div class="code-block"><div class="code-label">test/tasknotes_postgres_tests.erl · complete file</div><pre tabindex="0"><code>{{data.snippets.postgres_private_storage_tests}}</code></pre></div>
+<div class="code-block"><div class="code-label">test/tasknotes_logout_tests.erl · complete file</div><pre tabindex="0"><code>{{data.snippets.private_resource_logout_tests}}</code></pre></div>
+</details>
+
+<p>Run <code>bin/zev test</code>; expect passing EUnit tests. Then run <code>bin/zev server --port 8080 --no-reload</code> and open <code>http://127.0.0.1:8080/login</code>. Sign in as Alice, create a todo, and use a separate browser profile to sign in as Bob. Bob’s list excludes Alice’s todo; its direct URL returns 404. In Alice’s browser, open the same edit form twice. Save a change in one tab and submit the other. Expect 409 and the second draft still visible. Return to the list, create and delete a disposable todo, and sign out. Stop with <code>q().</code>, restart, and sign in again: your saved account and remaining todo still exist.</p>
+<p>An unavailable database returns 503 for sign-in or private record operations; the public home stays available. Writes are never automatically replayed. If a save loses its response, inspect the latest record before deciding whether to retry; a connection error around commit can leave the write outcome uncertain.</p>
+<h2 id="migration">7. Add a database field</h2>
+<p>Stop the server and back up the database with your PostgreSQL tools. Insert <code>archived =&gt; boolean,</code> before <code>title</code> inside the <code>fields</code> map in <code>src/tasknotes_todo.erl</code>. Run <code>bin/zev build</code>. In the migration terminal, repeat the status and setup commands from step 5 for both databases. Expect the plan to include <code>{add,todos,archived}</code>. Existing todos retain their IDs and revisions and start with <code>archived =&gt; null</code>. A second status check should report an up-to-date schema. Restore your runtime credentials before serving.</p>
+
+
+<h2 id="release">8. Package and move the app</h2>
+<p>In the runtime terminal, return to <code>tasknotes/</code> and run <code>bin/zev test</code>. After the tests pass, build the release on the same operating system and processor architecture as your target host. The second command opens the packaged console.</p>
+<div class="code-block"><div class="code-label">Terminal · tasknotes/</div><pre tabindex="0"><code>{{data.snippets.postgres_private_release}}</code></pre></div>
+
+<p>The clean release console loads packaged code without starting HTTP. If this database already contains Alice and Bob, do not recreate them. For a new empty, migrated deployment database, load the packaged libraries, then use the same hidden account prompts:</p>
+<div class="code-block"><div class="code-label">Packaged Erlang console · load libraries</div><pre tabindex="0"><code>{{data.snippets.postgres_private_release_bootstrap}}</code></pre></div>
+<div class="code-block"><div class="code-label">Packaged Erlang console · fresh database only</div><pre tabindex="0"><code>{{data.snippets.postgres_private_setup}}</code></pre></div>
+
+<p>Exit with <code>q().</code>. Copy the entire <code>_build/prod/rel/tasknotes/</code> directory to the target working directory, set the runtime database environment and an accessible CA path there, and run <code>bin/tasknotes foreground</code> from that directory. No source checkout or rebar3 is needed for the packaged app. In a second terminal in the release directory, run <code>bin/tasknotes stop</code>, then restart with the foreground command: sign-in expires, but accounts and todos remain in PostgreSQL. Keep database storage independent of the application’s release directory.</p>
+<p>For public hosting, first follow <a href="/docs/https-deployment">HTTPS deployment</a>, set <code>development_http =&gt; false</code> in <code>src/tasknotes.erl</code>, set <code>APP_ORIGIN</code> to your public HTTPS origin, and rebuild. Arrange provider/PostgreSQL backups and login rate limits at your public entrance. This check demonstrates a native macOS application release with a Linux PostgreSQL database; it does not establish Linux application or hosted-provider compatibility.</p>
+<p>For a Supabase project URL and API key instead of a SQL connection, continue with <a href="/docs/supabase">Private todos with Supabase</a>. Database credentials differ from API keys, and a server-only PostgreSQL connection does not add Supabase Auth. See <a href="/docs/postgresql">adapter behavior and limits</a> and <a href="/docs/releases">release operations</a> for this PostgreSQL setup.</p>

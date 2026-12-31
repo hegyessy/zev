@@ -1,0 +1,27 @@
+<p>Keep all Ze'ev dependencies on the same version. See <a href="/docs/layouts#add">Shared layouts</a>.</p>
+<h2 id="build">Build browser modules and styles</h2>
+<p>A <strong>fingerprint</strong> is a content identifier in a URL. An asset manifest gives each build its own URL folder and maps names such as <code>app_js</code> to files in that folder. An already-open page can then fetch its JavaScript and CSS from the build it originally loaded.</p>
+<p>Start with <a href="/docs/static-assets">ordinary static files</a> unless you need this behavior. The optional <code>zev_asset_manifest</code> library validates and serves a completed build. It does not compile JavaScript or CSS. Use a build tool you choose to produce your browser files. Keep every imported module, image, and font in the same immutable build graph.</p>
+<p>For each output file, record its relative path, byte count, and lowercase SHA-256 hash. Map stable entry names to those files. Call <code>zev_asset_manifest:create/2</code> with the entries and file metadata, then <code>encode/1</code> to write <code>priv/asset-manifest.json</code>. Put the matching files in <code>priv/static/BUILD/</code>, where <code>BUILD</code> is <code>zev_asset_manifest:build/1</code>. Run <code>verify/2</code> against that build directory before packaging. The <a href="https://github.com/hegyessy/zev/blob/main/docs/design/asset-manifest.md">format contract</a> gives the complete schema and limits.</p>
+<p>If you also use <a href="/docs/tailwind">Tailwind</a>, finish its CSS build first and include the resulting file in the manifest. Keep the previous build available until pages that reference it have expired.</p>
+
+<h2 id="configure">Connect a generated application</h2>
+<p>In your app's <code>rebar.config</code>, add <code>zev_asset_manifest</code> as a direct dependency at the same Ze'ev tag as the other packages. Add it to the <code>applications</code> list in <code>src/APP.app.src</code>. The following files show an app named <code>manifest_consumer</code>; replace that name with your app's name.</p>
+<div class="code-block"><div class="code-label">src/manifest_consumer.erl</div><pre tabindex="0"><code>{{data.snippets.asset_manifest_app}}</code></pre></div>
+<p>The config loads the private manifest and serves its build files below <code>/nested/assets/</code>. The page asks for an entry by its stable name:</p>
+<div class="code-block"><div class="code-label">src/manifest_consumer_home_page.erl</div><pre tabindex="0"><code>{{data.snippets.asset_manifest_page}}</code></pre></div>
+<p>These templates provide the page and its layout:</p>
+<div class="code-block"><div class="code-label">priv/views/home.mustache</div><pre tabindex="0"><code>{{data.snippets.asset_manifest_home}}</code></pre></div>
+<div class="code-block"><div class="code-label">priv/views/layouts/site.mustache</div><pre tabindex="0"><code>{{data.snippets.asset_manifest_layout}}</code></pre></div>
+<p>Build and test your app, then start it. Expect entry URLs under <code>/nested/assets/BUILD/</code>. A missing alias fails rendering; an invalid manifest or changed file prevents startup. Only verified build files receive long-lived immutable cache headers. From a framework checkout, <code>escript scripts/test_asset_manifest</code> checks a disposable generated consumer and packaged release.</p>
+
+<h2 id="publish">Publish and select a release</h2>
+<p>Package the private manifest and its exact build files with the application. A deployment that hosts assets separately can set <code>static =&gt; false</code> and supply <code>asset_manifest =&gt; #{file =&gt; ManifestPath, base =&gt; ~"https://assets.example.com/static"}</code>. Publish every file at that base before starting the new application release. Never overwrite a fingerprinted URL with different bytes.</p>
+<p>Choose how your host switches application releases and keeps old asset folders. The manifest library validates the files it can read locally and resolves their URLs; external publication, release selection, and rollback belong to your deployment process. Configure the static host's content types, module/font CORS headers, immutable successful responses, and uncached missing-file responses.</p>
+
+<h2 id="retain">Retain old pages and rollback builds</h2>
+<p>Old browser tabs can request a lazy JavaScript module after a new release starts. Keep the old build while those pages may still be open, and keep the previous release's build available for rollback. If cached HTML can live for at most <strong>H</strong> and an open page is supported for <strong>P</strong>, retain an unreferenced build for at least H + P after it stops being served. A deployment that supports indefinitely open pages must retain those builds indefinitely.</p>
+
+<h2 id="contract">Library contract and limits</h2>
+<p><code>zev_asset_manifest:decode/1</code> validates private JSON; <code>create/2</code> and <code>encode/1</code> construct it. <code>build/1</code>, <code>entries/1</code>, and <code>files/1</code> expose its index. <code>url/3</code> and <code>urls/2</code> resolve aliases; <code>verify/2</code> checks the exact local file inventory and bytes.</p>
+<p>Version 1 rejects duplicate or unknown fields, invalid hashes and counts, missing entry targets, unsafe paths, and incorrect build IDs. Limits are 1 MiB of JSON, 4,096 files, and 256 aliases. With a manifest enabled, asset helpers resolve only its aliases; they do not fall back to mutable filenames.</p>

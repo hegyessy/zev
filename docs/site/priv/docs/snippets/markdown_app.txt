@@ -1,0 +1,11 @@
+-module(garden).
+-behaviour(zev_app).
+-export([routes/0, config/0]).
+
+routes() ->
+    [{get, <<"/blog/welcome">>, zev_view:page(garden_article_page)},
+     {get, <<"/featured/:name">>, zev_view:page(garden_featured_page)}].
+
+config() ->
+    #{views => #{layout => ~"layouts/site",
+        engines => #{markdown => {zev_markdown, #{linkify => true}}}}}.

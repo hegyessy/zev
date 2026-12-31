@@ -1,0 +1,27 @@
+-module(tasknotes_db).
+-export([models/0, options/0, assign/2, setup/0, offline/1]).
+
+models() -> [tasknotes_todo, tasknotes_accounts].
+
+options() ->
+    File = application:get_env(tasknotes, database, "data/development.sqlite3"),
+    #{models => models(), database => os:getenv("ZEV_DATABASE", File)}.
+
+assign(Ctx, Next) ->
+    case zev_pool:run(?MODULE, fun(Store) -> Next(Ctx#{store => Store}) end) of
+        {error, _} -> zev_http:text(503, ~"Storage unavailable.");
+        Response -> Response
+    end.
+
+setup() ->
+    _ = application:load(tasknotes),
+    #{database := File} = options(),
+    ok = filelib:ensure_dir(File),
+    offline(fun zev_store:migrate/1).
+
+offline(Fun) ->
+    {ok, _} = application:ensure_all_started(zev_sqlite),
+    _ = application:load(tasknotes),
+    #{database := File, models := Models} = options(),
+    {ok, Store} = zev_store:open(File, Models),
+    try Fun(Store) after zev_store:close(Store) end.

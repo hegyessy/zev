@@ -1,0 +1,2 @@
+render(Ctx) ->
+    zev_view:template(Ctx, <<"team">>, #{layout => false}).

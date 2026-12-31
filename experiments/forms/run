@@ -1,0 +1,141 @@
+#!/usr/bin/env escript
+%%! +S 2:2
+-mode(compile).
+
+main(Args) ->
+    Here = filename:dirname(filename:absname(escript:script_name())),
+    Root = filename:dirname(filename:dirname(Here)),
+    Dirs = filelib:wildcard(filename:join(Root, "_build/default/lib/*/ebin")),
+    ok = code:add_pathsa(Dirs),
+    case code:which(zev_model_form) of
+        non_existing -> error("Run rebar3 compile from the project root first");
+        _ -> ok
+    end,
+    Sources = ["example"] ++ ["test" || Args =:= ["test"]],
+    Results = [load(Here, File) || Part <- Sources,
+        File <- filelib:wildcard(filename:join([Here, Part, "*.erl"]))],
+    case lists:member(error, Results) of
+        true -> halt(1);
+        false when Args =:= ["check"] -> io:format("Compiled ~B modules.~n", [length(Results)]);
+        false -> start(Args, Root)
+    end.
+
+start(Args, Root) ->
+    {ok, _} = application:ensure_all_started(zev),
+    {ok, _} = application:ensure_all_started(zev_sqlite),
+    {ok, _} = application:ensure_all_started(zev_live),
+    database(fun() -> run(Args, Root) end).
+
+load(Here, File) ->
+    case compile:file(File, [binary, report, warnings_as_errors]) of
+        {ok, Module, Beam} ->
+            Path = filename:join([Here, "ebin", atom_to_list(Module) ++ ".beam"]),
+            {module, Module} = code:load_binary(Module, Path, Beam),
+            ok;
+        error -> error
+    end.
+
+database(Fun) ->
+    Tag = binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(12))),
+    Dir = filename:join(os:getenv("TMPDIR", "/tmp"), "zev-forms-" ++ Tag),
+    ok = file:make_dir(Dir),
+    File = filename:join(Dir, "books.sqlite3"),
+    true = os:putenv("FIELDNOTES_DATABASE", File),
+    try
+        {ok, Db} = zev_store:open(File, [author, book]),
+        try
+            ok = zev_store:migrate(Db),
+            {ok, #{id := 1}} = zev_store:create(Db, book,
+                #{title => ~"The Orchard at Night", published => {2024,2,29}}),
+            [Bell, Historian, _Poet, Translator, _Essayist, _Editor, _Novelist] =
+                [begin
+                    {ok, #{id := Id}} = author:create(Db, Name, Description),
+                    Id
+                end || {Name, Description} <- [
+                    {~"Mira Bell", ~"Novelist"},
+                    {~"Mira Chen", ~"Historian"},
+                    {~"Mira Chen", ~"Poet"},
+                    {~"Zoë O’Neill", ~"Translator"},
+                    {~"Ada Ruiz", ~"Essayist"},
+                    {~"Sam Lee", ~"Editor"},
+                    {~"Yuki Mori", ~"Novelist"}
+                ]],
+            [begin
+                {ok, _} = zev_store:create(Db, book, #{title => Title, author_id => Id})
+            end || {Title, Id} <- [
+                {~"The Last Ferry", Bell},
+                {~"Salt Gardens", Historian},
+                {~"An Atlas of Rain", Historian},
+                {~"The Quiet Harbour", Translator}
+            ]]
+        after zev_store:close(Db) end,
+        Fun()
+    after
+        [file:delete(File ++ Ext) || Ext <- ["", "-wal", "-shm", "-journal", ".signal", ".signal.tmp"]],
+        file:del_dir(Dir)
+    end.
+
+run(["test"], _) ->
+    Pids = [begin {ok, Pid} = apply(Module, start_link, Args), Pid end ||
+              #{start := {Module, start_link, Args}} <- fieldnotes:children()],
+    try ok = eunit:test(forms_tests, [verbose])
+    after [gen_server:stop(P) || P <- lists:reverse(Pids)] end;
+run(["browser"], Root) ->
+    application:set_env(zev, development_server, true),
+    os:unsetenv("APP_ORIGIN"),
+    serve(#{port => 0, sessions => #{store => memory, origin => development}}, fun(URL) ->
+        Signal = os:getenv("FIELDNOTES_DATABASE") ++ ".signal",
+        Browser = filename:join(Root, "tools/browser"),
+        Port = open_port({spawn_executable, os:find_executable("deno")}, [
+            binary, exit_status, use_stdio, stderr_to_stdout, {cd, Browser},
+            {env, [{"ZEV_TEST_BASE", URL}, {"ZEV_TEST_LIFELINE", "1"}, {"ZEV_TEST_SIGNAL", Signal}]},
+            {args, ["test", "--frozen", "-A", "../../experiments/forms/test/browser_test.ts"]}]),
+        erlang:send_after(180000, self(), browser_timeout),
+        wait(Port, Signal)
+    end);
+run([], _) ->
+    serve(#{}, fun(URL) ->
+        io:format("Open ~s/~n", [URL]),
+        io:get_line("Press Return to discard the temporary catalogue and stop. ")
+    end);
+run(_, _) -> error("Usage: escript experiments/forms/run [check | test | browser]").
+
+serve(Options, Fun) ->
+    {ok, _} = zev:start(fieldnotes, Options),
+    try Fun("http://127.0.0.1:" ++ integer_to_list(zev:port(fieldnotes)))
+    after zev:stop(fieldnotes) end.
+
+%% The tests signal this disposable VM through a private file. No application
+%% routes or callbacks are needed for fault injection.
+wait(Port, Signal) ->
+    receive
+        {Port, {data, Data}} -> io:put_chars(Data), wait(Port, Signal);
+        {Port, {exit_status, 0}} -> ok;
+        {Port, {exit_status, Code}} -> error({browser_exit, Code});
+        browser_timeout -> port_close(Port), error(browser_timeout)
+    after 40 ->
+        case file:read_file(Signal) of
+            {ok, Command} -> ok = file:delete(Signal), interrupt(Command);
+            {error, enoent} -> ok
+        end,
+        wait(Port, Signal)
+    end.
+
+interrupt(~"add-author") ->
+    {ok, _} = zev_pool:run(catalogue, fun(Db) ->
+        author:create(Db, ~"Mira & Sol \"S.\" <Bell>", ~"Editors")
+    end),
+    zev_events:publish(authors);
+interrupt(~"delete-author") ->
+    ok = zev_pool:run(catalogue, fun(Db) ->
+        {ok, #{rows := [A]}} = author:search(Db, ~"Mira & Sol"),
+        zev_store:delete(Db, A)
+    end),
+    zev_events:publish(authors);
+interrupt(~"stop-live") -> ok = application:stop(zev_live);
+interrupt(~"start-live") -> {ok, _} = application:ensure_all_started(zev_live);
+interrupt(~"volunteer") ->
+    [Volunteer] = pg:get_local_members(book_edits, {date, 1}),
+    exit(Volunteer, kill);
+interrupt(~"connection") ->
+    [exit(Pid, shutdown) || {_, Pid, _, _} <- supervisor:which_children(zev_live_workers)].

@@ -1,0 +1,4 @@
+<h1>{{data.title}}</h1>
+<p>{{data.message}}</p>
+{{#data.error_id}}<p>Reference: <code>{{data.error_id}}</code></p>{{/data.error_id}}
+<p><a href="/">Go to home</a></p>

@@ -1,0 +1,219 @@
+/* The same rules cover Markdown, Mustache and the archived release pages. */
+.article-header { margin-bottom: 1.4rem }
+h1, h2, h3, h4 { line-height: 1.13; text-wrap: balance; letter-spacing: -.023em }
+h1 { font-size: clamp(2.5rem, 4vw, 3.35rem); letter-spacing: -.032em }
+.lede { margin-top: 1rem; max-width: 37rem; font-size: 1.3rem; line-height: 1.45; text-wrap: pretty }
+.overview .article-header { margin-bottom: 1.75rem }
+.overview h1 {
+  font-size: clamp(2.12rem, 5vw, 3.8rem);
+  font-weight: normal;
+  line-height: 1.06;
+  letter-spacing: -.035em;
+}
+
+.article-body { container-type: inline-size; font-size: 1.1875rem; line-height: 1.55 }
+.article-body :where(p, ul, ol, dl, figure, details) { margin-block: 1em }
+.article-body > :first-child { margin-top: 0 }
+.article-body > p:first-child { font-size: 1.25rem }
+.article-body > :last-child { margin-bottom: 0 }
+.article-body h2 { margin: 2.6rem 0 1.05rem; font-size: 1.85rem; line-height: 1.2 }
+.article-body h2::after {
+  content: "";
+  display: block;
+  margin-top: .7rem;
+  height: 8px;
+  background: radial-gradient(circle, #888 0 .8px, transparent 1px) 0 0 / 4px 4px;
+}
+.article-body h3 { margin: 2rem 0 .65rem; font-size: 1.5rem }
+.article-body h4 { margin: 1.5rem 0 .5rem; font-size: 1.25rem }
+.article-body :is(h2, h3, h4) + p { margin-top: 0 }
+.article-body :is(h2, h3, h4, dt):target {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: .15em;
+}
+.article-body :is(ul, ol) { padding-left: 1.4em }
+.article-body li { margin: .32em 0 }
+.article-body dt { font-weight: bold; margin-top: 1em }
+.article-body dd { margin-top: .2em }
+
+code, samp, pre {
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+}
+code, samp { font-size: .83em; background: var(--color-soft); padding: .05em .11em }
+samp { display: inline-block }
+pre, .code-block, .journey {
+  margin: 1.45rem 0;
+  border: 1px solid;
+}
+pre {
+  padding: 1rem 1.25rem;
+  overflow-x: auto;
+  font-size: .95rem;
+  line-height: 1.53;
+  tab-size: 4;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+pre code { font: inherit; padding: 0; background: none }
+/* Markdown fences without a keyboard scroll target must still be readable. */
+pre.wrapped, pre:not([tabindex]) { white-space: pre-wrap; overflow-wrap: anywhere }
+.code-block pre { margin: 0; border: 0 }
+.overview .code-block { position: relative; background: var(--color-paper) }
+.overview .code-block::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 4px -5px -5px 4px;
+  background: var(--dither);
+}
+.code-label, .journey figcaption {
+  --inset: .85rem;
+  display: flex;
+  align-items: center;
+  gap: .65rem;
+  padding: .425rem var(--inset);
+  border-bottom: 1px solid;
+  font: .825rem/1.5 var(--font-mono);
+}
+.code-label::after {
+  content: "";
+  flex: 1;
+  height: 7px;
+  background: var(--stripes);
+}
+.code-label span { color: var(--color-muted) }
+:not(.code-block) > .code-label { border: 1px solid; border-bottom: 0; margin-top: 1.45rem }
+.code-label + pre { margin-top: 0 }
+.unlabelled:not(:has(button:not([hidden]))) { display: none }
+.code-controls {
+  display: flex;
+  order: 1;
+  flex-shrink: 0;
+  margin: -.425rem calc(-1 * var(--inset)) -.425rem 0;
+  align-self: stretch;
+}
+.code-controls button {
+  min-width: 7ch;
+  padding: .425rem .25ch;
+  border-left: 1px solid var(--color-ink);
+}
+.code-controls button:hover { background: var(--color-soft) }
+.code-controls button[aria-pressed="true"] { background: var(--color-ink); color: var(--color-paper) }
+.code-controls button:focus-visible { outline-color: currentColor; outline-offset: -3px }
+
+.callout, .article-body details {
+  padding: .8rem 1rem;
+  margin-block: 1.5rem;
+  border-left: 3px solid;
+}
+.callout p { margin: .35em 0 0 }
+.article-body details {
+  background: none;
+  border: solid var(--color-rule);
+  border-width: 1px 0;
+  padding-inline: 0;
+}
+.article-body details + details { margin-top: calc(-1.5rem - 1px) }
+.article-body details > :last-child { margin-bottom: 0 }
+.article-body summary { font-weight: bold }
+.article-body summary:hover { text-decoration: underline }
+
+.table-wrap, .table-scroll, .article-body > table {
+  max-width: 100%;
+  overflow-x: auto;
+  margin-block: 1.5rem;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 1.05rem;
+  line-height: 1.45;
+}
+th, td {
+  border-bottom: 1px solid var(--color-rule);
+  padding: .65rem .55rem;
+  vertical-align: top;
+}
+th { border-block: 1px solid }
+tr > :first-child { padding-left: 0 }
+tr > :last-child { padding-right: 0 }
+td code { background: none; padding: 0 }
+
+.article-body .guide-index { list-style: none; padding: 0; margin-top: -.5rem }
+.guide-index li {
+  display: grid;
+  grid-template-columns: 10rem 1fr;
+  column-gap: 2rem;
+  margin: 0;
+  padding: .72rem 0;
+  border-bottom: 1px solid var(--color-rule);
+  font-size: 1.1rem;
+}
+.guide-index a { font-weight: bold; width: fit-content }
+.request-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .65rem;
+  margin: 1.5rem 0;
+  font: .9rem/1.6 var(--font-mono);
+}
+.journey .request-flow { justify-content: center; padding-inline: .75rem }
+.journey > :is(ul, ol) { padding: 1rem 1.5rem 1rem 2.7rem; margin: 0 }
+.journey-stops li::marker { font: .9rem var(--font-mono) }
+.journey-stops span { display: block; color: var(--color-ink) }
+.journey-stops a { text-decoration: none }
+.journey-stops strong { text-decoration: underline; text-underline-offset: .17em }
+
+@media (max-width: 52rem) {
+  .overview h1 { font-size: clamp(2.1rem, 10.5vw, 3.2rem) }
+  .lede { font-size: 1.2rem }
+  .article-body { font-size: 1.125rem }
+  .article-body h2 { font-size: 1.65rem }
+  .article-body h3 { font-size: 1.35rem }
+}
+@media (max-width: 40rem) {
+  .article-body > p:first-child { font-size: inherit }
+  .guide-index li { display: block; font-size: 1.05rem }
+  .guide-index a { display: block; font-size: 1.15rem }
+  pre { font-size: .845rem; padding: .9rem .75rem }
+  .code-label, .journey figcaption { --inset: .65rem; font-size: .77rem; gap: .5rem }
+  table { font-size: 1rem }
+}
+@container (max-width: 39rem) {
+  .request-flow { flex-direction: column; gap: .15rem }
+  .request-flow b { transform: rotate(90deg) }
+}
+@container (max-width: 34rem) {
+  /* Keep each key beside its default, with the explanation underneath. */
+  tr:has(> :nth-child(3)) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: .15rem .75rem;
+    padding-block: .6rem;
+    border-bottom: 1px solid var(--color-rule);
+  }
+  thead tr:has(> :nth-child(3)) { border-block: 1px solid }
+  tr:has(> :nth-child(3)) > * { border: 0; padding: 0 }
+  tr:has(> :nth-child(3)) td:first-child { font-weight: bold }
+  tr > :nth-child(3) { flex-basis: 100% }
+  .library-index tr > :nth-child(3) { flex-basis: auto }
+  .library-index tr > :nth-child(2) { flex-basis: 100%; order: 1 }
+}
+@media print {
+  .code-controls, .unlabelled, .overview .code-block::before { display: none }
+  h1, h2, h3, h4, .code-label { break-after: avoid }
+  tr, .code-block { break-inside: avoid }
+  h1, .overview h1 { font-size: 24pt }
+  .article-body h2 { font-size: 17pt }
+  .article-body h3 { font-size: 14pt }
+  .lede, .article-body > p:first-child { font-size: 12pt }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 9pt }
+  .article-body, table { font-size: 11pt }
+  td, th { overflow-wrap: anywhere }
+}

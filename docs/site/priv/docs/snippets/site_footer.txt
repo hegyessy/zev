@@ -1,0 +1,3 @@
+<footer>
+  <p>{{state.site.tagline}}</p>
+</footer>

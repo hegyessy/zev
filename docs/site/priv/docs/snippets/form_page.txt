@@ -1,0 +1,31 @@
+-module(fieldnotes_preferences_page).
+-behaviour(zev_page).
+-export([get/1, post/1, render/1]).
+
+get(Ctx) ->
+    Name = zev_session:get(display_name, Ctx, <<>>),
+    page(zev_form:values(fields(), #{display_name => Name}), 200).
+
+post(#{state := #{form := Fields}}) ->
+    Form = zev_form:cast(fields(), Fields),
+    case Form of
+        #{errors := [], attributes := #{display_name := RawName}} ->
+            Name = string:trim(RawName),
+            case string:length(Name) of
+                Length when Length >= 1, Length =< 80 ->
+                    zev_session:put(display_name, Name,
+                        zev_http:redirect(~"/preferences"));
+                _ -> invalid(Form#{errors => [#{path => [display_name], code => invalid_length}]})
+            end;
+        _ -> invalid(Form)
+    end.
+
+fields() -> [{~"name", display_name, text}].
+
+invalid(Form) -> page(Form, 422).
+
+page(Form, Status) ->
+    Data = zev_form:data(fields(), Form),
+    {render, Data#{title => ~"Your display name"}, #{status => Status}}.
+
+render(Ctx) -> zev_view:template(Ctx, ~"preferences").

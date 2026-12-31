@@ -1,0 +1,24 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, sans-serif;
+  line-height: 1.6;
+  color: #20382a;
+  background: #f5f7ef;
+}
+body { max-width: 56rem; margin: auto; padding: 1.25rem; }
+header { padding-block: 1rem; border-bottom: 2px solid #a9bf9f; }
+header > a { font-size: 1.5rem; font-weight: 700; }
+nav { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; margin-top: .5rem; }
+main { padding-block: 1.5rem; }
+footer { border-top: 1px solid #a9bf9f; padding-top: 1rem; }
+a { color: #275d3c; text-underline-offset: .15em; }
+input, select, button { font: inherit; max-width: 100%; box-sizing: border-box; }
+input, select { padding: .4rem; }
+label { display: block; margin-top: .75rem; }
+button { padding: .45rem .8rem; margin-block: .75rem; cursor: pointer; }
+:focus-visible { outline: 3px solid #986c22; outline-offset: 3px; }
+[role="alert"] { color: #8b2828; }
+.member-card { margin-block: 1rem; padding: 1rem; background: white; border: 1px solid #a9bf9f; border-radius: .5rem; }
+.member-card h2 { margin-top: 0; }
+.member-status { font-weight: 600; }
+.member-card-site { color: #49634f; }

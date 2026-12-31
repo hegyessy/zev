@@ -1,0 +1,1 @@
+{applications, [kernel, stdlib, zev, zev_store, zev_sqlite]},

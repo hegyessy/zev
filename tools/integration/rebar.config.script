@@ -1,0 +1,8 @@
+%% Resolve the private native build hook independently of _build's location.
+Root = filename:dirname(filename:absname(SCRIPT)),
+Prepare = filename:join(Root, "scripts/prepare_erlexec"),
+Quoted = "'" ++ lists:flatten(string:replace(Prepare, "'", "'\\''", all)) ++ "'",
+Command = "escript " ++ Quoted ++ " \"$REBAR_DEPS_DIR/erlexec\"",
+%% A dependency compile hook is skipped when an existing dependency is cached.
+%% The project hook also prepares those existing native builds before tests run.
+lists:keystore(pre_hooks, 1, CONFIG, {pre_hooks, [{compile, Command}]}).

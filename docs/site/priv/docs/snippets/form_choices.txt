@@ -1,0 +1,9 @@
+<label for="author">Author</label>
+<select id="author" name="author_id">
+  <option value="">No author</option>
+  <option value="2">Mira Chen · Historian</option>
+</select>
+
+<div data-zev-choices-for="author">
+  <button type="button" data-zev-choice="3">Mira Chen · Poet</button>
+</div>

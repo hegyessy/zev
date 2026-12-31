@@ -1,0 +1,8 @@
+{application, live_members, [
+    {description, "Live member editor"},
+    {vsn, "0.1.0"},
+    {modules, []},
+    {registered, []},
+    {applications, [kernel, stdlib, zev, zev_live, zev_html]},
+    {mod, {zev_application, live_members}}
+]}.

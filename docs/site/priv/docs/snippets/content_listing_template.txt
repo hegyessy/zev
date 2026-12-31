@@ -1,0 +1,6 @@
+<h1>Garden journal</h1>
+<ul>
+  {{#data.articles}}
+  <li><a href="{{url}}">{{title}}</a> <time>{{date}}</time></li>
+  {{/data.articles}}
+</ul>

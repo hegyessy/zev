@@ -1,0 +1,8 @@
+-module(teamdesk_team).
+-behaviour(zev_model).
+-export([schema/0]).
+
+schema() ->
+    #{table => teams, fields => #{
+        code => #{type => text, required => true, unique => true},
+        name => text}}.

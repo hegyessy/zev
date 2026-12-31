@@ -1,0 +1,53 @@
+-module(recordnotes_members_page).
+-behaviour(zev_page).
+-export([get/1, render/1]).
+
+get(#{store := Store} = Ctx) ->
+    maybe
+        {ok, Params} ?= zev_http:query(Ctx),
+        Text = maps:get(~"q", Params, <<>>),
+        true ?= byte_size(Text) =< 512 andalso zev_model:valid(text, Text)
+            andalso string:length(Text) =< 128,
+        {ok, Position} ?= position(maps:to_list(maps:remove(~"q", Params))),
+        show(Store, Text, Position)
+    else
+        _ -> zev_http:text(400, ~"Invalid search or page request. Open /members to start again.")
+    end.
+
+position([]) -> {ok, start};
+position([{~"after", Id}]) -> boundary(forward, Id);
+position([{~"before", Id}]) -> boundary(back, Id);
+position(_) -> invalid.
+
+boundary(Direction, Id) when byte_size(Id) =< 19 ->
+    try binary_to_integer(Id) of
+        N when N > 0, N < 1 bsl 63 -> {ok, {Direction, N}};
+        _ -> invalid
+    catch error:badarg -> invalid end;
+boundary(_, _) -> invalid.
+
+show(Store, Text, Position) ->
+    case recordnotes_members:list(Store, Text, Position) of
+        {ok, #{rows := Rows, next := Next}} ->
+            {Members, Earlier, Later} = case Position of
+                start -> {Rows, false, Next =/= done};
+                {forward, _} -> {Rows, true, Next =/= done};
+                {back, _} -> {lists:reverse(Rows), Next =/= done, true}
+            end,
+            {render, #{query => Text, members => [summary(M) || M <- Members],
+                previous_url => page_url(Earlier, ~"before", Members, Text),
+                next_url => page_url(Later, ~"after", Members, Text)}, #{}};
+        {error, _} -> zev_http:text(503, ~"The directory is unavailable.")
+    end.
+
+summary(#{id := Id, name := Name, email := Email}) ->
+    #{url => <<"/members/", (integer_to_binary(Id))/binary>>, name => Name,
+      email => case Email of null -> <<>>; _ -> Email end}.
+
+page_url(true, Direction, [_ | _] = Members, Text) ->
+    #{id := Id} = case Direction of ~"before" -> hd(Members); ~"after" -> lists:last(Members) end,
+    Query = uri_string:compose_query([{~"q", Text}, {Direction, integer_to_binary(Id)}]),
+    <<"/members?", Query/binary>>;
+page_url(_, _, _, _) -> false.
+
+render(Ctx) -> zev_view:template(Ctx, ~"members/index").

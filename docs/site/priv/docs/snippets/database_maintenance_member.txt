@@ -1,0 +1,10 @@
+-module(teamdesk_member).
+-behaviour(zev_model).
+-export([schema/0]).
+
+schema() ->
+    #{table => members, fields => #{
+        code => #{type => text, required => true, unique => true},
+        name => text,
+        team_id => #{type => integer, references => teamdesk_team}},
+      relationships => #{team => {belongs_to, team_id}}}.

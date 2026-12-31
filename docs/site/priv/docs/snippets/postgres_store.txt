@@ -1,0 +1,29 @@
+-module(zev_postgres_example).
+-behaviour(zev_model).
+-export([schema/0, options/0]).
+
+schema() ->
+    #{table => members, fields => #{
+        name => #{type => text, required => true},
+        email => text}}.
+
+options() ->
+    Host = os:getenv("ZEV_PG_HOST", "localhost"),
+    Connection = #{host => Host,
+        port => list_to_integer(os:getenv("ZEV_PG_PORT", "5432")),
+        database => os:getenv("ZEV_PG_DATABASE", "zev_adapter"),
+        username => os:getenv("ZEV_PG_USERNAME", "zev_adapter_app"),
+        password => required("ZEV_PG_PASSWORD"), timeout => 5000,
+        ssl => required, ssl_opts => [
+            {verify, verify_peer}, {cacertfile, required("ZEV_PG_CA")},
+            {server_name_indication, Host},
+            {customize_hostname_check,
+                [{match_fun, public_key:pkix_verify_hostname_match_fun(https)}]}]},
+    #{models => [?MODULE], adapter => zev_postgres, size => 4,
+      database => #{connection => Connection, schema => ~"app"}}.
+
+required(Key) ->
+    case os:getenv(Key) of
+        false -> error({missing_environment, Key});
+        Value -> Value
+    end.

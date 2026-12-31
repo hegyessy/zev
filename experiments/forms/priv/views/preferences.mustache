@@ -1,0 +1,16 @@
+<form id="preferences" method="post" action="/preferences"
+      data-zev-check="/preferences/check" data-zev-submit="inline">
+  <input type="hidden" name="csrf" value="{{state.csrf}}">
+  <div class="field">
+    <label for="name">Display name</label>
+    <input id="name" name="name" value="{{data.values.name}}" aria-describedby="name-error">
+    <output for="name" id="name-error">{{#data.field_errors.name}}Enter a name of 1 to 60 characters.{{/data.field_errors.name}}</output>
+  </div>
+  <div class="field">
+    <label for="days">Loan period in days</label>
+    <input id="days" name="days" value="{{data.values.days}}" aria-describedby="days-error" inputmode="numeric">
+    <output for="days" id="days-error">{{#data.field_errors.days}}Enter a whole number from 1 to 60.{{/data.field_errors.days}}</output>
+  </div>
+  <div class="actions"><button type="submit">Save preferences</button></div>
+  <output id="notice">{{data.notice}}</output>
+</form>

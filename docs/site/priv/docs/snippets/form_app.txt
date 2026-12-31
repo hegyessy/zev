@@ -1,0 +1,18 @@
+-module(fieldnotes).
+-behaviour(zev_app).
+-export([routes/0, config/0]).
+
+routes() ->
+    Preferences = zev_view:page(fieldnotes_preferences_page),
+    [zev:get(~"/", zev_view:page(fieldnotes_home_page))] ++
+        zev_web:group([zev:browser()], [
+            zev:get(~"/preferences", Preferences),
+            zev:post(~"/preferences", Preferences)
+        ]).
+
+config() ->
+    #{port => 4000,
+      views => #{layout => ~"layouts/site"},
+      sessions => #{store => memory,
+          origin => <<"http://127.0.0.1:4000">>,
+          development_http => true}}.

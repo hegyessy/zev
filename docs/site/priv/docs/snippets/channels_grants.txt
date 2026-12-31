@@ -1,0 +1,12 @@
+authorize(Grant, ~"desk", {request, _}) ->
+    {_, {_, Role}, _} = Grant,
+    Role =:= agent andalso cluster_desk:current(Grant);
+authorize(Grant, ~"desk", _) -> cluster_desk:current(Grant);
+authorize(_, _, _) -> false.
+
+init({Id, Scope, _} = Grant, ~"desk", Params) when map_size(Params) =:= 0 ->
+    monitor(process, cluster_desk),
+    {ok, Grant, #{topics => [{desk, Scope}, {grant, Id}]}};
+init(_, _, _) -> {error, invalid}.
+
+view(Grant) -> {cluster_desk:read(Grant), Grant}.

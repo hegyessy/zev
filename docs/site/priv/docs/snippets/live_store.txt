@@ -1,0 +1,80 @@
+-module(live_members_store).
+-behaviour(gen_server).
+-export([start_link/0, read/0, allowed/1, subscribe/0, validate/1, save/2,
+         revoke/1, reset/0, stats/0]).
+-export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
+
+start_link() -> gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
+read() -> gen_server:call(?MODULE, read).
+allowed(Actor) -> gen_server:call(?MODULE, {allowed, Actor}).
+subscribe() -> gen_server:call(?MODULE, subscribe).
+save(Actor, Fields) -> gen_server:call(?MODULE, {save, Actor, Fields}).
+revoke(Actor) -> gen_server:call(?MODULE, {revoke, Actor}).
+reset() -> gen_server:call(?MODULE, reset).
+stats() -> gen_server:call(?MODULE, stats).
+
+init([]) -> {ok, initial()}.
+initial() ->
+    #{saved => #{~"name" => ~"Morgan", ~"team" => ~"Garden"},
+      allowed => [~"alice", ~"bob"], subscribers => #{}, saves => 0}.
+
+handle_call(read, _, #{saved := Saved} = S) -> {reply, Saved, S};
+handle_call({allowed, Actor}, _, #{allowed := Allowed} = S) ->
+    {reply, lists:member(Actor, Allowed), S};
+handle_call(subscribe, {Pid, _}, #{subscribers := Subs} = S) ->
+    %% Only the connected summary subscribes. Remove it when the process exits.
+    case maps:is_key(Pid, Subs) of
+        true -> {reply, ok, S};
+        false ->
+            Ref = monitor(process, Pid),
+            {reply, ok, S#{subscribers := Subs#{Pid => Ref}}}
+    end;
+handle_call({save, Actor, Fields}, _, #{allowed := Allowed} = S) ->
+    %% Permission and validation happen in the same serialized operation as save.
+    case lists:member(Actor, Allowed) of
+        false -> {reply, {error, forbidden}, S};
+        true ->
+            case validate(Fields) of
+                {ok, Saved} ->
+                    notify(member_saved, S),
+                    {reply, {ok, Saved}, S#{saved := Saved, saves := maps:get(saves, S) + 1}};
+                {error, Errors} -> {reply, {error, Errors}, S}
+            end
+    end;
+handle_call({revoke, Actor}, _, #{allowed := Allowed} = S) ->
+    notify({access_changed, Actor}, S),
+    {reply, ok, S#{allowed := lists:delete(Actor, Allowed)}};
+handle_call(reset, _, S) ->
+    Fresh = (initial())#{subscribers := maps:get(subscribers, S)},
+    notify(member_saved, Fresh),
+    {reply, ok, Fresh};
+handle_call(stats, _, #{subscribers := Subs} = S) ->
+    {reply, #{subscribers => maps:keys(Subs), saves => maps:get(saves, S)}, S}.
+
+handle_cast(_, S) -> {noreply, S}.
+handle_info({'DOWN', Ref, process, Pid, _}, #{subscribers := Subs} = S) ->
+    case maps:find(Pid, Subs) of
+        {ok, Ref} -> {noreply, S#{subscribers := maps:remove(Pid, Subs)}};
+        _ -> {noreply, S}
+    end;
+handle_info(_, S) -> {noreply, S}.
+
+notify(Message, #{subscribers := Subs}) ->
+    maps:foreach(fun(Pid, _) -> Pid ! Message end, Subs).
+
+validate(Fields) ->
+    Draft = maps:with([~"name", ~"team"], Fields),
+    Errors = maps:from_list([{Key, Message} || {Key, Message} <:-
+        [{~"name", ~"Enter a name of 1–80 characters."},
+         {~"team", ~"Enter a team of 1–80 characters."}],
+        not valid(maps:get(Key, Draft, ~""))]),
+    case map_size(Errors) of
+        0 -> {ok, maps:map(fun(_, Value) -> string:trim(Value) end, Draft)};
+        _ -> {error, Errors}
+    end.
+
+valid(Value) when is_binary(Value), byte_size(Value) =< 320 ->
+    try string:length(string:trim(Value)) of
+        N -> N >= 1 andalso N =< 80
+    catch _:_ -> false end;
+valid(_) -> false.

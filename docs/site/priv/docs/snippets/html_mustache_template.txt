@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{data.title}}</title>
+  <link rel="stylesheet" href="{{#asset}}site.css{{/asset}}">
+  {{{head}}}
+</head>
+<body>
+  <nav><a href="/notes">HTML layout</a> <a href="/notes/mustache">Mustache layout</a></nav>
+  {{{content}}}
+  <footer>Surrounded by Mustache</footer>
+</body>
+</html>

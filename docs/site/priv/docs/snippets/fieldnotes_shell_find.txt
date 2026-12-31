@@ -1,0 +1,8 @@
+Run = fun(Fun) -> zev_pool:run(fieldnotes_db, Fun) end.
+Find = fun(Text) ->
+    Run(fun(Db) ->
+        zev_store:all(Db, fieldnotes_member, #{
+            search => #{fields => [name], text => Text}})
+    end)
+end.
+{ok, Matches} = Find(~"Nora Reed").

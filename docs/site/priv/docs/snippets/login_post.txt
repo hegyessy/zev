@@ -1,0 +1,12 @@
+post(#{state := #{form := Fields}}) ->
+    Username = maps:get(<<"username">>, Fields, <<>>),
+    Password = maps:get(<<"password">>, Fields, <<>>),
+    case tasknotes_auth:verify(Username, Password) of
+        {ok, VerifiedUserId} ->
+            zev_session:renew(#{user_id => VerifiedUserId},
+                zev_http:redirect(<<"/todos">>));
+        error -> {render, #{message => ~"Incorrect login."}, #{status => 422}};
+        {error, unavailable} ->
+            {render, #{message => ~"Sign-in is temporarily unavailable. Try again later."},
+                #{status => 503}}
+    end.

@@ -1,0 +1,8 @@
+zev_pool:run(members, fun(Store) ->
+    Model = zev_postgres_example,
+    {ok, Ada} = zev_store:create(Store, Model, #{name => ~"Ada"}),
+    {ok, [Ada]} = zev_store:all(Store, Model, #{where => #{name => ~"Ada"}}),
+    {ok, Changed} = zev_store:update(Store, Ada, #{email => ~"ada@example.test"}),
+    {error, conflict} = zev_store:update(Store, Ada, #{name => ~"Older edit"}),
+    zev_store:delete(Store, Changed)
+end).

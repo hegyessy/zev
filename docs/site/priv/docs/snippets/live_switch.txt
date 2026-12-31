@@ -1,0 +1,2 @@
+ok = zev_events:replace(Signal, [{requests, api}]).
+maps:get(api, Latest).

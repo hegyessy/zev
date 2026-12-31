@@ -1,0 +1,15 @@
+<h1>Members</h1>
+<form action="/members" method="get">
+  <label for="search">Search names or email addresses</label>
+  <input id="search" name="q" value="{{data.query}}" maxlength="128">
+  <button>Search</button>
+</form>
+<ul>
+  {{#data.members}}<li><a href="{{url}}">{{name}}</a> {{email}}</li>{{/data.members}}
+</ul>
+{{^data.members}}<p>No members at this position. Clear the search or start again.</p>{{/data.members}}
+<nav aria-label="Member pages">
+  {{#data.previous_url}}<a rel="prev" href="{{data.previous_url}}">Previous</a>{{/data.previous_url}}
+  {{#data.next_url}}<a rel="next" href="{{data.next_url}}">Next</a>{{/data.next_url}}
+  <a href="/members">Start again</a>
+</nav>

@@ -1,0 +1,3 @@
+{"id":1,"op":"join","topic":"board","token":"WRITER"}
+{"id":2,"op":"move","card":1,"rev":"CURRENT_REV","to":"doing"}
+{"seen":7}

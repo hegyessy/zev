@@ -1,0 +1,11 @@
+-module(fieldnotes).
+-behaviour(zev_app).
+-export([routes/0, config/0]).
+
+routes() -> [{get, <<"/">>, fun(_) -> zev_http:text(<<"Hello">>) end}].
+
+config() ->
+    #{views => #{layout => false, engines => #{
+        fixed => {zev_mustache, #{templates => #{}}},
+        discovered => {zev_mustache, #{}}}},
+      static => #{prefix => <<"/assets">>}}.

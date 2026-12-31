@@ -1,0 +1,4 @@
+welcome(Ctx) ->
+    Name = zev_http:param(~"name", Ctx),
+    Badge = zev:fragment(?Strong(Name)),
+    zev:render(Ctx, ~"welcome", #{badge => Badge}).

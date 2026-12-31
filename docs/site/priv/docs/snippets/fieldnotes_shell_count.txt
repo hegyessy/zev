@@ -1,0 +1,7 @@
+ByStatus = fun(Db) ->
+    zev_store:summarize(Db, fieldnotes_member, #{
+        where => [{name, in, [~"Nora Reed", ~"Eli Reed"]}],
+        group_by => active,
+        select => #{members => count}})
+end.
+{ok, Counts} = Run(ByStatus).

@@ -1,0 +1,66 @@
+A session lets your app remember a browser between requests. Here a form and a JSON API share a display name. The values stay on the server. The browser holds only a random identifier in a cookie.
+
+## Add it {#add}
+
+Start with the preferences page from [Forms](/docs/forms#add). It already has sessions set up. In another generated app, run `bin/zev add sessions --dry-run` from the app folder, then `bin/zev add sessions` and `bin/zev build`.
+
+The session [origin](/docs/glossary#origin) must match the scheme, host and port you open in the browser. Setup generates `origin => development`, which follows the local server's printed address unless you set `APP_ORIGIN`. A packaged app needs an explicit origin. See [configuration](/docs/configuration#sessions).
+
+With the server stopped, add the API routes. This short module keeps the form's explicit origin of `http://127.0.0.1:4000`. If you're following the Fieldnotes tutorial, use [the full application module](/docs/fieldnotes-sessions#api) to preserve your other routes.
+
+@snippet sessions_app "src/fieldnotes.erl"
+
+`zev:browser()` loads the session and checks the origin and CSRF token on writes. For JSON routes, `zev:browser(#{errors => json})` also reports failures as JSON.
+
+## Use it {#use}
+
+Read a value with `zev_session:get/3`. To change it, wrap your response in `zev_session:put/3` and return that response from the handler. The middleware saves the change after rendering, before sending the response. An exception discards it. `zev_session:clear/1` retires the session and removes its data.
+
+Create the API module. It parses JSON, checks the submitted name and remembers it.
+
+@snippet sessions_api "src/fieldnotes_api.erl"
+
+From `fieldnotes/`, run `bin/zev server --port 4000` and open [preferences](http://127.0.0.1:4000/preferences). Run this script in the browser console. It fetches a CSRF token from `/api/session` and sends it back in a header. The browser attaches the cookie.
+
+@snippet sessions_fetch "Browser console · your app's origin"
+
+Expect `{name: 'Ada'}`, and the same name in the form on the next page load.
+
+### A frontend on another origin {#cross-origin}
+
+For a frontend on another origin, add `zev_cors` to dependencies and runtime applications. Allow the frontend's exact origin in both [CORS](/docs/glossary#cors) and CSRF settings. Use absolute API URLs such as `https://api.example.com/api/session` in both `fetch` calls and keep `credentials: 'include'`.
+
+@snippet sessions_cors_dependency "rebar.config · add inside deps"
+
+@snippet sessions_cors_config "src/fieldnotes.erl · config/0 for a hosted API"
+
+Cookies shared across sites need `same_site => none` and HTTPS, and browser privacy settings can still refuse them.
+
+## Limits {#limits}
+
+By default, a session expires after 30 minutes idle or 8 hours in total. An expired identifier loads an empty session. The memory store loses its sessions on restart. [Durable sessions](/docs/durable-sessions) preserve unexpired sessions on disk.
+
+`development_http => true` permits plain HTTP on loopback only. Cookies do not distinguish ports, so apps sharing a host need different session namespaces.
+
+Production defaults use a Secure, HttpOnly, SameSite=Lax cookie with a `__Host-` prefix; see [HTTPS](/docs/https-deployment). Session responses carry `Cache-Control: no-store`; preserve it through proxies.
+
+| Failure | What to do |
+| --- | --- |
+| 403: missing or rejected session, origin or token | Load a fresh page or bootstrap the API again; obtain a new token after login or logout. |
+| 409: another request changed the session | Show the current state and let the visitor choose what to resubmit. |
+| 503: the store is unavailable | Check the saved state before retrying; a write may already have happened. |
+
+A session recognizes the browser. To identify the person and decide what they may change, see [Sign in](/docs/auth).
+
+<details class="explainer"><summary>Use the libraries without the zev bundle</summary><p>Supervise your own store, then apply session middleware before CSRF:</p>
+<div class="code-block"><div class="code-label">Application code</div><pre tabindex="0"><code>{{data.snippets.sessions_independent}}</code></pre></div>
+<p><code>zev:compile/1,2</code> starts no workers, so tests need temporary stores. Custom stores implement <code>zev_session_store</code>; see its <a href="https://github.com/hegyessy/zev/blob/main/apps/zev_session/include/zev_session_store_contract.hrl">contract tests</a>.</p></details>
+
+## Go further {#next}
+
+- [Fieldnotes: remember a visitor](/docs/fieldnotes-sessions) uses the same session from a form and a browser API.
+- [Durable sessions](/docs/durable-sessions) survive a restart on one Erlang node.
+- [Sign in](/docs/auth) turns a verified account into a session.
+- [Forms](/docs/forms) is the usual way a session gets its first value.
+- [Configuration](/docs/configuration#sessions) lists the expiry and cookie settings.
+- In an Erlang shell, `h(zev_session).` has every helper and its guarantees.

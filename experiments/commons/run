@@ -1,0 +1,74 @@
+#!/usr/bin/env escript
+-mode(compile).
+
+main(Args) ->
+    ok = code:add_pathsa(filelib:wildcard("_build/default/lib/*/ebin")),
+    Dir = filename:dirname(escript:script_name()),
+    lists:foreach(fun(File) ->
+        {ok, Module, Beam} = compile:file(File, [binary, report, warnings_as_errors]),
+        {module, Module} = code:load_binary(Module, File, Beam)
+    end, filelib:wildcard(filename:join(Dir, "*.erl"))),
+    {ok, _} = application:ensure_all_started(zev),
+    {ok, _} = application:ensure_all_started(zev_live),
+    {ok, _} = application:ensure_all_started(zev_sqlite),
+    application:set_env(commons, demo, Args =:= [] orelse Args =:= ["preview"]),
+    case Args of
+        [] -> serve(Args, commons:data_dir());
+        [Mode] when Mode =:= "preview"; Mode =:= "lab" -> serve(["lab"], os:getenv("COMMONS_TEST_DIR"));
+        _ ->
+            %% Keep experiments and tests away from the developer's board.
+            Temp = filename:join(os:getenv("TMPDIR", "/tmp"),
+                "commons-" ++ binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(10)))),
+            ok = file:make_dir(Temp),
+            try serve(Args, Temp) after file:del_dir_r(Temp) end
+    end.
+
+serve(Args, Dir) ->
+    ok = filelib:ensure_path(Dir),
+    application:set_env(commons, data_dir, filename:absname(Dir)),
+    {ok, _} = zev:start(commons),
+    try run(Args) after zev:stop(commons) end.
+
+run([]) ->
+    io:format("Open http://127.0.0.1:~B/world~n", [zev:port(commons)]),
+    io:get_line("Press Return to stop. The board will be saved. ");
+run(["test"]) ->
+    ok = eunit:test([world_tests, board_tests, pulse_tests], [verbose]);
+run(["bench", Name]) ->
+    Module = case Name of "world" -> world_bench; "board" -> board_bench; "pulse" -> pulse_bench end,
+    lists:foreach(fun output/1, Module:run());
+run(["lab"]) ->
+    output(#{ready => zev:port(commons)}),
+    loop().
+
+%% Test-only control over stdin. No network endpoint for synthetic load.
+loop() ->
+    case io:get_line("") of
+        "status\n" ->
+            Workers = supervisor:count_children(zev_live_workers),
+            output(#{players => maps:get(players, world_map:stats()),
+                streams => proplists:get_value(active, Workers),
+                subscribers => ets:info(zev_events, size), vm_bytes => erlang:memory(total)}),
+            loop();
+        "edge\n" -> inject([edge]), loop();
+        "all\n" -> inject([edge, api, jobs]), loop();
+        "restart-world\n" ->
+            ok = gen_server:stop(world_map),
+            output(#{stopped => 1}),
+            loop();
+        "stop\n" -> ok;
+        eof -> ok
+    end.
+
+inject(Sources) ->
+    Parent = self(),
+    Start = erlang:monotonic_time(microsecond),
+    Pids = [spawn_link(fun() ->
+        lists:foreach(fun(I) -> ok = pulse_feed:record(S, I rem 401) end, lists:seq(1, 10000)),
+        Parent ! {done, self()}
+    end) || S <- Sources],
+    [receive {done, Pid} -> ok after 30000 -> error(producer_timeout) end || Pid <- Pids],
+    output(#{records => 10000 * length(Sources),
+        ingest_us => erlang:monotonic_time(microsecond) - Start}).
+
+output(Map) -> io:format("RESULT ~ts~n", [json:encode(Map)]).

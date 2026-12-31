@@ -1,0 +1,8 @@
+-module(html_notes_mustache_page).
+-behaviour(zev_page).
+-export([get/1, render/1]).
+
+get(Ctx) -> html_notes_page:get(Ctx).
+
+render(Ctx) ->
+    zev_view:view(html_notes_page:render(Ctx), #{layout => ~"layouts/notes"}).

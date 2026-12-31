@@ -1,0 +1,4 @@
+zev:get(~"/hello/:name", ~"hello", fun(Ctx) ->
+    Name = zev_http:param(~"name", Ctx),
+    #{title => <<"Welcome, ", Name/binary>>}
+end),

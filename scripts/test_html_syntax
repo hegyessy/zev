@@ -1,0 +1,129 @@
+#!/usr/bin/env escript
+%% Verify the public header and its effect on a fresh standalone OTP consumer.
+-mode(compile).
+
+main(Args) ->
+    Root = filename:dirname(filename:dirname(filename:absname(escript:script_name()))),
+    Output = case Args of
+        [] -> filename:join(temp_dir(), "zev-html-syntax-" ++
+                            integer_to_list(erlang:system_time(microsecond)) ++ "-" ++
+                            integer_to_list(erlang:unique_integer([positive])));
+        ["--output", Dir] -> filename:absname(Dir);
+        _ -> io:put_chars(standard_error, "Usage: escript scripts/test_html_syntax [--output DIR]\n"), halt(1)
+    end,
+    try verify(Root, Output)
+    catch Class:Reason:Stack ->
+        io:format(standard_error, "HTML syntax check failed: ~p:~tp~n~tp~n", [Class, Reason, Stack]), halt(1)
+    end.
+
+verify(Root, Output) ->
+    true = list_to_integer(erlang:system_info(otp_release)) >= 28,
+    Package = filename:join(Output, "zev_html"),
+    Ebin = filename:join(Package, "ebin"),
+    ok = filelib:ensure_dir(filename:join(Ebin, "unused")),
+    SourcePackage = filename:join(Root, "apps/zev_html"),
+    [copy(filename:join(SourcePackage, Name), filename:join(Package, Name))
+     || Name <- ["src", "include", "priv", "rebar.config"]],
+    [compile_source(Source, Ebin) || Source <- filelib:wildcard(filename:join(Package, "src/*.erl"))],
+    true = code:add_patha(Ebin),
+    {ok, [{application, zev_html, App}]} = file:consult(filename:join(Package, "src/zev_html.app.src")),
+    [kernel, stdlib] = proplists:get_value(applications, App),
+    [] = proplists:get_value(deps, consult(filename:join(Package, "rebar.config"))),
+    Consumer = filename:join(Output, "html_syntax_consumer.erl"),
+    copy(filename:join(SourcePackage, "test/fixtures/html_syntax_consumer.erl.src"), Consumer),
+    compile_source(Consumer, Ebin),
+    Expected = ~"<section class=\"directory\"><h1>Team</h1><h2>Members</h2><ul><li><strong>Zoë &amp; 東京</strong><span> — </span><em>Builder</em></li></ul><p>Members</p><dl><dt>Zoë &amp; 東京</dt><dd>Builder</dd></dl><p>Recovery</p><br></section>",
+    Expected = html_syntax_consumer:run(),
+    {ok, Source} = file:read_file(Consumer),
+    lists:foreach(fun(Name) ->
+        {ok, Example} = file:read_file(filename:join([Root, "docs/site/priv/docs/snippets", Name])),
+        {_, _} = binary:match(Source, Example)
+    end, ["html_maybe.txt", "html_shifts.txt"]),
+    Member = fun(Result) -> iolist_to_binary(zev_html:render(html_syntax_consumer:member(Result))) end,
+    ~"<div><h1>A &amp; B</h1><p>Gardener</p></div>" = Member({ok, ~"A & B"}),
+    ~"<div><h1>Member not found</h1><p>Try another name.</p></div>" = Member(not_found),
+    Shifts = fun(Days, Members) ->
+        iolist_to_binary(zev_html:render(html_syntax_consumer:shifts(Days, Members)))
+    end,
+    ~"<section><h2>Watering shifts</h2><p>No shifts yet.</p><dl></dl></section>" = Shifts([], []),
+    ~"<section><h2>Watering shifts</h2><dl><dt>Monday</dt><dd>Ada</dd><dt>Tuesday</dt><dd>Sam</dd></dl></section>" =
+        Shifts([~"Monday", ~"Tuesday"], [#{name => ~"Ada"}, #{name => ~"Sam"}]),
+    Semantic = ~"<time>2017 to Today</time><time datetime=\"2025-02-22\"><strong>Saturday</strong>, February 22nd</time><address>Jason &amp; Jill</address><address class=\"not-italic\"><strong>High Treason</strong><br>443 Clement St.</address>",
+    Semantic = html_syntax_consumer:semantic_elements(),
+    Constructor = filename:join(Output, "html_constructor_consumer.erl"),
+    copy(filename:join(SourcePackage, "test/fixtures/html_constructor_consumer.erl.src"), Constructor),
+    compile_source(Constructor, Ebin),
+    ~"<div><p>first</p><p>last</p></div>" = html_constructor_consumer:run(),
+    %% The header supplies ordinary constructor calls. Valid source must have
+    %% identical forms and executable code with or without the diagnostic pass.
+    {ok, Forms} = epp:parse_file(Consumer, []),
+    Forms = zev_html_transform:parse_transform(Forms, []),
+    Expanded = [erl_pp:form(F) || F <- Forms, element(1, F) =/= eof],
+    ok = file:write_file(filename:join(Output, "html_syntax_consumer.E"),
+                         unicode:characters_to_binary(Expanded)),
+    Plain = [F || F <- Forms, not transform_attribute(F)],
+    true = Plain =/= Forms,
+    Options = [binary, deterministic, warnings_as_errors, return_errors, return_warnings],
+    {ok, html_syntax_consumer, Beam, []} = compile:noenv_forms(Forms, Options),
+    {ok, html_syntax_consumer, Beam, []} = compile:noenv_forms(Plain, Options),
+    check_literals(filename:join(Output, "html_literal_errors.erl"), Options),
+    io:format("Standalone HTML passed on OTP ~s with only kernel and stdlib. "
+              "Forms and BEAM are unchanged by diagnostics.~n", [erlang:system_info(otp_release)]).
+
+check_literals(File, Options) ->
+    ok = file:write_file(File, ~"""
+        -module(html_literal_errors).
+        -include_lib("zev_html/include/zev_html.hrl").
+        -export([view/0]).
+        view() -> [
+            ?P("Hello"),
+            ?P(-1),
+            ?P(false),
+            ?Input(#{<<>> => ~"empty"}),
+            ?Input(#{id => ~"a", ~"ID" => ~"b"}),
+            ?Input(#{hidden => true}),
+            ?Input(#{maxlength => 12}),
+            ?Title(?Strong(~"News")),
+            ?Textarea(zev_html:raw(~"<br>")),
+            ?Script(?Br()),
+            ?Style(?Span(~"Bold"))
+        ].
+        """),
+    Name = filename:basename(File),
+    {error, [{Name, Errors}], []} = compile:noenv_file(File, Options),
+    Reasons = [implicit_charlist, invalid_child, invalid_child, invalid_attribute_name,
+        duplicate_attribute, invalid_boolean_attribute, invalid_attribute_value,
+        {text_only, ~"title"}, {text_only, ~"textarea"}, {text_only, ~"script"}, {text_only, ~"style"}],
+    lists:foreach(fun({Line, Reason, {{Line, Column}, zev_html_transform, Reason}}) ->
+        true = is_integer(Column) andalso Column > 0,
+        Message = unicode:characters_to_binary(zev_html_transform:format_error(Reason)),
+        true = byte_size(Message) > 0
+    end, lists:zip3(lists:seq(5, 15), Reasons, Errors)).
+
+compile_source(Source, Ebin) ->
+    case compile:noenv_file(Source, [binary, debug_info, warnings_as_errors,
+                                    return_errors, return_warnings]) of
+        {ok, Module, Beam, []} ->
+            File = filename:join(Ebin, atom_to_list(Module) ++ ".beam"),
+            ok = file:write_file(File, Beam),
+            {module, Module} = code:load_binary(Module, Source, Beam), ok;
+        Error -> error({compile_failed, Source, Error})
+    end.
+
+transform_attribute({attribute, _, compile, {parse_transform, zev_html_transform}}) -> true;
+transform_attribute(_) -> false.
+
+consult(File) -> {ok, Terms} = file:consult(File), Terms.
+
+copy(Source, Destination) ->
+    case filelib:is_dir(Source) of
+        true ->
+            ok = filelib:ensure_dir(filename:join(Destination, "unused")),
+            {ok, Names} = file:list_dir(Source),
+            [copy(filename:join(Source, Name), filename:join(Destination, Name)) || Name <- Names], ok;
+        false ->
+            ok = filelib:ensure_dir(Destination),
+            {ok, _} = file:copy(Source, Destination), ok
+    end.
+
+temp_dir() -> case os:getenv("TMPDIR") of false -> "/tmp"; Dir -> Dir end.

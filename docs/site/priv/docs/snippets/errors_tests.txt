@@ -1,0 +1,53 @@
+-module(fieldnotes_error_page_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+error_pages_test() ->
+    {ok, _} = application:ensure_all_started(zev),
+    zev_test:with_app(fieldnotes, #{sessions => false}, fun(Client) ->
+        {Missing, _} = zev_test:get(Client, ~"/missing"),
+        ?assertEqual(404, maps:get(status, Missing)),
+        ?assertEqual(1, length(binary:matches(zev_test:body(Missing), ~"<!doctype html>"))),
+        contains(Missing, ~"Page not found"),
+        contains(Missing, ~"Go to home"),
+        {Failure, _} = zev_test:get(Client, ~"/broken?private=query"),
+        ?assertEqual(500, maps:get(status, Failure)),
+        Id = maps:get(~"x-zev-error-id", maps:get(headers, Failure)),
+        contains(Failure, Id),
+        contains(Failure, ~"Something went wrong"),
+        ?assertEqual(nomatch, binary:match(zev_test:body(Failure), ~"private")),
+        {Json, _} = zev_test:get(Client, ~"/api/missing"),
+        ?assertEqual(404, maps:get(status, Json)),
+        ?assertEqual(#{~"error" => ~"record_not_found"}, json:decode(zev_test:body(Json))),
+        {Method, _} = zev_test:request(Client, post, ~"/", #{}),
+        ?assertEqual(405, maps:get(status, Method)),
+        ?assertEqual(~"GET, HEAD, OPTIONS", maps:get(~"allow", maps:get(headers, Method))),
+        contains(Method, ~"Method not allowed"),
+        {BadPath, _} = zev_test:get(Client, ~"/%GG"),
+        ?assertEqual(400, maps:get(status, BadPath)),
+        contains(BadPath, ~"Invalid address")
+    end).
+
+failed_error_page_test() ->
+    {ok, _} = application:ensure_all_started(zev),
+    %% A broken error renderer must not recursively render another error page.
+    Broken = fun(_) -> error(error_page_unavailable) end,
+    zev_test:with_app(fieldnotes, #{sessions => false, error_handler => Broken}, fun(Client) ->
+        {Missing, _} = zev_test:get(Client, ~"/missing"),
+        ?assertEqual(404, maps:get(status, Missing)),
+        ?assertEqual(~"Not Found", zev_test:body(Missing)),
+        {Failure, _} = zev_test:get(Client, ~"/broken"),
+        ?assertEqual(500, maps:get(status, Failure)),
+        ?assertEqual(~"Internal Server Error", zev_test:body(Failure)),
+        ?assert(is_binary(maps:get(~"x-zev-error-id", maps:get(headers, Failure))))
+    end).
+
+text_defaults_test() ->
+    {ok, _} = application:ensure_all_started(zev),
+    zev_test:with_app(fieldnotes, #{sessions => false, error_handler => false}, fun(Client) ->
+        {Missing, _} = zev_test:get(Client, ~"/missing"),
+        ?assertEqual(404, maps:get(status, Missing)),
+        ?assertEqual(~"Not Found", zev_test:body(Missing))
+    end).
+
+contains(Response, Text) ->
+    ?assertNotEqual(nomatch, binary:match(zev_test:body(Response), Text)).

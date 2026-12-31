@@ -1,0 +1,23 @@
+-module(html_notes_layout).
+-include_lib("zev_html/include/zev_html.hrl").
+-export([render/1]).
+
+render(#{data := #{title := Title}, content := Content, head := Head} = Ctx) ->
+    Html = ?Html(#{lang => ~"en"}, [
+        ?Head([
+            ?Meta(#{charset => ~"utf-8"}),
+            ?Meta(#{name => ~"viewport", content => ~"width=device-width, initial-scale=1"}),
+            ?Title(Title),
+            ?Link(#{rel => ~"stylesheet", href => zev_assets:url(Ctx, ~"site.css")}),
+            zev_html:raw(zev_view:content(Head))
+        ]),
+        ?Body([
+            ?Nav([
+                ?A(#{href => ~"/notes"}, ~"HTML layout"),
+                ?A(#{href => ~"/notes/mustache"}, ~"Mustache layout")
+            ]),
+            zev_html:raw(zev_view:content(Content)),
+            ?Footer(~"Written with Erlang")
+        ])
+    ]),
+    zev_html:render(?Document(Html)).

@@ -1,0 +1,2 @@
+<h1>About this garden</h1>
+<p>We grow herbs and share what we learn.</p>

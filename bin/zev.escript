@@ -1,0 +1,1 @@
+../apps/zev_cli/priv/bin/zev.escript

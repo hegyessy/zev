@@ -1,0 +1,150 @@
+#!/usr/bin/env escript
+-mode(compile).
+%% Each invocation is an independent BEAM. The only control input is stdin.
+main(Args) ->
+    ok = code:add_pathsa(filelib:wildcard("_build/default/lib/*/ebin")),
+    Files = ["experiments/commons/" ++ Name ++ ".erl" || Name <- ["board","board_store","board_card"]]
+        ++ filelib:wildcard("experiments/cluster/*.erl"),
+    [begin
+        {ok,M,B} = compile:file(F,[binary,report,warnings_as_errors]),
+        {module,M} = code:load_binary(M,F,B)
+    end || F <- Files],
+    {ok,_} = application:ensure_all_started(zev_sqlite),
+    {ok,_} = application:ensure_all_started(zev_websocket),
+    case Args of
+        ["test"] -> ok = eunit:test([M || {M,_} <- code:all_loaded(),
+            lists:prefix("cluster_",atom_to_list(M)), lists:suffix("_tests",atom_to_list(M))], [verbose]);
+        [] -> start(json:decode(list_to_binary(io:get_line(""))))
+    end.
+
+start(#{~"writer" := Writer, ~"file" := File, ~"epoch" := Epoch, ~"mode" := Mode,
+        ~"port" := Port, ~"linkKey" := LinkKey, ~"key" := Key, ~"live" := Live, ~"ttl" := TTL, ~"strategy" := Strategy} = Config) ->
+    Role = case Writer of true -> writer; false -> reader end,
+    ets:new(tickets,[named_table,protected,{read_concurrency,true}]),
+    Tokens = [begin
+        Token = binary:encode_hex(crypto:strong_rand_bytes(16)),
+        ets:insert(tickets,[{Token,Id},{Id,Token}]),
+        Token
+    end || Id <- lists:seq(1,1024)],
+    case Live of
+        0 -> ok;
+        _ ->
+            Options = #{shared => not lists:member(Strategy, [~"base", ~"group"]),
+                window => case Strategy of ~"base" -> 0; ~"cache" -> 0; _ -> mailbox end,
+                delta => case Strategy of ~"delta" -> single; ~"since" -> indexed; _ -> none end},
+            {ok,_} = cluster_board:start_link(Role,binary_to_list(File),Options),
+            case Role of
+                writer -> seed(maps:get(~"cards", Config, 6));
+                reader -> ok
+            end
+    end,
+    {ok,_} = cluster_presence:start_link(Epoch,TTL),
+    case Mode of
+        ~"local-desk" -> {ok,_} = cluster_desk:start_link(Strategy);
+        ~"local" -> ok;
+        ~"local-presence" -> ok;
+        _ ->
+            Kind = case Mode of ~"both" -> both; ~"presence" -> presence; ~"board" -> board end,
+            {ok,_} = cluster_link:start_link(Role,Port,LinkKey,Kind)
+    end,
+    %% Repair missed hints from storage even if neither peer sends again.
+    case {Role,Mode} of
+        {reader,~"presence"} -> ok;
+        {reader,_} -> spawn_link(fun reconcile/0);
+        _ -> ok
+    end,
+    case Live of
+        0 -> ok;
+        _ ->
+            {ok,_} = application:ensure_all_started(zev),
+            {ok,_} = application:ensure_all_started(zev_live),
+            {ok,_} = cluster_live:start(Live,Key)
+    end,
+    Handler = case Mode of ~"local-desk" -> cluster_desk_channel; _ -> cluster_channel end,
+    Dispatch = cowboy_router:compile([{'_', [{"/v1",zev_websocket,#{handler => Handler}}]}]),
+    {ok,_} = cowboy:start_clear(cluster,#{max_connections => 2048,
+        socket_opts => [{port,0},{ip,{127,0,0,1}},{send_timeout,3000},{send_timeout_close,true}]},
+        #{env => #{dispatch => Dispatch}}),
+    Sampler = spawn_link(fun() -> sample(0,0) end),
+    output(#{port => ranch:get_port(cluster), tokens => Tokens}),
+    try loop({Sampler, binary_to_list(File)})
+    after
+        cowboy:stop_listener(cluster),
+        Live =/= 0 andalso gen_server:stop(cluster_board)
+    end.
+
+%% Populate through real writes before connecting the peer or any readers.
+seed(Size) when is_integer(Size), Size >= 6, Size =< 160 ->
+    {_, Cards} = board_store:read(),
+    lists:foreach(fun(I) ->
+        {ok, I} = board_store:edit(board_store, editor,
+            {create, <<"Survey plot ", (integer_to_binary(I))/binary>>})
+    end, lists:seq(length(Cards) + 1, max(Size,length(Cards)))),
+    {_, Seeded} = board_store:read(),
+    true = length(Seeded) >= Size,
+    ok.
+
+reconcile() ->
+    timer:sleep(1000),
+    ok = cluster_board:refresh(force),
+    reconcile().
+
+sample(Bytes,Queue) ->
+    Max = max(Bytes,erlang:memory(total)),
+    Peak = lists:max([Queue | [N || Name <- [cluster_link,cluster_board,cluster_presence,board_store,cluster_desk,zev_events],
+        P <- [whereis(Name)], is_pid(P), {_,N} <- [process_info(P,message_queue_len)]]]),
+    receive {sample,Pid} -> Pid ! {peak,Max,Peak} after 25 -> ok end,
+    sample(Max,Peak).
+
+loop(Context) ->
+    case io:get_line("") of
+        eof -> ok;
+        "stop\n" -> ok;
+        Line ->
+            output(command(json:decode(list_to_binary(Line)),Context)),
+            loop(Context)
+    end.
+
+%% Metrics stay on the lab controller's private pipe.
+command(~"observe",_) -> ok = zev_metrics:attach(), #{ok => true};
+command(~"metrics",_) ->
+    case zev_metrics:snapshot() of
+        disabled -> #{enabled => false};
+        Stats -> Stats
+    end;
+command(~"detach",_) -> ok = zev_metrics:detach(), #{ok => true};
+command(~"status",{Sampler,_}) ->
+    Sampler ! {sample,self()},
+    {Memory,Peak} = receive {peak,B,Q} -> {B,Q} end,
+    Link = case whereis(cluster_link) of undefined -> #{}; _ -> cluster_link:command(status) end,
+    Board = case whereis(cluster_board) of undefined -> #{}; _ -> cluster_board:stats() end,
+    {Reductions,_} = erlang:statistics(reductions),
+    #{reductions => Reductions, board => Board, presence => cluster_presence:stats(), link => Link,
+        sockets => length(ranch:procs(cluster,connections)), subscribers => ets:info(zev_events,size),
+        vm_bytes => erlang:memory(total), peak_vm_bytes => Memory, peak_queue => Peak};
+command(#{~"desk" := _} = Request,_) -> cluster_desk:command(Request);
+%% Check final state against a separate connection, outside the timed sample.
+command(~"durable",{_,File}) ->
+    {ok, Db} = zev_store:open(File, [board_card]),
+    try
+        {ok, Rows} = zev_store:all(Db, board_card),
+        #{version => lists:max([V || #{changed := V} <- Rows]),
+          cards => [#{id => Id, rev => Rev, lane => Lane, title => Title}
+              || #{id := Id, '__meta__' := #{revision := Rev}, lane := Lane, title := Title}
+                  <- lists:sort(fun(A,B) -> maps:get(id,A) =< maps:get(id,B) end, Rows)]}
+    after zev_store:close(Db) end;
+command(~"board",_) -> cluster_channel:board();
+command(~"revoke_live",_) -> cluster_live:revoke();
+command(#{~"view" := Room},_) -> cluster_presence:view(Room);
+command(#{~"kill" := Id},_) ->
+    gen_server:call(cluster_presence, {kill, Id});
+command(#{~"revoke" := Id},_) ->
+    [{Id,Token}] = ets:take(tickets,Id),
+    ets:delete(tickets,Token),
+    ok = cluster_presence:revoke(Id),
+    zev_events:publish(board_store);
+command(Cmd,_) when Cmd =:= ~"cut"; Cmd =:= ~"heal"; Cmd =:= ~"repeat"; Cmd =:= ~"miss";
+                    Cmd =:= ~"miss_delta" ->
+    cluster_link:command(binary_to_existing_atom(Cmd)).
+
+output(Data) -> io:format("RESULT ~ts~n",[json:encode(Data)]).

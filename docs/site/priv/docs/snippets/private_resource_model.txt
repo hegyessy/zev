@@ -1,0 +1,17 @@
+-module(tasknotes_todo).
+-behaviour(zev_model).
+-export([schema/0, validate/1, validate_change/2]).
+
+schema() ->
+    #{table => todos, fields => #{
+        title => #{type => text, required => true},
+        completed => #{type => boolean, required => true},
+        owner_id => #{type => text, required => true}},
+      indexes => [#{on => [owner_id, id]}]}.
+
+validate(#{owner_id := <<>>}) -> #{owner_id => required};
+validate(_) -> #{}.
+
+validate_change(#{owner_id := Old}, #{owner_id := New}) when Old =/= New ->
+    #{owner_id => immutable};
+validate_change(_, _) -> #{}.

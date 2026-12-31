@@ -1,0 +1,5 @@
+zev:export(fieldnotes, "_build/public", #{
+    pages => [~"/"],
+    collections => [posts],
+    prefix => ~"/fieldnotes"
+}).

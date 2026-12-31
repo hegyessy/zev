@@ -1,0 +1,10 @@
+#!/usr/bin/env escript
+-mode(compile).
+main(Args) ->
+    Root = filename:dirname(filename:dirname(filename:absname(escript:script_name()))),
+    try
+        {ok, zev_tooling, Beam} = compile:file(filename:join(Root, "scripts/zev_tooling.erl"), [binary]),
+        {module, zev_tooling} = code:load_binary(zev_tooling, "zev_tooling.erl", Beam),
+        zev_tooling:load(Root, "tools/integration", ["compile"]),
+        zev_release:main(Root, Args)
+    catch Class:Reason -> io:format(standard_error, "Release failed: ~p:~tp~n", [Class, Reason]), halt(1) end.

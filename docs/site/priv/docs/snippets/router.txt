@@ -1,0 +1,6 @@
+%% In an Erlang shell with zev_router loaded:
+Router = zev_router:compile([
+    {<<"GET">>, <<"/hello/:name">>, greeting}
+]).
+zev_router:match(Router, <<"GET">>, <<"/hello/Ada">>).
+%% Returns: {ok, greeting, #{<<"name">> => <<"Ada">>}}

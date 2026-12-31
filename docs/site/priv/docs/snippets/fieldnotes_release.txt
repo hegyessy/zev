@@ -1,0 +1,3 @@
+bin/zev test
+bin/zev release
+mkdir -p ../fieldnotes-data

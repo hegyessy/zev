@@ -1,0 +1,11 @@
+<form id="preferences" action="/preferences" method="post"
+      data-zev-check="/preferences/check">
+  <input type="hidden" name="csrf" value="{{state.csrf}}">
+  <label for="name">Name</label>
+  <input id="name" name="name" value="{{data.values.name}}"
+         aria-describedby="name-error">
+  <output id="name-error" for="name">{{#data.field_errors.name}}Enter a name of 1–80 characters.{{/data.field_errors.name}}</output>
+  <button>Save name</button>
+  <output id="notice">{{data.notice}}</output>
+</form>
+<script src="{{#asset}}zev-forms.js{{/asset}}" defer></script>

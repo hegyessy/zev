@@ -1,0 +1,11 @@
+<nav aria-label="Documentation">
+  {{#groups}}
+  <details class="nav-group" name="{{name}}"{{#current}} open{{/current}}>
+    <summary>{{label}}</summary>
+    {{#items}}
+    <a href="{{path}}"{{#current}} aria-current="page"{{/current}}{{#searchable}}
+      data-search="{{slug}} {{title}} {{description}}{{#toc}} {{label}}{{/toc}}"{{/searchable}}>{{nav_title}}</a>
+    {{/items}}
+  </details>
+  {{/groups}}
+</nav>

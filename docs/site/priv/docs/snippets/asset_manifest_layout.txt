@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{data.title}}</title>
+  <link rel="stylesheet" href="{{#asset}}app_css{{/asset}}">
+  {{{head}}}
+</head>
+<body><main>{{{content}}}</main></body>
+</html>

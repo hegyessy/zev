@@ -1,0 +1,17 @@
+Expanded = false.
+Saving = true.
+ShowHelp = false.
+ControlAttrs = zev_html:attrs([
+    {type, ~"button"},
+    {class, zev_html:classes([
+        ~"button",
+        {~"is-expanded", Expanded},
+        {~"is-saving", Saving}
+    ])},
+    {disabled, Saving},
+    {~"aria-expanded", Expanded},
+    {~"aria-controls", ~"details"},
+    {~"aria-describedby", ~"help", ShowHelp}
+]).
+iolist_to_binary(zev_html:render(zev_html:element(button, ControlAttrs, ~"Details"))).
+%% <<"<button aria-controls=\"details\" aria-expanded=\"false\" class=\"button is-saving\" disabled type=\"button\">Details</button>">>

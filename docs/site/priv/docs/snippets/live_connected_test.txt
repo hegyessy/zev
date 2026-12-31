@@ -1,0 +1,9 @@
+connected_test() ->
+    {ok, _} = application:ensure_all_started(zev_live),
+    zev_test:with_app(fieldnotes, #{}, fun(Client) ->
+        zev_test_live:with_component(Client, ~"/hello/Ada", ~"main", fun(Page, Mounted) ->
+            ?assertNotEqual(nomatch, binary:match(zev_test:body(Page), ~"Hello, Ada.")),
+            {ok, Next} = zev_test_live:change(Mounted, ~"greeting-main", #{~"name" => ~"Lin"}),
+            ?assertNotEqual(nomatch, binary:match(zev_test_live:html(Next), ~"Hello, Lin."))
+        end)
+    end).

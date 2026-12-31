@@ -1,0 +1,12 @@
+---
+title: My trip
+date: 2026-10-05
+draft: false
+---
+# My trip
+
+The article and its photographs travel together.
+
+![The view from the summit](photo-1.png)
+
+![The path back down](photo-2.png)

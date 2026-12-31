@@ -1,0 +1,7 @@
+{application, zev_http, [
+    {description, "Request and response helpers and functional middleware"},
+    {vsn, "0.11.0"},
+    {modules, []},
+    {registered, []},
+    {applications, [kernel, stdlib]}
+]}.

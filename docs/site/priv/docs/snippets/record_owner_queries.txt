@@ -1,0 +1,6 @@
+categories(Db, UserId) ->
+    zev_store:all(Db, category, #{where => #{owner_id => UserId}}).
+
+entries(Db, UserId) ->
+    Owner = #{owner_id => UserId},
+    zev_store:all(Db, entry, #{where => [{category, any, Owner}]}).

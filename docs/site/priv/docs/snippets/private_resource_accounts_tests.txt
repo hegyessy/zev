@@ -1,0 +1,70 @@
+-module(tasknotes_accounts_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+password_test_() -> {timeout, 60, fun password_checks/0}.
+
+password_checks() ->
+    Password = ~"a long unique passphrase",
+    {ok, First} = tasknotes_password:hash(Password),
+    {ok, Second} = tasknotes_password:hash(Password),
+    ?assertNotEqual(First, Second),
+    ?assert(tasknotes_password:verify(Password, First)),
+    ?assertNot(tasknotes_password:verify(~"wrong", First)),
+    ?assertNot(tasknotes_password:verify(~"a different passphrase", First)),
+    ?assertEqual(nomatch, binary:match(First, Password)),
+    Unicode = ~"árvíztűrő tükörfúrógép 🐺",
+    {ok, UnicodeHash} = tasknotes_password:hash(Unicode),
+    ?assert(tasknotes_password:verify(Unicode, UnicodeHash)),
+    %% Count Unicode code points, not UTF-8 bytes, at account creation.
+    ?assertEqual({error, invalid_password}, tasknotes_password:hash(~"🐺🐺🐺🐺🐺🐺🐺🐺")),
+    Fifteen = binary:copy(~"a", 15),
+    {ok, Boundary} = tasknotes_password:hash(Fifteen),
+    ?assert(tasknotes_password:verify(Fifteen, Boundary)),
+    Maximum = binary:copy(~"a", 1024),
+    {ok, MaximumHash} = tasknotes_password:hash(Maximum),
+    ?assert(tasknotes_password:verify(Maximum, MaximumHash)),
+    [?assertEqual({error, invalid_password}, tasknotes_password:hash(Invalid))
+        || Invalid <- [~"short", <<255>>, binary:copy(~"a", 1025), "not a binary"]],
+    [?assertNot(tasknotes_password:verify(Invalid, First))
+        || Invalid <- [<<255>>, binary:copy(~"a", 1025), undefined]],
+    [?assertNot(tasknotes_password:verify(Password, Invalid))
+        || Invalid <- [~"broken", undefined, <<255>>,
+            binary:replace(First, ~"$1$", ~"$2$"),
+            binary:replace(First, ~"600000", ~"999999"),
+            binary:replace(First, ~"$", ~"!", [global]),
+            <<First/binary, 0>>]],
+    ?assert(tasknotes_password:verify(~"public dummy password", tasknotes_password:dummy())).
+
+accounts_test_() -> {timeout, 60, fun() -> tasknotes_test_db:with_store(fun(Store) ->
+    AlicePassword = ~"Alice has a long passphrase",
+    BobPassword = ~"Bob has another passphrase",
+    ?assertEqual({ok, ~"alice"}, tasknotes_accounts:create(Store, ~"alice", AlicePassword)),
+    ?assertEqual({ok, ~"bob"}, tasknotes_accounts:create(Store, ~"bob", BobPassword)),
+    ?assertEqual({ok, ~"alice"}, verify(Store, ~"alice", AlicePassword)),
+    ?assertEqual({ok, ~"bob"}, verify(Store, ~"bob", BobPassword)),
+    ?assertEqual(error, verify(Store, ~"alice", BobPassword)),
+    ?assertEqual(error, verify(Store, ~"missing", AlicePassword)),
+    ?assertEqual(error, verify(Store, ~"missing", ~"public dummy password")),
+    {ok, Before} = zev_store:all(Store, tasknotes_accounts, #{where => #{username => ~"alice"}}),
+    ?assertEqual({error, conflict}, tasknotes_accounts:create(Store, ~"alice", BobPassword)),
+    ?assertEqual({ok, Before}, zev_store:all(Store, tasknotes_accounts, #{where => #{username => ~"alice"}})),
+    ?assertEqual({ok, ~"alice"}, verify(Store, ~"alice", AlicePassword)),
+    ?assertEqual({error, invalid_password}, tasknotes_accounts:create(Store, ~"carol", ~"short")),
+    ?assertEqual({ok, []}, zev_store:all(Store, tasknotes_accounts, #{where => #{username => ~"carol"}})),
+    ?assertEqual({error, invalid_password},
+        tasknotes_accounts:create(Store, binary:copy(~"a", 64), ~"short")),
+    [?assertEqual({error, invalid_username}, tasknotes_accounts:create(Store, Name, AlicePassword))
+        || Name <- [~"", ~"Alice", ~" alice", ~"alice ", ~"a-b", ~"éva", ~"1alice",
+            binary:copy(~"a", 65), undefined]],
+    ?assertEqual(error, verify(Store, ~"Alice", AlicePassword)),
+    ?assertEqual({error, invalid_username}, tasknotes_accounts:create_prompt(~"Alice")),
+    Account = tasknotes_accounts:find(Store, ~"alice"),
+    ok = zev_store:close(Store),
+    ?assertEqual({ok, ~"alice"}, tasknotes_accounts:verify(Account, AlicePassword)),
+    ?assertEqual({error, unavailable}, tasknotes_accounts:verify({error, busy}, AlicePassword)),
+    ?assertEqual({error, unavailable}, verify(Store, ~"alice", AlicePassword)),
+    ?assertEqual({error, unavailable}, tasknotes_accounts:create(Store, ~"carol", AlicePassword))
+end) end}.
+
+verify(Store, Username, Password) ->
+    tasknotes_accounts:verify(tasknotes_accounts:find(Store, Username), Password).

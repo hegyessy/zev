@@ -1,0 +1,3 @@
+<h1>{{data.title}}</h1>
+<p>Meet us at the studio on Friday at 5 p.m.</p>
+<a href="/">Back to work history</a>

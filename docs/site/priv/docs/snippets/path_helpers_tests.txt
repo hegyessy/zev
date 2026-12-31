@@ -1,0 +1,49 @@
+-module(fieldnotes_paths_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+member_link_and_redirect_test() ->
+    App = zev_web:compile([
+        {get, fieldnotes_paths:new_member(), fun(_) -> zev_http:text(<<"New member form">>) end},
+        {get, fieldnotes_paths:member_pattern(),
+            fun(Ctx) -> zev_http:text(zev_http:param(<<"id">>, Ctx)) end}
+    ]),
+    %% IDs are decoded values. Each generated path captures the original once.
+    lists:foreach(fun({Id, Path}) ->
+        ?assertEqual(Path, fieldnotes_paths:member(Id)),
+        ?assertMatch(#{status := 200, body := Id},
+            zev_web:handle(App, zev_web:request(get, Path))),
+        ?assertMatch(#{status := 303, headers := #{~"location" := Path}},
+            zev_http:redirect(Path))
+    end, [
+        {~"Ada Lovelace", ~"/members/Ada%20Lovelace"},
+        {~"Zoë+100%?", ~"/members/Zo%C3%AB%2B100%25%3F"},
+        {~"%2F", ~"/members/%252F"}
+    ]),
+    ?assertError({reserved_member_id, new}, fieldnotes_paths:member(~"new")),
+    %% Escaping an ID cannot override a fixed route after decoding.
+    ?assertMatch(#{status := 200, body := ~"New member form"},
+        zev_web:handle(App, zev_web:request(get, ~"/members/%6Eew"))),
+    lists:foreach(fun(Id) ->
+        ?assertError({invalid_path_parameter, ~"id", invalid_segment},
+            fieldnotes_paths:member(Id))
+    end, [<<>>, ~".", ~"..", ~"a/b", ~B"a\b", <<0>>, <<127>>, "list ID"]),
+    ?assertMatch(#{status := 404},
+        zev_web:handle(App, zev_web:request(get, ~"/members/Ada/"))).
+
+hosting_prefix_test() ->
+    Pattern = zev_router:prefix(<<"/zev">>, fieldnotes_paths:member_pattern()),
+    Router = zev_router:compile([{<<"GET">>, Pattern, profile}]),
+    Path = fieldnotes_paths:member(<<"/zev">>, <<"Ada Lovelace">>),
+    ?assertEqual(<<"/zev/members/Ada%20Lovelace">>, Path),
+    ?assertEqual({ok, profile, #{<<"id">> => <<"Ada Lovelace">>}}, zev_router:match(Router, <<"GET">>, Path)),
+    ?assertEqual(~"/zev/static/site.css", zev_router:path(~"/zev", ~"/static/site.css", #{})),
+    ?assertError({invalid_path_prefix, trailing_slash},
+        zev_router:prefix(~"/zev/", fieldnotes_paths:member_pattern())),
+    ?assertEqual(~"/members/", zev_router:path(~"/members/", #{})).
+
+template_link_test() ->
+    Directory = filename:join(code:priv_dir(fieldnotes), "views"),
+    Templates = zev_mustache:load(Directory, [<<"member_link">>]),
+    Path = fieldnotes_paths:member(<<"Ada Lovelace">>),
+    Html = zev_mustache:render(<<"member_link">>, #{data => #{member_path => Path}}, Templates),
+    ?assertNotEqual(nomatch, binary:match(Html, <<"href=\"", Path/binary, "\"">>)).

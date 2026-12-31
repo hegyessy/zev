@@ -1,0 +1,22 @@
+-module(fieldnotes).
+-behaviour(zev_app).
+-export([routes/0, config/0]).
+
+routes() ->
+    Browser = [zev:browser()],
+    Api = [zev:browser(#{errors => json})],
+    [
+        {get, <<"/api/session">>, Api, fun fieldnotes_api:session/1},
+        {post, <<"/api/preferences">>, Api, fun fieldnotes_api:save/1},
+        {post, <<"/api/reset">>, Api, fun fieldnotes_api:reset/1},
+        {get, <<"/">>, zev_view:page(fieldnotes_home_page)},
+        {get, <<"/preferences">>, Browser, zev_view:page(fieldnotes_preferences_page)},
+        {post, <<"/preferences">>, Browser, zev_view:page(fieldnotes_preferences_page)}
+    ].
+
+config() ->
+    #{port => 4000,
+      views => #{layout => ~"layouts/site"},
+      sessions => #{store => memory,
+          origin => <<"http://127.0.0.1:4000">>,
+          development_http => true}}.

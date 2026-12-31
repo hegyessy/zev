@@ -1,0 +1,6 @@
+[#{id := Id, name := ~"Nora Reed"}] = Matches.
+Get = fun() ->
+    Run(fun(Db) -> zev_store:get(Db, fieldnotes_member, Id) end)
+end.
+{ok, Before} = Get().
+#{active := true, '__meta__' := #{revision := Rev}} = Before.

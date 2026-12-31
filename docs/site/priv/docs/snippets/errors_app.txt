@@ -1,0 +1,17 @@
+-module(fieldnotes).
+-behaviour(zev_app).
+-export([routes/0, config/0]).
+
+routes() ->
+    [{get, ~"/", zev_view:page(fieldnotes_home_page)},
+     {get, ~"/hello/:name", zev_view:page(fieldnotes_hello_page)},
+     {get, ~"/api/missing", fun(_) ->
+         zev_http:json(404, #{error => ~"record_not_found"})
+     end},
+     %% A local demonstration of an unexpected failure; remove after testing.
+     {get, ~"/broken", fun(_) -> error(~"private demonstration detail") end}].
+
+config() ->
+    {ok, Ip} = inet:parse_address(os:getenv("BIND_IP", "127.0.0.1")),
+    #{ip => Ip, views => #{layout => ~"layouts/site"},
+      error_handler => zev_view:page(fieldnotes_error_page, show)}.

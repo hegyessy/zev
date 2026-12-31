@@ -1,0 +1,10 @@
+%% Constructor-only modules need no header or parse transform.
+-module(html_constructor_consumer).
+-export([run/0]).
+
+run() ->
+    Tree = zev_html:element(~"div", [
+        zev_html:element(~"p", ~"first"),
+        zev_html:element(~"p", ~"last")
+    ]),
+    iolist_to_binary(zev_html:render(Tree)).

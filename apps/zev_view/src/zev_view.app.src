@@ -1,0 +1,5 @@
+{application, zev_view, [
+    {description, "Optional page callbacks, renderer adapters, and layouts"},
+    {vsn, "0.11.0"}, {modules, []}, {registered, []},
+    {applications, [kernel, stdlib, zev_http]}
+]}.

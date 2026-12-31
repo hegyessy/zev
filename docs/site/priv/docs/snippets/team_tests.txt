@@ -1,0 +1,16 @@
+-module(fieldnotes_team_page_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+team_page_test() ->
+    App = zev:compile(fieldnotes, #{port => 0, sessions => false}),
+    Response = zev_web:handle(App, zev_web:request(get, <<"/teams/gardeners">>)),
+    ?assertMatch(#{status := 200}, Response),
+    Body = iolist_to_binary(maps:get(body, Response)),
+    ?assertNotEqual(nomatch, binary:match(Body, <<"Neighborhood gardeners">>)),
+    ?assertNotEqual(nomatch, binary:match(Body, <<"Ada">>)),
+    ?assertNotEqual(nomatch, binary:match(Body, <<"Sam">>)).
+
+unknown_team_test() ->
+    App = zev:compile(fieldnotes, #{port => 0, sessions => false}),
+    Response = zev_web:handle(App, zev_web:request(get, <<"/teams/unknown">>)),
+    ?assertMatch(#{status := 404, body := <<"Team not found">>}, Response).

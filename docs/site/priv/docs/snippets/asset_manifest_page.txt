@@ -1,0 +1,10 @@
+-module(manifest_consumer_home_page).
+-behaviour(zev_page).
+-export([get/1, render/1]).
+
+get(_Ctx) ->
+    {render, #{title => ~"Welcome to manifest_consumer"}}.
+
+render(Ctx) ->
+    zev_view:template(Ctx, ~"home",
+        #{scripts => [zev_assets:url(Ctx, ~"app_js")]}).

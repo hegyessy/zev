@@ -1,0 +1,6 @@
+Disabled = zev:config(fieldnotes, #{port => 0}),
+false = maps:get(views, Disabled),
+false = maps:get(static, Disabled),
+Enabled = zev:config(fieldnotes, #{port => 0, views => #{layout => false}, static => #{}}),
+#{engine := mustache, layout := false, directory := _} = maps:get(views, Enabled),
+#{prefix := <<"/static">>, directory := _} = maps:get(static, Enabled).

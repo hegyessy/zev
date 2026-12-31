@@ -1,0 +1,7 @@
+-- Run as the database operator, connected to postgres.
+CREATE ROLE tasknotes_migration LOGIN;
+CREATE ROLE tasknotes_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+    NOREPLICATION NOBYPASSRLS;
+GRANT tasknotes_migration TO CURRENT_USER;
+CREATE DATABASE tasknotes OWNER tasknotes_migration ENCODING 'UTF8';
+CREATE DATABASE tasknotes_test OWNER tasknotes_migration ENCODING 'UTF8';

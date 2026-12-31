@@ -1,0 +1,1 @@
+[kernel, stdlib, crypto, zev, zev_supabase, zev_supabase_web, zev_env, zev_session, zev_csrf]

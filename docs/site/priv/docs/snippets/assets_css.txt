@@ -1,0 +1,18 @@
+.asset-card {
+  margin-block: 2rem;
+  padding: 1.5rem;
+  border: 2px solid #568068;
+  border-radius: 1rem;
+}
+
+.asset-card img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.asset-card button {
+  font: inherit;
+  padding: 0.5rem 1rem;
+  cursor: pointer;
+}

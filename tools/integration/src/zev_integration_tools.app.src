@@ -1,0 +1,7 @@
+{application, zev_integration_tools, [
+    {description, "Private repository integration tools"},
+    {vsn, "0.0.0"},
+    {modules, []},
+    {registered, []},
+    {applications, [kernel, stdlib, inets, erlexec, htmerl, hex_core]}
+]}.

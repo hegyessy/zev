@@ -1,0 +1,32 @@
+#!/usr/bin/env escript
+-mode(compile).
+
+main(["--fixture", Path]) -> run(Path, [supabase, local]);
+main(["--fixture", Path, "--mode", "supabase"]) -> run(Path, [supabase]);
+main(_) ->
+    io:put_chars("Usage: escript scripts/test_supabase --fixture /path/to/private-fixture.json [--mode supabase]\n"
+        "Uses a designated disposable project with the guide schema and two confirmed Auth test users.\n"), halt(1).
+
+run(Path, Modes) ->
+    Root = filename:dirname(filename:dirname(filename:absname(escript:script_name()))),
+    try
+        {ok, Bytes} = file:read_file(Path), Fixture = json:decode(Bytes),
+        ServerSecrets = case maps:find(~"secret_key", Fixture) of
+            {ok, Secret} -> [Secret];
+            error -> []
+        end,
+        put(fixture_secrets, ServerSecrets ++
+            [maps:get(~"password", U) || U <- maps:values(maps:get(~"users", Fixture))]),
+        {ok, zev_tooling, Beam} = compile:file(filename:join(Root, "scripts/zev_tooling.erl"), [binary]),
+        {module, zev_tooling} = code:load_binary(zev_tooling, "zev_tooling.erl", Beam),
+        zev_tooling:load(Root, "tools/integration", ["compile"]),
+        zev_supabase_check:check(Root, Fixture, Modes)
+    catch Class:Reason ->
+        Text = unicode:characters_to_binary(io_lib:format("~p:~tp", [Class, Reason])),
+        Secrets = case get(fixture_secrets) of undefined -> []; Values -> Values end,
+        Safe = lists:foldl(fun(Secret, Acc) -> binary:replace(Acc, Secret, ~"[redacted]", [global]) end,
+            Text, Secrets),
+        io:format(standard_error, "~ts~n", [Safe]),
+        io:put_chars(standard_error, "Supabase guide verification failed. Check the private fixture configuration and test logs.\n"),
+        halt(1)
+    end.

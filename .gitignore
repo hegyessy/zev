@@ -1,0 +1,10 @@
+_build/
+.DS_Store
+.rebar3/
+erl_crash.dump
+*.beam
+_checkouts/
+.env
+.env.*
+!.env.example
+/data/team_walkthrough/

@@ -1,0 +1,15 @@
+-module(fieldnotes_error_page).
+-behaviour(zev_page).
+-export([show/1, render/1]).
+
+show(#{error := #{status := Status} = Error}) ->
+    {Title, Message} = case Status of
+        400 -> {~"Invalid address", ~"Check the address and try again."};
+        404 -> {~"Page not found", ~"This page may have moved. Start again from home."};
+        405 -> {~"Method not allowed", ~"This address does not accept that request."};
+        500 -> {~"Something went wrong", ~"Try again later. Contact us with the reference below."}
+    end,
+    {render, Error#{title => Title, message => Message}, #{status => Status}}.
+
+render(Ctx) ->
+    zev_view:template(Ctx, ~"errors/request").

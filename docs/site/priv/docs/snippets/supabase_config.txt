@@ -1,0 +1,47 @@
+-module(tasknotes_config).
+-export([load/0, settings/0, provider_auth/0, install_sessions/0]).
+
+load() ->
+    Local = environment(),
+    {Connection, Provider} = connection(Local),
+    ok = zev_supabase_web:start_storage(Connection),
+    ok = application:set_env(tasknotes, supabase, Connection),
+    ok = application:set_env(tasknotes, provider_auth, Provider),
+    {ok, Ip} = inet:parse_address(binary_to_list(
+        zev_env:get("BIND_IP", ~"127.0.0.1", Local))),
+    #{ip => Ip, views => #{layout => ~"layouts/site"},
+      middleware => [zev_supabase_web:middleware(Connection)],
+      sessions => #{store => zev_supabase_web:browser_store(Connection),
+          origin => origin(Local),
+          development_http => zev_env:boolean("DEVELOPMENT_HTTP", true, Local)}}.
+
+%% Called explicitly by `bin/zev supabase setup --sessions --apply --offline`.
+%% Ordinary startup never creates or replaces database tables.
+install_sessions() ->
+    Local = environment(),
+    {Connection, Provider} = connection(Local),
+    ok = zev_supabase_web:start_storage(Connection),
+    case Provider of false -> ok = tasknotes_db:setup(); true -> ok end,
+    zev_supabase_web:install_storage(Connection).
+
+connection(Local) ->
+    Auth = case zev_env:get("AUTH_MODE", ~"supabase", Local) of
+        ~"supabase" -> #{authority => tasknotes_supabase_auth,
+            callback_url => <<(origin(Local))/binary, "/auth/callback">>};
+        ~"local" -> #{verify => fun tasknotes_accounts:verify/2};
+        _ -> error({invalid_environment, auth_mode})
+    end,
+    {zev_supabase_web:from_env(Auth#{env => Local,
+        session_table => tasknotes_browser_sessions}), maps:is_key(authority, Auth)}.
+
+environment() ->
+    case filelib:is_regular(".env") of
+        true -> zev_env:from_file(".env");
+        false -> #{}
+    end.
+origin(Local) -> zev_env:get("APP_ORIGIN", ~"http://127.0.0.1:8080", Local).
+
+settings() ->
+    {ok, Connection} = application:get_env(tasknotes, supabase),
+    Connection.
+provider_auth() -> application:get_env(tasknotes, provider_auth, false).

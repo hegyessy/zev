@@ -1,0 +1,5 @@
+{{ok, Counts}, #{statements := [#{sql := SQL}]}} =
+    Run(fun(Db) ->
+        zev_inspect:trace(Db, #{sql => true}, ByStatus)
+    end).
+SQL.

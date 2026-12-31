@@ -1,0 +1,9 @@
+Tab = spawn(fun() -> receive close -> ok end end).
+Watching = zev_presence:put(Tab, edge, zev_presence:new()).
+Switched = zev_presence:put(Tab, api, Watching).
+Tab ! close.
+{Tab, LastFeed, Remaining} = receive
+    {'DOWN', _, process, Tab, _} = Exit -> zev_presence:down(Exit, Switched)
+after 1000 -> error(missing_departure)
+end.
+{LastFeed, map_size(Remaining)}.

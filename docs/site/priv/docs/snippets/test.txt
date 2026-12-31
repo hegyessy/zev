@@ -1,0 +1,9 @@
+-module(fieldnotes_hello_page_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+page_test() ->
+    App = zev:compile(fieldnotes, #{port => 0, sessions => false}),
+    Response = zev_web:handle(App, zev_web:request(get, <<"/hello/Ada">>)),
+    ?assertMatch(#{status := 200}, Response),
+    Body = iolist_to_binary(maps:get(body, Response)),
+    ?assertNotEqual(nomatch, binary:match(Body, <<"Hello, Ada.">>)).

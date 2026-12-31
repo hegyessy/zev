@@ -1,0 +1,8 @@
+Team = #{
+    ~"date" => date_check,
+    ~"tabs" => open_tabs,
+    ~"copy" => #{
+        module => saved_copy,
+        inputs => #{watch => {~"date", checking}}
+    }
+},

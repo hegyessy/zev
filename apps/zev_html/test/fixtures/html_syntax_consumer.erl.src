@@ -1,0 +1,60 @@
+%% A disposable, independent consumer of the public header.
+-module(html_syntax_consumer).
+-include_lib("zev_html/include/zev_html.hrl").
+-include_lib("zev_html/include/zev_html.hrl").
+-export([run/0, semantic_elements/0, member/1, shifts/2]).
+
+run() ->
+    directory([#{name => ~"Zoë & 東京", bio => ~"Builder"}]).
+
+directory(Members) ->
+    {Heading, Label} = case Members of
+        [] -> {~"Empty", ~"No members"};
+        _ -> {~"Team", ~"Members"}
+    end,
+    Tree = ?Section(#{class => ~"directory"}, [
+        ?H1(Heading),
+        case Members of
+            [] -> ?P(Label);
+            _ -> [?H2(Label), ?Ul([card(M) || M <- Members])]
+        end,
+        ?P(Label),
+        ?Dl([[?Dt(Name), ?Dd(Bio)] || #{name := Name, bio := Bio} <:- Members]),
+        try load_extra()
+        catch error:unavailable -> [?P(~"Recovery"), ?Br()]
+        end
+    ]),
+    iolist_to_binary(zev_html:render(Tree)).
+
+member(Result) ->
+    ?Div(maybe
+        {ok, Name} ?= Result,
+        [?H1(Name), ?P(~"Gardener")]
+    else
+        not_found -> [?H1(~"Member not found"), ?P(~"Try another name.")]
+    end).
+
+shifts(Days, Members) ->
+    Names = [Name || #{name := Name} <:- Members],
+    ?Section([
+        ?H2(~"Watering shifts"),
+        [?P(~"No shifts yet.") || Days =:= []],
+        ?Dl([[?Dt(Day), ?Dd(Name)] || Day <- Days && Name <- Names])
+    ]).
+
+semantic_elements() ->
+    Tree = ?Fragment([
+        ?Time(~"2017 to Today"),
+        ?Time(#{datetime => ~"2025-02-22"}, [?Strong(~"Saturday"), ~", February 22nd"]),
+        ?Address(~"Jason & Jill"),
+        ?Address(#{class => ~"not-italic"}, [
+            ?Strong(~"High Treason"), ?Br(), ~"443 Clement St."
+        ])
+    ]),
+    iolist_to_binary(zev_html:render(Tree)).
+
+card(#{name := Name, bio := Bio}) ->
+    ?Li([?Strong(Name), details(Bio)]).
+
+details(Bio) -> [?Span(~" — "), ?Em(Bio)].
+load_extra() -> error(unavailable).

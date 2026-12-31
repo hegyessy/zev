@@ -1,0 +1,2 @@
+{"slot":"tasks","id":1,"op":"join","topic":"board","token":"WRITER"}
+{"slot":"map","id":1,"op":"join","topic":"world","token":"WRITER","z":0,"x":7,"y":0}

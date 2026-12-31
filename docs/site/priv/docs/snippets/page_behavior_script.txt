@@ -1,0 +1,10 @@
+import { greeting } from './greeting.js';
+
+const page = document.querySelector('[data-zev-page="interactive/show"]');
+if (page) {
+  const button = page.querySelector('button');
+  const status = page.querySelector('[role="status"]');
+  button.addEventListener('click', () => {
+    status.textContent = greeting(page.dataset.name);
+  });
+}

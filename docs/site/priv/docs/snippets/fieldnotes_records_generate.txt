@@ -1,0 +1,4 @@
+bin/zev generate resource member name:text active:boolean --path /members --search name --display name --with-delete --dry-run
+bin/zev generate resource member name:text active:boolean --path /members --search name --display name --with-delete
+bin/zev generate resource book title:text --path /books --dry-run
+bin/zev generate resource book title:text --path /books

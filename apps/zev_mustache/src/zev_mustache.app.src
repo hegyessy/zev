@@ -1,0 +1,5 @@
+{application, zev_mustache, [
+    {description, "Mustache adapter for the optional view package"},
+    {vsn, "0.11.0"}, {modules, []}, {registered, []},
+    {applications, [kernel, stdlib, zev_files, zev_view, bbmustache]}
+]}.

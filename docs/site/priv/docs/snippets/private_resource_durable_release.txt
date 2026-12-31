@@ -1,0 +1,7 @@
+bin/zev release
+export TASKNOTES_DATA_DIR="${TASKNOTES_DATA_DIR:-$(cd .. && pwd)/tasknotes-persistent}"
+mkdir -p "$TASKNOTES_DATA_DIR"
+chmod 700 "$TASKNOTES_DATA_DIR"
+printf '[{tasknotes, [{database, "%s/tasknotes.sqlite3"}]}, {mnesia, [{dir, "%s"}]}].\n' "$TASKNOTES_DATA_DIR" "$TASKNOTES_DATA_DIR" > config/release.config
+export RELX_CONFIG_PATH="$PWD/config/release.config"
+_build/prod/rel/tasknotes/bin/tasknotes console_clean

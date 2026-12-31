@@ -1,0 +1,108 @@
+%% The application owns its queries against the Supabase HTTP Data API.
+-module(tasknotes_todos).
+-export([list/1, find/2, create/2, update/4, delete/3, validate/1]).
+
+list(Credentials) ->
+    case rows(Credentials, get, [{~"order", ~"id.asc"}, {~"limit", ~"101"}], undefined) of
+        {ok, Rows} ->
+            {ok, #{data => lists:sublist(Rows, 100),
+                meta => #{has_more => length(Rows) > 100}}};
+        Error -> Error
+    end.
+
+find(Credentials, Id) ->
+    case uuid(Id) of
+        true -> one(rows(Credentials, get, [{~"id", eq(Id)}, {~"limit", ~"1"}], undefined));
+        false -> not_found
+    end.
+
+create(Credentials, Attributes) ->
+    Owner = zev_supabase_context:owner_id(Credentials),
+    case validate(Attributes) of
+        ok -> one(rows(Credentials, post, [], (wire(Attributes))#{~"owner_id" => Owner}));
+        Error -> Error
+    end.
+
+update(Credentials, Id, Attributes, Revision) ->
+    case {uuid(Id), uuid(Revision), validate(Attributes)} of
+        {false, _, _} -> not_found;
+        {_, false, _} -> invalid(revision);
+        {true, true, ok} ->
+            changed(Credentials, Id, rows(Credentials, patch,
+                [{~"id", eq(Id)}, {~"revision", eq(Revision)}], wire(Attributes)));
+        {_, _, Error} -> Error
+    end.
+
+delete(Credentials, Id, Revision) ->
+    case {uuid(Id), uuid(Revision)} of
+        {false, _} -> not_found;
+        {_, false} -> invalid(revision);
+        {true, true} ->
+            case changed(Credentials, Id, rows(Credentials, delete,
+                    [{~"id", eq(Id)}, {~"revision", eq(Revision)}], undefined)) of
+                {ok, _} -> ok;
+                Other -> Other
+            end
+    end.
+
+%% The owner filter is part of every request, including the mutation itself.
+%% There is no read-then-unscoped-write window when using a server secret key.
+rows(Credentials, Method, Query, Body) ->
+    Owner = zev_supabase_context:owner_id(Credentials),
+    Filters = [{~"owner_id", eq(Owner)},
+        {~"select", ~"id,revision,owner_id,title,completed"} | Query],
+    case zev_supabase_context:request(Credentials, Method, ~"/rest/v1/zev_tasknotes_todos",
+            Filters, Body) of
+        {ok, Status, JSON} when Status >= 200, Status < 300, is_list(JSON) ->
+            try {ok, [record(Row, Owner) || Row <- JSON]}
+            catch _:_ -> {error, invalid_response} end;
+        {ok, _, _} -> {error, unavailable};
+        {error, _} -> {error, unavailable}
+    end.
+
+one({ok, [Row]}) -> {ok, Row};
+one({ok, []}) -> not_found;
+one({ok, _}) -> {error, invalid_response};
+one(Error) -> Error.
+
+%% Zero rows may mean a missing/private record or a competing revision.
+%% Only an owner-filtered read distinguishes these; other users still see 404.
+changed(Credentials, Id, {ok, []}) ->
+    case find(Credentials, Id) of
+        {ok, _} -> {error, conflict};
+        Other -> Other
+    end;
+changed(_, _, Result) -> one(Result).
+
+record(#{~"id" := Id, ~"revision" := Revision, ~"owner_id" := Owner,
+        ~"title" := Title, ~"completed" := Completed}, Owner) ->
+    true = uuid(Id),
+    true = uuid(Revision),
+    true = is_binary(Title),
+    true = is_boolean(Completed),
+    #{id => Id, attributes => #{title => Title, completed => Completed, owner_id => Owner},
+      meta => #{revision => Revision}}.
+
+wire(#{title := Title, completed := Completed}) ->
+    #{~"title" => Title, ~"completed" => Completed}.
+eq(Value) -> <<"eq.", Value/binary>>.
+
+validate(#{title := Title, completed := Completed} = Attributes) when map_size(Attributes) =:= 2 ->
+    case title(Title) andalso is_boolean(Completed) of
+        true -> ok;
+        false -> invalid(fields)
+    end;
+validate(_) -> invalid(fields).
+
+title(Value) when is_binary(Value), byte_size(Value) =< 800 ->
+    try binary:match(Value, <<0>>) =:= nomatch andalso
+        unicode:characters_to_binary(Value) =:= Value andalso
+        length(unicode:characters_to_list(Value)) =< 200 andalso string:trim(Value) =/= <<>>
+    catch _:_ -> false end;
+title(_) -> false.
+
+uuid(Value) when is_binary(Value) ->
+    re:run(Value, ~B/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/,
+        [{capture, none}]) =:= match;
+uuid(_) -> false.
+invalid(Field) -> {error, {validation, [#{path => [Field], code => invalid}]}}.

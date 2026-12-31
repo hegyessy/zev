@@ -1,0 +1,5 @@
+-module(garden_about_page).
+-export([get/1, render/1]).
+
+get(_Ctx) -> {render, #{title => <<"About this garden">>}}.
+render(Ctx) -> zev_view:template(Ctx, <<"about">>).

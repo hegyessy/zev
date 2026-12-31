@@ -1,0 +1,6 @@
+<section data-zev-page="interactive/show" data-name="{{data.name}}">
+  <h1>{{data.title}}</h1>
+  <p>Your page is ready.</p>
+  <button type="button">Try the page script</button>
+  <p role="status"></p>
+</section>

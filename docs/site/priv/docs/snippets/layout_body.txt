@@ -1,0 +1,5 @@
+<body>
+  {{> components/site_header}}
+  <main>{{{content}}}</main>
+  {{> components/site_footer}}
+</body>

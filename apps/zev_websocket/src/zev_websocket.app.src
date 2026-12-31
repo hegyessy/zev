@@ -1,0 +1,7 @@
+{application, zev_websocket, [
+    {description, "Cowboy WebSocket adapter for Ze'ev channels"},
+    {vsn, "0.11.0"},
+    {modules, []},
+    {registered, []},
+    {applications, [kernel, stdlib, zev_channels, cowboy]}
+]}.

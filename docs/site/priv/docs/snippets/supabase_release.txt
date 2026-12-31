@@ -1,0 +1,6 @@
+bin/zev build
+bin/zev release
+cd _build/prod/rel/tasknotes
+# Supply SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY through the host environment.
+# Keep AUTH_MODE=supabase; the release uses the same remote project and records.
+bin/tasknotes foreground

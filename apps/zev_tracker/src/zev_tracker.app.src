@@ -1,0 +1,5 @@
+{application, zev_tracker, [
+    {description, "Process membership, incremental presence and expiring peer views"},
+    {vsn, "0.11.0"}, {modules, []}, {registered, []},
+    {applications, [kernel, stdlib]}
+]}.

@@ -1,0 +1,314 @@
+-module(zev_session).
+-moduledoc """
+Browser sessions with explicit storage and response-carried changes.
+
+Supervise a store, e.g. `zev_session_memory` or `zev_session_mnesia`; place `middleware/1`
+before handlers and `zev_csrf`. Cookies hold random identifiers; data/CSRF tokens
+stay server-side. Sessions verify neither identity nor permissions. Use `renew/2`
+after verified login or privilege changes.
+
+`get/2,3` reads the request snapshot. Return mutation helpers' updated response
+or render result: effects commit after normal return/successful rendering, before
+transmission. Exceptions discard effects. Commits cannot undo business writes or
+cancel handlers. Completed responses carry `Cache-Control: no-store`.
+
+Storage operations are not replayed. A timeout/503 may follow committed session
+or business writes; it does not prove failure.
+""".
+-compile(warn_missing_doc).
+-export([middleware/1, get/2, get/3, put/3, delete/2, renew/2, clear/1,
+         token/1, ensure/1, guard/1]).
+
+-export_type([options/0, result/0, effect/0]).
+-doc """
+Required: `store => {Module, Reference}`, cookie `namespace` (1 to 64 ASCII
+letters/digits/underscores/hyphens), and exact pathless HTTP(S) `origin`.
+Defaults: `development_http => false`, `same_site => lax`, `errors => text`.
+Alternatives: `same_site => strict | none`, `errors => json`.
+
+Normal operation requires HTTPS: Secure, HttpOnly, Path=/ cookie named
+`__Host-zev_<namespace>`. `development_http => true` permits only loopback HTTP,
+names it `zev_dev_<namespace>`, omits Secure, and forbids `same_site => none`.
+Ports do not isolate cookies; apps sharing a hostname need distinct namespaces.
+Unknown/invalid settings raise `{invalid_option, sessions, Key, Reason}`.
+""".
+-type options() :: #{store := {module(), term()}, namespace := binary(), origin := binary(),
+    development_http => boolean(), same_site => lax | strict | none, errors => text | json}.
+%% This shape is shared with the optional view layer without depending on it.
+-doc """
+HTTP response or render result; mutation helpers preserve its shape and append response-metadata effects.
+""".
+-type result() :: zev_http:response() | {render, map()} | {render, map(), map()}.
+-doc """
+Queued operation constructed by response helpers and applied in order after handling/rendering.
+""".
+-type effect() :: {put, term(), term()} | {delete, term()} | {renew, map()} | clear | ensure.
+
+%% Options are compiled once. Stores are explicit application children, not
+%% global application environment or resources owned by a request process.
+-doc """
+Validates `options/0` once and returns session-loading/committing middleware.
+Missing/expired identifiers yield fresh anonymous snapshots; only writes/ensure
+allocate storage. Existing successful reads touch idle expiry. Bare responses
+with status >=400 neither allocate nor touch; explicit effects commit on any
+normal return status.
+
+Errors: malformed/duplicate selected cookie 400, stale version 409, oversized
+data 500, storage failure/capacity 503, in the configured format. Nesting raises
+`nested_session_middleware`. Streams permit only `ensure`; other effects raise
+`stream_session_mutation`.
+""".
+-spec middleware(options()) -> zev_http:middleware().
+middleware(Options) ->
+    Config = config(Options),
+    fun(Ctx, Next) ->
+        case maps:is_key(zev_session, Ctx) of true -> error(nested_session_middleware); false -> ok end,
+        case load(Ctx, Config) of
+            {ok, Session} ->
+                Response = zev_http:validate(Next(Ctx#{zev_session => Session})),
+                stream_guard(Session, Response, finish(Session, Response));
+            {error, invalid_cookie} -> failure(400, invalid_session_cookie, Config);
+            {error, _} -> failure(503, session_unavailable, Config)
+        end
+    end.
+
+-doc """
+Reads the request snapshot, defaulting to `undefined`; queued changes are not visible. Requires session middleware; see `get/3`.
+""".
+-spec get(term(), zev_http:context()) -> term().
+get(Key, Ctx) -> get(Key, Ctx, undefined).
+-doc """
+Reads a snapshot key with explicit default; missing session context raises `session_middleware_required`.
+""".
+-spec get(term(), zev_http:context(), term()) -> term().
+get(Key, #{zev_session := #{snapshot := #{data := Data}}}, Default) -> maps:get(Key, Data, Default);
+get(_, _, _) -> error(session_middleware_required).
+-doc """
+Queues a key/value change on the returned response/render result. Commit compares the captured version; concurrent changes may return 409.
+""".
+-spec put(term(), term(), result()) -> result().
+put(Key, Value, Response) -> queue({put, Key, Value}, Response).
+-doc """
+Queues key removal, permitting absent keys. Return the updated response/render result to commit.
+""".
+-spec delete(term(), result()) -> result().
+delete(Key, Response) -> queue({delete, Key}, Response).
+%% Login/privilege changes replace data and rotate both credentials.
+-doc """
+Queues replacement of all data and rotation of identifier/CSRF token after
+verified login or privilege change. Existing sessions are atomically replaced
+only if the captured version matches; stale requests conflict. Resets idle and
+absolute lifetimes; fetch a new token after the response. Fresh contexts store
+their already fresh identifier/token with the supplied data.
+""".
+-spec renew(map(), result()) -> result().
+renew(Data, Response) when is_map(Data) -> queue({renew, Data}, Response).
+-doc """
+Queues revocation and cookie removal, e.g. logout. Later saves/touches cannot
+restore the old session; business work already performed is not undone.
+A subsequent put/delete/renew raises `session_change_after_clear` at commit;
+repeated clear/ensure preserve pending revocation.
+""".
+-spec clear(result()) -> result().
+clear(Response) -> queue(clear, Response).
+-doc """
+Queues creation of a fresh session or touch of an existing one, preserving data. The only permitted session effect on streaming responses.
+""".
+-spec ensure(result()) -> result().
+ensure(Response) -> queue(ensure, Response).
+-doc """
+Returns the snapshot CSRF token; requires session middleware. Expose in forms
+or response bodies, never URLs. Fresh tokens become usable after ensure/write.
+""".
+-spec token(zev_http:context()) -> binary().
+token(#{zev_session := #{snapshot := #{csrf := Token}}}) -> Token;
+token(_) -> error(session_middleware_required).
+
+%% Recheck the captured session version without extending its idle lifetime.
+%% A fresh session becomes valid only after its response ensures or writes it.
+-doc """
+Captures a zero-argument session-version check; requires session middleware.
+Reloads without extending idle expiry; true only while the captured version is
+current. Expiry, renewal, revocation, writes or storage failure return false.
+Fresh sessions pass only after ensure/write. Verifies no application permissions
+and cannot cancel running work.
+""".
+-spec guard(zev_http:context()) -> fun(() -> boolean()).
+guard(#{zev_session := Session}) -> session_guard(Session);
+guard(_) -> error(session_middleware_required).
+
+session_guard(#{config := Config, key := Key, snapshot := #{version := Version}}) ->
+    fun() ->
+        case store(Config, {load, Key}) of
+            {ok, #{version := Version}} -> true;
+            _ -> false
+        end
+    end.
+
+queue(Op, #{status := _} = Response) -> append_effect(Op, Response);
+queue(Op, {render, Data}) -> queue(Op, {render, Data, #{}});
+queue(Op, {render, Data, Options}) ->
+    %% Response metadata is forwarded only after rendering succeeds.
+    Meta = maps:get(response_metadata, Options, #{}),
+    {render, Data, Options#{response_metadata => append_effect(Op, Meta)}}.
+
+append_effect(Op, Metadata) ->
+    Metadata#{zev_session => maps:get(zev_session, Metadata, []) ++ [Op]}.
+
+config(Options) ->
+    Defaults = #{development_http => false, same_site => lax, errors => text},
+    Allowed = [store, namespace, origin, development_http, same_site, errors],
+    zev_options:allowed(Options, Allowed, sessions),
+    Config = maps:merge(Defaults, Options),
+    Store = zev_options:required(Config, store, sessions),
+    require(case Store of {M, _} when is_atom(M) -> true; _ -> false end,
+        store, expected_adapter_and_reference),
+    Namespace = zev_options:required(Config, namespace, sessions),
+    Origin = zev_options:required(Config, origin, sessions),
+    #{development_http := Dev, same_site := Site, errors := Errors} = Config,
+    require(is_binary(Namespace) andalso byte_size(Namespace) > 0 andalso
+        byte_size(Namespace) =< 64 andalso
+        re:run(Namespace, ~B/^[a-zA-Z0-9_-]+\z/, [{capture, none}]) =:= match,
+        namespace, expected_cookie_namespace),
+    require(is_boolean(Dev), development_http, expected_boolean),
+    require(lists:member(Site, [lax, strict, none]), same_site, expected_lax_strict_or_none),
+    require(lists:member(Errors, [text, json]), errors, expected_text_or_json),
+    require(zev_origin:valid(Origin), origin, expected_origin_without_path),
+    case Dev of
+        true ->
+            require(zev_origin:loopback(Origin), origin, development_requires_loopback_http),
+            require(Site =/= none, same_site, none_requires_https);
+        false -> require(case Origin of <<"https://", _/binary>> -> true; _ -> false end,
+            origin, https_required)
+    end,
+    Name = case Dev of true -> <<"zev_dev_", Namespace/binary>>;
+                            false -> <<"__Host-zev_", Namespace/binary>> end,
+    Config#{cookie => Name, cookie_options => #{path => <<"/">>, secure => not Dev,
+        http_only => true, same_site => Site}}.
+
+require(Test, Key, Reason) -> zev_options:require(Test, sessions, Key, Reason).
+
+load(#{request := #{headers := Headers}}, Config) ->
+    case cookie(maps:get(<<"cookie">>, Headers, <<>>), maps:get(cookie, Config)) of
+        {ok, Id} ->
+            Key = key(Id, Config),
+            case store(Config, {load, Key}) of
+                {ok, Snapshot} -> {ok, #{config => Config, id => Id, key => Key, snapshot => Snapshot, fresh => false}};
+                not_found -> {ok, fresh(Config)};
+                _ -> {error, unavailable}
+            end;
+        absent -> {ok, fresh(Config)};
+        invalid -> {error, invalid_cookie}
+    end.
+
+fresh(Config) ->
+    Id = random(),
+    #{config => Config, id => Id, key => key(Id, Config), fresh => true,
+      snapshot => #{data => #{}, csrf => random(), version => 1}}.
+random() -> binary:encode_hex(crypto:strong_rand_bytes(32)).
+key(Id, #{namespace := Namespace}) -> {Namespace, crypto:hash(sha256, Id)}.
+store(#{store := {Module, Ref}}, Op) -> zev_session_store:call(Module, Ref, Op).
+
+stream_guard(#{fresh := Fresh} = Session, Original, #{stream := Stream} = Response) ->
+    Existing = maps:get(authorize, Stream),
+    Current = session_guard(Session),
+    Guard = fun() -> Current() andalso Existing() end,
+    case not Fresh orelse lists:member(ensure, maps:get(zev_session, Original, [])) of
+        true -> Response#{stream => Stream#{authorize => Guard}};
+        false -> Response
+    end;
+stream_guard(_, _, Response) -> Response.
+
+finish(Session, Response0) ->
+    Ops = maps:get(zev_session, Response0, []),
+    case maps:is_key(stream, Response0) andalso lists:any(fun(Op) -> Op =/= ensure end, Ops) of
+        true -> error(stream_session_mutation);
+        false -> ok
+    end,
+    Response = maps:remove(zev_session, Response0),
+    %% Explicit operations commit after any normally returned response. Bare
+    %% rejections do not allocate or touch a session; exceptions never get here.
+    case Ops =:= [] andalso maps:get(status, Response) >= 400 of
+        true -> private(Response);
+        false -> commit(Session, Ops, Response)
+    end.
+
+commit(#{config := Config, snapshot := Snapshot} = Session, Ops, Response) ->
+    {Action, Data} = lists:foldl(fun operation/2, {read, maps:get(data, Snapshot)}, Ops),
+    case persist(Action, Data, Session) of
+        {ok, none} -> private(Response);
+        {ok, {cookie, Id}} -> private(set_cookie(Id, Config, Response));
+        {ok, clear} -> private(zev_http:cookie(maps:get(cookie, Config), <<>>,
+            (maps:get(cookie_options, Config))#{max_age => 0}, Response));
+        {error, conflict} -> failure(409, session_conflict, Config);
+        {error, too_large} -> failure(500, session_data_too_large, Config);
+        _ -> failure(503, session_unavailable, Config)
+    end.
+operation(ensure, {read, Data}) -> {ensure, Data};
+operation(ensure, Acc) -> Acc;
+operation({put, K, V}, {Action, Data}) when Action =/= clear -> {write_action(Action), Data#{K => V}};
+operation({delete, K}, {Action, Data}) when Action =/= clear -> {write_action(Action), maps:remove(K, Data)};
+operation({renew, Data}, {Action, _}) when Action =/= clear -> {renew, Data};
+operation(clear, _) -> {clear, #{}};
+operation(_, {clear, _}) -> error(session_change_after_clear).
+write_action(renew) -> renew;
+write_action(_) -> write.
+
+persist(clear, _, #{fresh := true}) -> {ok, clear};
+persist(clear, _, #{config := Config, key := Key}) ->
+    case store(Config, {revoke, Key}) of ok -> {ok, clear}; Error -> Error end;
+persist(read, _, #{fresh := true}) -> {ok, none};
+persist(renew, Data, #{fresh := false, config := Config, key := Key, snapshot := #{version := V}}) ->
+    NewId = random(),
+    result(store(Config, {renew, Key, V, key(NewId, Config), Data, random()}), {cookie, NewId});
+persist(_, Data, #{fresh := true, config := Config, key := Key, id := Id, snapshot := #{csrf := Csrf}}) ->
+    result(store(Config, {create, Key, Data, Csrf}), {cookie, Id});
+persist(write, Data, #{config := Config, key := Key, snapshot := #{version := V}}) ->
+    result(store(Config, {save, Key, V, Data}), none);
+persist(_, _, #{config := Config, key := Key, snapshot := #{version := V}}) ->
+    result(store(Config, {touch, Key, V}), none).
+result({ok, _}, Cookie) -> {ok, Cookie};
+result(Error, _) -> Error.
+
+set_cookie(Id, Config, Response) ->
+    zev_http:cookie(maps:get(cookie, Config), Id, maps:get(cookie_options, Config), Response).
+private(Response) -> zev_http:header(<<"cache-control">>, <<"no-store">>, Response).
+failure(Status, Code, #{errors := Format}) ->
+    Response = case Format of
+        json -> zev_http:json(Status, #{error => Code});
+        text -> zev_http:text(Status, message(Code))
+    end,
+    private(Response).
+
+message(session_conflict) -> <<"Your session changed in another request. Reload the page before trying again.">>;
+message(invalid_session_cookie) -> <<"Invalid session cookie. Clear this site's cookies and try again.">>;
+message(session_unavailable) -> <<"Session storage is unavailable. Please try again shortly.">>;
+message(session_data_too_large) -> <<"Session data could not be saved.">>.
+
+%% Strict cookie parser, independent of Cowboy. Reject duplicate selected
+%% cookies, quoted IDs and non-canonical IDs; don't create atoms from input.
+cookie(<<>>, _) -> absent;
+cookie(Header, Name) when is_binary(Header), byte_size(Header) =< 8192 ->
+    try
+        true = re:run(Header, ~B/^[\x20-\x7E\t]*\z/, [{capture, none}]) =:= match,
+        Pairs = [cookie_pair(string:trim(P, both, " \t")) || P <- binary:split(Header, <<";">>, [global])],
+        case [V || {N, V} <- Pairs, N =:= Name] of
+            [] -> absent;
+            [Id] -> case re:run(Id, ~B/^[0-9A-F]{64}\z/, [{capture, none}]) of
+                match -> {ok, Id}; _ -> invalid end;
+            _ -> invalid
+        end
+    catch _:_ -> invalid
+    end;
+cookie(_, _) -> invalid.
+cookie_pair(Pair) ->
+    [Name, Value] = binary:split(Pair, <<"=">>),
+    true = re:run(Name, ~B/^[!#$%&'*+.^_`|~0-9A-Za-z-]+\z/, [{capture, none}]) =:= match,
+    Octets = case Value of
+        <<$", Tail/binary>> when byte_size(Tail) > 0 ->
+            Size = byte_size(Tail) - 1,
+            <<Inner:Size/binary, $">> = Tail, Inner;
+        _ -> Value
+    end,
+    true = re:run(Octets, ~B/^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]*\z/, [{capture, none}]) =:= match,
+    {Name, Value}.

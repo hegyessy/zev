@@ -1,0 +1,47 @@
+-module(recordnotes_members).
+-behaviour(zev_model).
+-export([schema/0, validate/1, profile/2, rename/4, list/3]).
+
+schema() ->
+    #{table => members,
+      fields => #{name => #{type => text, required => true},
+                  email => text,
+                  team_id => #{type => integer, references => recordnotes_team}},
+      relationships => #{team => {belongs_to, team_id}}}.
+
+profile(Store, Id) ->
+    maybe
+        {ok, Member} ?= zev_store:get(Store, ?MODULE, Id),
+        zev_store:load(Store, Member, [team])
+    end.
+
+list(Store, Text, Position) ->
+    Query = #{search => #{fields => [name, email], text => Text}, limit => 2},
+    case Position of
+        start -> zev_store:page(Store, ?MODULE, Query);
+        {forward, Id} -> zev_store:page(Store, ?MODULE, Query#{where => [{id, gt, Id}]});
+        {back, Id} -> zev_store:page(Store, ?MODULE,
+            Query#{where => [{id, lt, Id}], order_by => [{id, desc}]})
+    end.
+
+validate(#{name := Name}) ->
+    case string:trim(Name) of
+        <<>> -> #{name => required};
+        Text ->
+            case string:length(Text) =< 80 of
+                true -> #{};
+                false -> #{name => too_long}
+            end
+    end.
+
+rename(Store, Id, Name, Revision) ->
+    case zev_store:get(Store, ?MODULE, Id) of
+        {ok, _} when Revision =:= <<>> -> {error, {validation, #{revision => required}}};
+        {ok, #{'__meta__' := #{revision := Revision}} = Member} ->
+            case zev_model:valid(text, Name) of
+                true -> zev_store:update(Store, Member, #{name => string:trim(Name)});
+                false -> {error, {validation, #{name => invalid_type}}}
+            end;
+        {ok, _} -> {error, conflict};
+        Other -> Other
+    end.

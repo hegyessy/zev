@@ -1,0 +1,3 @@
+{zev_content, "~> 0.11.0"},
+{zev_frontmatter, "~> 0.11.0"},
+{zev_markdown, "~> 0.11.0"}

@@ -1,0 +1,14 @@
+#!/usr/bin/env escript
+-mode(compile).
+main(Args) ->
+    Root = filename:dirname(filename:dirname(filename:absname(escript:script_name()))),
+    try
+        {ok, zev_tooling, Beam} = compile:file(filename:join(Root, "scripts/zev_tooling.erl"), [binary]),
+        {module, zev_tooling} = code:load_binary(zev_tooling, "zev_tooling.erl", Beam),
+        case Args of
+            [] ->
+                zev_tooling:load(Root, "tools/integration", ["eunit", "--module", "zev_release_tests,zev_release_packages_tests,zev_release_runner_tests"]),
+                zev_tooling:suite(Root, "zev_release_SUITE", []);
+            _ -> error("Usage: test_release_automation")
+        end
+    catch Class:Reason -> io:format(standard_error, "Release recovery check failed: ~p:~tp~n", [Class, Reason]), halt(1) end.

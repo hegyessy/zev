@@ -1,0 +1,7 @@
+shifts(Days, Members) ->
+    Names = [Name || #{name := Name} <:- Members],
+    ?Section([
+        ?H2(~"Watering shifts"),
+        [?P(~"No shifts yet.") || Days =:= []],
+        ?Dl([[?Dt(Day), ?Dd(Name)] || Day <- Days && Name <- Names])
+    ]).

@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+example=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# Each consumer gets just its own direct dependency and local package sources.
+check() (
+    mkdir "$work/$1"
+    cd "$work/$1"
+    mkdir _checkouts test
+    printf '{minimum_otp_vsn, "28"}.\n{deps, [%s]}.\n' "$1" > rebar.config
+    cp "$example/counter.erl" "$example/$1_consumer_tests.erl" test/
+    for package in "$@"; do
+        mkdir "_checkouts/$package"
+        src="$example/../../apps/$package"
+        cp -R "$src/src" "$src/rebar.config" "_checkouts/$package/"
+    done
+    if [ "$1" = zev_websocket ]; then
+        cp "$example/client.mjs" .
+    fi
+    rebar3 tree
+    rebar3 eunit
+    erl -noshell -pa _build/test/checkouts/*/ebin -eval "
+        {ok, {docs_v1, _, _, _, #{<<\"en\">> := Text}, _, Entries}} = code:get_doc($1),
+        true = byte_size(Text) > 0,
+        true = lists:any(fun({{callback, _, _}, _, _, D, _}) -> is_map(D); (_) -> false end, Entries),
+        halt()."
+)
+
+check zev_channels
+check zev_websocket zev_channels

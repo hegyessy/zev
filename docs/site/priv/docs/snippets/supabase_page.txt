@@ -1,0 +1,121 @@
+-module(tasknotes_todo_page).
+-behaviour(zev_page).
+-export([get/1, post/1, render/1]).
+
+get(#{supabase := Credentials, route := #{path := Path}, state := #{user_id := UserId}} = Ctx) ->
+    case Path of
+        <<"/todos">> -> index(Credentials, Ctx);
+        <<"/todos/new">> -> form(<<"new">>, <<"/todos">>, #{}, <<>>, <<>>, 200);
+        <<"/todos/:id">> -> detail(Credentials, UserId, zev_http:param(<<"id">>, Ctx), <<"show">>);
+        <<"/todos/:id/edit">> -> detail(Credentials, UserId, zev_http:param(<<"id">>, Ctx), <<"edit">>)
+    end.
+
+post(#{supabase := Credentials, route := #{path := Path}, params := Params,
+       state := #{form := Fields, user_id := UserId}}) ->
+    case Path of
+        <<"/todos">> -> save(Credentials, UserId, new, Fields);
+        <<"/todos/:id">> -> save(Credentials, UserId, {edit, maps:get(<<"id">>, Params)}, Fields);
+        <<"/todos/:id/delete">> -> remove(Credentials, UserId, maps:get(<<"id">>, Params), Fields)
+    end.
+
+index(Credentials, Ctx) ->
+    maybe
+        true ?= zev_http:query(Ctx) =:= {ok, #{}},
+        {ok, #{data := Rows, meta := #{has_more := More}}} ?= tasknotes_todos:list(Credentials),
+        {render, #{view => ~"index", more => More,
+            members => [summary(Row) || Row <- Rows]}}
+    else
+        false -> zev_http:text(400,
+            ~"This list does not support search or pagination. Open /todos.");
+        {error, _} -> unavailable()
+    end.
+
+summary(#{id := Id, attributes := Attributes}) ->
+    Label = case maps:get(title, Attributes, Id) of <<>> -> Id; Value -> Value end,
+    #{id => Id, label => Label, url => path(Id)}.
+
+detail(Credentials, UserId, Id, View) ->
+    case owned(Credentials, UserId, Id) of
+        {ok, #{attributes := Attributes, meta := #{revision := Revision}}} ->
+            form(View, path(Id), values(Attributes), Revision, <<>>, 200);
+        not_found -> not_found();
+        {error, _} -> unavailable()
+    end.
+
+save(Credentials, UserId, Target, Fields) ->
+    Values = maps:from_list([{Wire, maps:get(Wire, Fields, <<>>)} || {Wire, _, _} <- fields()]),
+    Revision = maps:get(<<"revision">>, Fields, <<>>),
+    maybe
+        {ok, Attributes} ?= parse(Values),
+        {ok, #{id := Id}} ?= persist(Credentials, UserId, Target, Attributes, Revision),
+        zev_http:redirect(path(Id))
+    else
+        {error, {validation, _}} -> failed_form(Target, Values, Revision,
+            <<"Check the fields and try again.">>, 422);
+        {error, conflict} -> failed_form(Target, Values, Revision,
+            <<"This todo changed. Open the latest version before trying again.">>, 409);
+        not_found -> not_found();
+        {error, _} -> unavailable()
+    end.
+
+persist(Credentials, _UserId, new, Attributes, _) ->
+    tasknotes_todos:create(Credentials, Attributes);
+persist(Credentials, UserId, {edit, Id}, Attributes, Revision)
+        when is_binary(Revision), byte_size(Revision) > 0, byte_size(Revision) =< 1024 ->
+    case owned(Credentials, UserId, Id) of
+        {ok, _} -> tasknotes_todos:update(Credentials, Id, Attributes, Revision);
+        Other -> Other
+    end;
+persist(_, _, {edit, _}, _, _) ->
+    {error, {validation, [#{path => [revision], code => required}]}}.
+
+remove(Credentials, UserId, Id, Fields) ->
+    Revision = maps:get(~"revision", Fields, <<>>),
+    maybe
+        {ok, _} ?= owned(Credentials, UserId, Id),
+        true ?= is_binary(Revision) andalso byte_size(Revision) > 0
+            andalso byte_size(Revision) =< 1024,
+        ok ?= tasknotes_todos:delete(Credentials, Id, Revision),
+        zev_http:redirect(~"/todos")
+    else
+        false -> zev_http:text(422, ~"A revision is required.");
+        {error, conflict} -> zev_http:text(409, ~"This todo changed. Reload before deleting.");
+        {error, {validation, _}} -> zev_http:text(422, ~"A valid revision is required.");
+        not_found -> not_found();
+        {error, _} -> unavailable()
+    end.
+
+owned(Credentials, _UserId, Id) -> tasknotes_todos:find(Credentials, Id).
+
+failed_form(new, Values, Revision, Message, Status) ->
+    form(<<"new">>, <<"/todos">>, Values, Revision, Message, Status);
+failed_form({edit, Id}, Values, Revision, Message, Status) ->
+    form(<<"edit">>, path(Id), Values, Revision, Message, Status).
+
+form(View, Action, Values, Revision, Message, Status) ->
+    Completed = maps:get(<<"completed">>, Values, <<"false">>),
+    {render, #{view => View, action => Action, edit_url => <<Action/binary, "/edit">>,
+        values => Values, selected => #{completed_true => Completed =:= <<"true">>,
+            completed_false => Completed =:= <<"false">>},
+        revision => Revision, message => Message}, #{status => Status}}.
+
+fields() -> [{<<"title">>, title, text}, {<<"completed">>, completed, boolean}].
+
+parse(Values) ->
+    try {ok, maps:from_list([{Field, parse_value(Kind, maps:get(Wire, Values))} ||
+        {Wire, Field, Kind} <- fields()])}
+    catch error:badarg -> {error, {validation, [#{path => [], code => invalid_type}]}} end.
+
+parse_value(text, Value) -> Value;
+parse_value(boolean, <<"true">>) -> true;
+parse_value(boolean, <<"false">>) -> false;
+parse_value(_, _) -> error(badarg).
+
+values(Attributes) ->
+    #{<<"title">> => maps:get(title, Attributes, <<>>),
+      <<"completed">> => atom_to_binary(maps:get(completed, Attributes, false))}.
+
+path(Id) -> <<"/todos/", (uri_string:quote(Id))/binary>>.
+not_found() -> zev_http:text(404, <<"Todo not found">>).
+unavailable() -> zev_http:text(503, <<"Storage unavailable.">>).
+render(#{data := #{view := View}} = Ctx) -> zev_view:template(Ctx, <<"todo/", View/binary>>).

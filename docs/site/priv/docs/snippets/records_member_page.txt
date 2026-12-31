@@ -1,0 +1,51 @@
+-module(recordnotes_member_page).
+-behaviour(zev_page).
+-export([get/1, post/1, render/1]).
+
+get(Ctx) -> member(Ctx, fun(Store, Id) -> show(Store, Id, #{}, <<>>, 200) end).
+
+post(#{state := #{form := Form}} = Ctx) ->
+    member(Ctx, fun(Store, Id) -> save(Store, Id, Form) end).
+
+member(#{store := Store, params := #{~"id" := Text}}, Fun) when byte_size(Text) =< 19 ->
+    try binary_to_integer(Text) of
+        Id when Id > 0, Id < 1 bsl 63 -> Fun(Store, Id);
+        _ -> missing()
+    catch error:badarg -> missing() end;
+member(_, _) -> missing().
+
+save(Store, Id, Form) ->
+    Name = maps:get(~"name", Form, <<>>),
+    Revision = maps:get(~"revision", Form, <<>>),
+    Edit = #{name => Name, revision => Revision},
+    case recordnotes_members:rename(Store, Id, Name, Revision) of
+        {ok, _} -> zev_http:redirect(path(Id));
+        {error, {validation, Issues}} -> show(Store, Id, Edit, validation_message(Issues), 422);
+        {error, conflict} -> show(Store, Id, Edit,
+            ~"Someone saved a newer version. Open the latest profile before trying again.", 409);
+        not_found -> missing();
+        {error, _} -> unavailable()
+    end.
+
+show(Store, Id, Edit, Message, Status) ->
+    case recordnotes_members:profile(Store, Id) of
+        {ok, #{name := Name, email := Email, team := Team, '__meta__' := #{revision := Rev}}} ->
+            Profile = #{name => Name, revision => Rev,
+                team_name => case Team of null -> ~"No team"; #{name := T} -> T end,
+                email => case Email of null -> <<>>; _ -> Email end},
+            {render, #{member => maps:merge(Profile, Edit),
+                action => path(Id), message => Message}, #{status => Status}};
+        not_found -> missing();
+        {error, _} -> unavailable()
+    end.
+
+validation_message(#{name := required}) -> ~"Enter a name.";
+validation_message(#{name := too_long}) -> ~"Use a name of 80 characters or fewer.";
+validation_message(#{revision := _}) -> ~"Open the latest profile before saving.";
+validation_message(_) -> ~"Enter a valid name.".
+
+path(Id) -> <<"/members/", (integer_to_binary(Id))/binary>>.
+missing() -> zev_http:text(404, ~"Member not found").
+unavailable() -> zev_http:text(503,
+    ~"The directory is unavailable. If you were saving, check the latest profile before trying again.").
+render(Ctx) -> zev_view:template(Ctx, ~"members/show").

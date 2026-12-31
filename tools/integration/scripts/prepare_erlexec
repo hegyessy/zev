@@ -1,0 +1,41 @@
+#!/usr/bin/env escript
+-mode(compile).
+
+%% Private tooling patch for erlexec 99c1fbf1d80daacdaba73113821bf70c7da7e1cf.
+%% Remove this patch when the dependency provides synchronized group creation.
+main([Dependency]) ->
+    try
+        Root = filename:dirname(filename:dirname(filename:absname(escript:script_name()))),
+        ok = file:set_cwd(Dependency),
+        Source = "c_src/exec_impl.cpp",
+        {ok, Before} = file:read_file(Source),
+        case digest(Before) of
+            "38b0bf1845abacea65014d4ec7fcc53b69107350bc93d010335c66f4f9fb363b" ->
+                Patch = filename:join(Root, "patches/erlexec-process-groups.patch"),
+                run("patch", ["--batch", "--forward", "-p1", "-i", Patch]);
+            "ea3319ffe90368cb6630f02be654f4af663f04a97461bd51420403d4a79c9683" -> ok;
+            _ -> error("Unexpected erlexec source; review its pin and private process-group patch before building")
+        end,
+        {ok, After} = file:read_file(Source),
+        "ea3319ffe90368cb6630f02be654f4af663f04a97461bd51420403d4a79c9683" = digest(After),
+        Make = case os:type() of
+            {unix, OS} when OS =:= freebsd; OS =:= netbsd; OS =:= openbsd; OS =:= dragonfly -> "gmake";
+            _ -> "make"
+        end,
+        run(Make, ["-C", "c_src", "BASEDIR=.."])
+    catch Class:Reason ->
+        io:format(standard_error, "Cannot prepare private erlexec dependency (~p:~tp).~n", [Class, Reason]),
+        halt(1)
+    end.
+
+digest(Data) -> string:lowercase(binary_to_list(binary:encode_hex(crypto:hash(sha256, Data)))).
+run(Program, Args) ->
+    Executable = case os:find_executable(Program) of false -> error({missing_executable, Program}); P -> P end,
+    Port = open_port({spawn_executable, Executable}, [binary, exit_status, stderr_to_stdout, {args, Args}]),
+    collect(Port).
+collect(Port) ->
+    receive
+        {Port, {data, Bytes}} -> io:put_chars(Bytes), collect(Port);
+        {Port, {exit_status, 0}} -> ok;
+        {Port, {exit_status, Status}} -> error({command_failed, Status})
+    end.

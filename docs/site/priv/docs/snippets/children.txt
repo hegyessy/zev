@@ -1,0 +1,3 @@
+%% Add to src/fieldnotes.erl and include children/0 in its export list.
+children() ->
+    [#{id => counter, start => {fieldnotes_counter, start_link, []}}].

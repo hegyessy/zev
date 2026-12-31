@@ -1,0 +1,8 @@
+{"1.2.0",
+[{<<"htmerl">>,{pkg,<<"htmerl">>,<<"0.2.1">>},0}]}.
+[
+{pkg_hash,[
+ {<<"htmerl">>, <<"4E89105C14891390E2CDE68BF9558A2BCDC8DE3BDA5D0FC0B0C6B43B0DA48AD1">>}]},
+{pkg_hash_ext,[
+ {<<"htmerl">>, <<"EBD3F54E6DC98594F54BB3C214F5B96CAE90D1AE2A4B7E487FBE94A929110015">>}]}
+].

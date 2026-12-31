@@ -1,0 +1,3 @@
+[data-zev-page="interactive/show"] [role="status"] {
+  color: rgb(10, 80, 30);
+}

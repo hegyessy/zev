@@ -1,0 +1,8 @@
+Tree = zev_html:element(section, #{class => ~"notes"}, [
+    zev_html:element(h1, ~"Zoë & 東京"),
+    zev_html:element(p, zev_html:text("A Unicode character list")),
+    zev_html:void(br)
+]).
+Normalized = zev_html:normalize(Tree).
+iolist_to_binary(zev_html:render(Normalized)).
+%% <<"<section class=\"notes\"><h1>Zoë &amp; 東京</h1><p>A Unicode character list</p><br></section>"/utf8>>

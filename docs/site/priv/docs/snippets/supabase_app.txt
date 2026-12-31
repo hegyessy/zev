@@ -1,0 +1,35 @@
+-module(tasknotes).
+-behaviour(zev_app).
+-export([routes/0, config/0, children/0]).
+
+routes() ->
+    Browser = [zev:browser()],
+    Protected = [zev:browser(), zev_supabase_web:require()],
+    [{get, ~"/", zev_view:page(tasknotes_home_page)},
+     {get, ~"/login", Browser, zev_view:page(tasknotes_login_page)},
+     {post, ~"/login", Browser, zev_view:page(tasknotes_login_page)},
+     {get, ~"/register", Browser, zev_view:page(tasknotes_accounts_page)},
+     {post, ~"/register", Browser, zev_view:page(tasknotes_accounts_page)},
+     {get, ~"/forgot-password", Browser, zev_view:page(tasknotes_accounts_page)},
+     {post, ~"/forgot-password", Browser, zev_view:page(tasknotes_accounts_page)},
+     {get, ~"/auth/callback", Browser, zev_view:page(tasknotes_accounts_page)},
+     {get, ~"/reset-password", Browser, zev_view:page(tasknotes_accounts_page)},
+     {post, ~"/reset-password", Browser, zev_view:page(tasknotes_accounts_page)},
+     {post, ~"/logout", Browser, fun(Ctx) ->
+         zev_supabase_web:sign_out(Ctx, zev_http:redirect(~"/login")) end},
+     {get, ~"/todos", Protected, zev_view:page(tasknotes_todo_page)},
+     {get, ~"/todos/new", Protected, zev_view:page(tasknotes_todo_page)},
+     {post, ~"/todos", Protected, zev_view:page(tasknotes_todo_page)},
+     {get, ~"/todos/:id", Protected, zev_view:page(tasknotes_todo_page)},
+     {get, ~"/todos/:id/edit", Protected, zev_view:page(tasknotes_todo_page)},
+     {post, ~"/todos/:id", Protected, zev_view:page(tasknotes_todo_page)},
+     {post, ~"/todos/:id/delete", Protected, zev_view:page(tasknotes_todo_page)}].
+
+config() -> tasknotes_config:load().
+
+children() ->
+    Sessions = zev_supabase_web:children(tasknotes_config:settings()),
+    case tasknotes_config:provider_auth() of
+        true -> Sessions;
+        false -> [tasknotes_db:child_spec() | Sessions]
+    end.

@@ -1,0 +1,101 @@
+:root {
+  color-scheme: light;
+  font: 16px/1.5 system-ui, sans-serif;
+  color: #192f2a;
+  background: #fbfaf6;
+  --green: #155b47;
+  --line: #c6d1c7;
+  --muted: #50645d;
+}
+* { box-sizing: border-box }
+body { margin: 0 }
+main { width: min(36rem, 90%); margin: clamp(1.2rem, 5vh, 3.5rem) auto }
+a { color: var(--green); text-underline-offset: .2em }
+a:hover { text-decoration-thickness: 2px }
+header, nav, aside, .actions { display: flex; align-items: baseline; gap: 1rem }
+header, aside { justify-content: space-between; flex-wrap: wrap }
+header { padding-bottom: 1rem; border-bottom: 1px solid var(--line) }
+.wordmark { text-decoration: none; font: bold 1.72rem Georgia, serif; letter-spacing: -.045em; color: inherit }
+header a:not(.wordmark), .actions a { font-size: .92rem }
+nav { gap: .27rem; margin-top: 1.25rem }
+nav a { flex: 1; font-size: clamp(.79rem, 3.6vw, .94rem); text-align: center; border-radius: .4rem; padding: .54rem .1rem; text-decoration: none; color: var(--muted) }
+nav span { font-variant-numeric: tabular-nums; font-size: .83em; margin-right: .18em }
+nav a:hover { background: #eaf1ea }
+nav [aria-current] { color: #153f33; background: #dceae0; font-weight: 650 }
+h1 { margin: 2rem 0 .45rem; font: 400 clamp(2.3rem, 9vw, 3rem)/1.1 Georgia, serif; letter-spacing: -.045em }
+.hint { color: var(--muted); margin: 0 0 1.65rem; text-wrap: pretty }
+.field { padding-bottom: .35rem }
+label { font-weight: 560; font-size: .95rem }
+select, input:not([type=hidden]) {
+  width: 100%; display: block; padding: .62rem .8rem; font: inherit; color: inherit;
+  background: white; border: 1px solid #98aba1; border-radius: .4rem; margin: .35rem 0 .2rem;
+}
+select { min-width: 0; min-height: 2.85rem }
+input::placeholder { color: #68746e }
+:focus-visible { outline: 3px solid #508773; outline-offset: 3px }
+output { display: block; overflow-wrap: anywhere }
+output[for] { font-size: .9rem; color: #973c21; min-height: 1.6em }
+.field:has(output[for]:not(:empty)) :is(input,select) { border-color: #973c21 }
+.actions { align-items: center; flex-wrap: wrap; margin-top: .28rem }
+button { font: inherit; font-weight: 620; border: 0; border-radius: .45rem; min-height: 2.9rem; padding: .65rem 1.3rem; color: white; background: var(--green); cursor: pointer }
+button:hover { background: #0c4436 }
+.link, .link:hover { background: transparent; padding: .48rem 0; color: var(--green); font-size: .92rem; font-weight: normal; text-decoration: underline; text-underline-offset: .2em }
+.link:hover { text-decoration-thickness: 2px }
+button:disabled { opacity: .7; cursor: progress }
+#notice { margin-top: .9rem; font-size: .95rem; color: #3b544a; min-height: 1.5em; text-wrap: pretty }
+aside { border-top: 1px solid var(--line); padding: 1.15rem 0; margin-top: 1.1rem; gap: .4rem }
+aside strong { font-size: .83rem; font-weight: 600; color: var(--muted) }
+aside a { font-size: .89rem }
+.saved { background: #edf2e9; border-radius: .45rem; display: grid; grid-template-columns: auto 1fr; padding: 1rem; gap: .5rem 1.1rem; align-items: baseline }
+dt { font-size: .88rem; color: var(--muted) }
+dd { margin: 0; font-weight: 550; overflow-wrap: anywhere; white-space: pre-wrap }
+dd:empty::after { content: "No date" }
+h2 { font: 1.45rem/1.25 Georgia, serif; margin: 1.45rem 0 .7rem }
+#latest { flex-basis: 100%; overflow-wrap: anywhere; font: 1.34rem/1.4 Georgia, serif; text-wrap: pretty }
+.watching, .date-change { font: .94rem/1.45 system-ui, sans-serif; font-variant-numeric: tabular-nums }
+.watching { margin: .4rem 0 0; color: var(--muted) }
+.date-change { margin-top: .85rem; padding: .85rem 1rem; border-left: .2rem solid #b56526; background: #fff0d9 }
+.date-change strong { font-size: 1em; color: #763a18 }
+.date-change dl { display: flex; flex-wrap: wrap; gap: .4rem 2rem; margin: .65rem 0 0 }
+.date-change dt { color: #634934 }
+.date-change dd { font-size: 1.05rem }
+button[data-zev-choice] { display: none }
+[data-zev-choices-ready] [data-zev-state=connected] button[data-zev-choice] { display: inline-flex }
+.date-change button { margin-top: .9rem; min-height: 2.5rem; padding: .55rem .85rem; font-size: .9rem }
+#authors:not([data-zev-choices-ready]), #authors:not(:has([data-zev-started])) { display: none }
+.matches { margin: .6rem 0 1.5rem }
+.matches p { font-size: .92rem; color: var(--muted); text-wrap: pretty }
+.matches button {
+  width: 100%; min-height: 2.8rem; padding: .55rem .65rem;
+  text-align: left; font-weight: 550; font-size: .96rem; text-decoration: underline; text-underline-offset: .2em;
+  background: transparent; color: var(--green); overflow-wrap: anywhere;
+}
+.matches button + button { border-top: 1px solid var(--line); border-radius: 0 }
+.matches button:hover, .matches button:focus-visible { background: #edf2e9 }
+#find-author > input + button { margin-top: .8rem }
+.editing:has(#authors[data-zev-choices-ready] [data-zev-state=connected]) .find { display: none }
+.jump { display: none; float: right; font-size: .88rem }
+@media(max-width: 909px) {
+  .editing:has(#authors[data-zev-choices-ready] [data-zev-state=connected]) .jump { display: inline }
+  #author-query { scroll-margin-top: 2.5rem }
+}
+@media(min-width: 910px) {
+  main:has(#authors[data-zev-choices-ready] [data-zev-started]) { width: min(60rem, 91%) }
+  .editing:has(#authors[data-zev-choices-ready] [data-zev-started]) {
+    display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); column-gap: 3rem;
+  }
+  .editing:has(#authors) > div + div { border-left: 1px solid var(--line); padding-left: 2.5rem }
+}
+@media(max-width: 435px) { .actions { gap: .38rem .85rem } .link { min-height: 2.2rem } }
+.team { margin: 1rem 0; padding: 1rem 1.1rem; background: #edf2e9; border-radius: .5rem }
+.room, #date-check { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap }
+.room { font-size: .9rem; color: var(--muted); margin-bottom: .75rem }
+#date-check { font-size: .96rem }
+#date-check button { color: var(--green); background: white; border: 1px solid #9abbac; padding: .5rem .8rem; min-height: 2.55rem }
+#date-check button:hover { border-color: var(--green) }
+[data-zev-status] { margin: .35rem 0 0; font-size: .86rem; color: var(--muted) }
+[data-zev-state="connected"]:not([aria-busy="true"]) [data-zev-status], [data-zev-status]:empty { display: none }
+.team:has([data-zev-live]:not([data-zev-started])) { display: none }
+@media(max-width: 435px) { nav span { display: none } }
+@media(max-width: 365px) { nav { display: grid; grid-template-columns: repeat(3, 1fr) } }
+@media(scripting: none) { aside, .team { display: none } }

@@ -1,0 +1,10 @@
+-module(fieldnotes).
+-behaviour(zev_app).
+-export([routes/0]).
+
+routes() ->
+    [zev:get(~"/", fun hello/1)].
+
+hello(_Ctx) ->
+    zev_http:text(
+        ~"Hello from Erlang!").

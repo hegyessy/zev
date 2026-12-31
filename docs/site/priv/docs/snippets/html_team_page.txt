@@ -1,0 +1,13 @@
+-module(fieldnotes_team_page).
+-behaviour(zev_page).
+-include_lib("zev_html/include/zev_html.hrl").
+-export([get/1, render/1]).
+
+get(_Ctx) ->
+    {render, #{title => ~"Meet the gardeners",
+        members => [#{name => ~"Ada", role => ~"Seed keeper"},
+                    #{name => ~"Sam", role => ~"Plant care"}]}}.
+
+render(#{data := #{title := Title, members := Members}}) ->
+    Rows = [?Li([Name, ~" — ", Role]) || #{name := Name, role := Role} <:- Members],
+    zev_html:render(?Section([?H1(Title), ?Ul(Rows)])).

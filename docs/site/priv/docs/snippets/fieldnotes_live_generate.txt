@@ -1,0 +1,4 @@
+bin/zev add live --dry-run
+bin/zev add live
+bin/zev generate live greeting --path /greeting --dry-run
+bin/zev generate live greeting --path /greeting

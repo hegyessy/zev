@@ -1,0 +1,4 @@
+config() ->
+    {ok, Ip} = inet:parse_address(os:getenv("BIND_IP", "127.0.0.1")),
+    #{ip => Ip, views => #{layout => ~"layouts/site"},
+      middleware => [fun fieldnotes_site:context/2]}.

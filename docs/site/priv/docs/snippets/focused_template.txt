@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{data.title}}</title>
+  {{#assets.prefix}}<link rel="stylesheet" href="{{assets.prefix}}/site.css">{{/assets.prefix}}
+</head>
+<body>
+  <header><a href="/">Back to home</a></header>
+  <main class="focused-page">{{{content}}}</main>
+</body>
+</html>

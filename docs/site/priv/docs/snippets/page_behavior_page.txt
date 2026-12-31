@@ -1,0 +1,12 @@
+-module(fieldnotes_interactive_show_page).
+-behaviour(zev_page).
+-export([get/1, render/1]).
+
+get(#{params := Params}) ->
+    {render, #{title => ~"interactive/show", name => maps:get(~"id", Params)}}.
+
+render(Ctx) ->
+    zev_view:template(Ctx, ~"interactive/show", #{
+        scripts => [zev_assets:url(Ctx, ~"pages/interactive/show.js")],
+        styles => [zev_assets:url(Ctx, ~"pages/interactive/show.css")]
+    }).

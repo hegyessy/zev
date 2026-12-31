@@ -1,0 +1,24 @@
+-module(fieldnotes_team_page).
+-behaviour(zev_page).
+-export([get/1, render/1]).
+
+get(#{params := Params}) ->
+    case maps:get(<<"slug">>, Params) of
+        <<"gardeners">> ->
+            {render, #{
+                title => <<"Meet the gardeners">>,
+                team => #{
+                    name => <<"Neighborhood gardeners">>,
+                    description => <<"Growing things together, one pot at a time.">>,
+                    members => [
+                        #{name => <<"Ada">>, role => <<"Seed keeper">>, available => true},
+                        #{name => <<"Sam">>, role => <<"Plant care">>, available => false}
+                    ]
+                }
+            }};
+        _ ->
+            zev_http:text(404, <<"Team not found">>)
+    end.
+
+render(Ctx) ->
+    zev_view:template(Ctx, <<"team">>).

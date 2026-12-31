@@ -1,0 +1,7 @@
+Config = zev:config(fieldnotes, #{port => 0, views => #{engines => #{fixed => {zev_mustache, #{}}}}}),
+Views = maps:get(views, Config),
+#{fixed := {zev_mustache, #{}}, discovered := {zev_mustache, #{}}} = maps:get(engines, Views),
+{zev_mustache, FixedOptions} = maps:get(fixed, maps:get(engines, Views)),
+false = maps:is_key(templates, FixedOptions),
+false = maps:get(layout, Views),
+<<"/assets">> = maps:get(prefix, maps:get(static, Config)).

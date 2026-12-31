@@ -1,0 +1,18 @@
+%% The compiler is build-only: the running release needs only generated CSS.
+TailwindDep = {zev_tailwind, "~> 0.11.0"},
+Deps = proplists:get_value(deps, CONFIG, []),
+%% Shared checkouts already own the library in project_app_dirs.
+WithTool = case proplists:is_defined(project_app_dirs, CONFIG) orelse
+        lists:keymember(zev_tailwind, 1, Deps) of
+    true -> Deps;
+    false -> Deps ++ [TailwindDep]
+end,
+Hooks = proplists:get_value(pre_hooks, CONFIG, []),
+BuildHook = {compile, "escript @@TAILWIND_SCRIPT@@"},
+%% The dev coordinator compiles privately and publishes only a stable snapshot.
+WithHook = case os:getenv("ZEV_TAILWIND_SKIP") of
+    "1" -> Hooks;
+    _ -> Hooks ++ [BuildHook]
+end,
+[{deps, WithTool}, {pre_hooks, WithHook} |
+    proplists:delete(deps, proplists:delete(pre_hooks, CONFIG))].

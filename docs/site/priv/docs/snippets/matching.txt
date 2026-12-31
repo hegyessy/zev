@@ -1,0 +1,7 @@
+User = #{name => <<"Ada">>, team => <<"Research">>}.
+#{name := Name} = User.
+Name.
+%% The shell prints <<"Ada">>.
+
+Updated = User#{team => <<"Engineering">>}.
+%% Updated is a new map. User still has the original team.

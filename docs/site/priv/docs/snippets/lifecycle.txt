@@ -1,0 +1,4 @@
+fieldnotes_counter:next().
+%% The shell prints 1.
+fieldnotes_counter:next().
+%% The shell prints 2.

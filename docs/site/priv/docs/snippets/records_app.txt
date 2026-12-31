@@ -1,0 +1,19 @@
+-module(recordnotes).
+-behaviour(zev_app).
+-export([routes/0, config/0, children/0]).
+
+routes() ->
+    Browser = [zev:browser()],
+    [{get, ~"/", zev_view:page(recordnotes_home_page)},
+     {get, ~"/members", zev_view:page(recordnotes_members_page)},
+     {get, ~"/members/:id", Browser, zev_view:page(recordnotes_member_page)},
+     {post, ~"/members/:id", Browser, zev_view:page(recordnotes_member_page)}].
+
+children() -> [zev_pool:child_spec(recordnotes_db, recordnotes_db:options())].
+
+config() ->
+    #{port => 4000,
+      views => #{layout => ~"layouts/site"},
+      middleware => [fun recordnotes_db:assign/2],
+      sessions => #{store => memory,
+          origin => ~"http://127.0.0.1:4000", development_http => true}}.

@@ -1,0 +1,40 @@
+#!/usr/bin/env escript
+-mode(compile).
+
+main(Args) ->
+    ok = code:add_pathsa(filelib:wildcard("_build/default/lib/*/ebin")),
+    case os:getenv("REGISTRY_BEAM_DIR") of
+        false -> ok;
+        Path ->
+            {module, zev_live_registry} = code:load_abs(filename:join(Path, "zev_live_registry"))
+    end,
+    Dir = filename:dirname(escript:script_name()),
+    lists:foreach(fun(File) ->
+        {ok, Module, Beam} = compile:file(File, [binary, report, warnings_as_errors]),
+        {module, Module} = code:load_binary(Module, File, Beam)
+    end, filelib:wildcard(filename:join(Dir, "*.erl"))),
+    {ok, _} = application:ensure_all_started(zev),
+    {ok, _} = application:ensure_all_started(zev_live),
+    {ok, _} = zev:start(station, #{}),
+    io:format("Registry ~s~n", [code:which(zev_live_registry)]),
+    try
+        case Args of
+            [] ->
+                io:format("Open http://127.0.0.1:~B/~n", [zev:port(station)]),
+                io:get_line("Press Return to discard the notes and votes. ");
+            ["sample"] ->
+                io:format("Open http://127.0.0.1:~B/~n", [zev:port(station)]),
+                spawn_link(fun sample/0),
+                io:get_line("");
+            ["test"] -> ok = eunit:test(station_tests, [verbose])
+        end
+    after zev:stop(station) end.
+
+%% Optional snapshots during the longer HTTP run. No HTTP diagnostics route.
+sample() ->
+    Workers = supervisor:count_children(zev_live_workers),
+    io:format("documents=~B subscribers=~B processes=~B vm_bytes=~B~n",
+        [proplists:get_value(active, Workers), ets:info(zev_events, size),
+         erlang:system_info(process_count), erlang:memory(total)]),
+    timer:sleep(1000),
+    sample().

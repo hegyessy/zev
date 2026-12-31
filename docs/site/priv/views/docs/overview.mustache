@@ -1,0 +1,25 @@
+<div class="code-block">
+  <div class="code-label">src/fieldnotes.erl</div>
+  <pre tabindex="0"><code>{{data.snippets.minimal}}</code></pre>
+</div>
+<p>The <a href="/docs/routing#route-helpers"><code>zev:get</code> route helper</a> sends <code>GET /</code> to <code>hello/1</code>. The browser displays <samp>Hello from Erlang!</samp></p>
+
+<h2 id="start">Choose a starting point</h2>
+<ul class="guide-index">
+  <li><a href="/docs/installation">Install Ze'ev</a> Get Erlang, rebar3, and the Ze'ev command.</li>
+  <li><a href="/docs/getting-started">Your first app</a> Make a page that greets a visitor by name.</li>
+  <li><a href="/docs/erlang-basics">Just enough Erlang</a> Read the symbols and punctuation in a page module.</li>
+  <li><a href="/docs/fieldnotes-start">Build Fieldnotes</a> Grow one app from a single page to a release in eight chapters.</li>
+  <li><a href="/docs/state">Add a database</a> Keep records when your app restarts.</li>
+  <li><a href="/docs/libraries#install">Install one library</a> Match routes in an existing Erlang project.</li>
+  <li><a href="/docs/versioning#development">Upgrade an app</a> Check compatibility and preview the changes.</li>
+</ul>
+
+<h2 id="request">One request, end to end</h2>
+<div class="request-flow" aria-label="The path of a request"><span>Browser</span><b>→</b><span>Cowboy</span><b>→</b><span><a href="/docs/glossary#middleware">Middleware</a> + <a href="/docs/glossary#route">router</a></span><b>→</b><span>Your page</span><b>→</b><span>Response</span></div>
+<p>Cowboy, the included web server, receives the browser’s request. Ze'ev runs shared checks and finds the function responsible for answering. Your function returns a page or data.</p>
+<p><a href="/docs/how-it-works">Follow a request step by step →</a></p>
+
+<h2 id="status">What works today</h2>
+<p>Ze'ev includes routes, templates, shared page layouts, browser files, app generation, and development reload. Add sessions, form protection, or a database when you need them. See <a href="/docs/libraries">Libraries</a> for the individual packages. Ze'ev is open source under the <a href="https://github.com/hegyessy/zev/blob/main/LICENSE">BSD 3-Clause license</a>.</p>
+<div class="callout"><strong>Early development</strong><p>APIs may change between minor releases. Earlier behavior is recorded in <a href="/docs/release-history">Release history</a>.</p></div>

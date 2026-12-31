@@ -1,0 +1,4 @@
+#{errors := #{weight := nonnegative}} =
+    zev_model:change(shipping_parcel, #{weight => -1}).
+#{errors := #{weight := invalid_type}} =
+    zev_model:change(shipping_parcel, #{weight => ~"heavy"}).

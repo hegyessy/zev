@@ -1,0 +1,61 @@
+#!/bin/sh
+# Run from the repository root. The cluster uses a private socket only.
+set -eu
+for tool in initdb pg_ctl erl rebar3; do
+    command -v "$tool" >/dev/null || { echo "Missing $tool on PATH" >&2; exit 1; }
+done
+
+umask 077
+dir=$(mktemp -d /tmp/zev-store.XXXXXXXX)
+cleanup() {
+    if [ -e "$dir/data/postmaster.pid" ]; then
+        pg_ctl -D "$dir/data" -m fast -w stop || return 1
+    fi
+    rm -rf -- "$dir"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+
+initdb -D "$dir/data" -U postgres --no-locale -E UTF8 --auth-local=trust --auth-host=reject >/dev/null
+pg_ctl -D "$dir/data" -l "$dir/log" -o "-h '' -k $dir -p 5432" -w start
+export ZEV_TEST_INBOX="$dir/inbox"
+export ZEV_TEST_PG_SOCKET="$dir/.s.PGSQL.5432"
+rebar3 eunit --dir apps/zev_sqlite/test
+
+# A local receiver accepts the winning reader's receipt. Halt the VM
+# before acknowledging delivery, then restart PostgreSQL and retry.
+erl -noshell -pa _build/test/lib/*/ebin _build/test/lib/zev_sqlite/test \
+    -eval 'Options = zev_pg_test:options(~"library"),
+           {ok, C} = epgsql:connect(maps:get(connection, Options)),
+           {ok, [], []} = epgsql:squery(C, "CREATE SCHEMA library"),
+           ok = epgsql:close(C),
+           Open = fun(Models) -> zev_store:open(zev_postgres, Options, Models) end,
+           ok = zev_store_tests:race_and_restart(Open),
+           {ok, S} = Open(library:models()),
+           {ok, [#{issued_at := At}]} = zev_store:all(S, library_loan),
+           Inbox = os:getenv("ZEV_TEST_INBOX"),
+           library_receipt:deliver(S, At, fun(Receipt) ->
+               ok = file:write_file(Inbox, term_to_binary(Receipt, [deterministic]), [exclusive]),
+               halt()
+           end),
+           error(expected_delivery).'
+pg_ctl -D "$dir/data" -l "$dir/log" -m fast -w restart
+erl -noshell -pa _build/test/lib/*/ebin _build/test/lib/zev_sqlite/test \
+    -eval 'Options = zev_pg_test:options(~"library"),
+           {ok, S} = zev_store:open(zev_postgres, Options, library:models()),
+           {ok, [#{book := #{available := false}, member := #{name := Name}}]} =
+               library:overdue(S, {2027,1,1}),
+           {ok, [#{id := Id, issued_at := At}]} = zev_store:all(S, library_loan),
+           Retry = calendar:gregorian_seconds_to_datetime(calendar:datetime_to_gregorian_seconds(At) + 60),
+           {ok, [#{loan_id := Id, retry_at := Retry}]} = zev_store:all(S, library_receipt),
+           Inbox = os:getenv("ZEV_TEST_INBOX"),
+           {ok, Id} = library_receipt:deliver(S, Retry, fun(Receipt) ->
+               Original = term_to_binary(Receipt, [deterministic]),
+               {error, eexist} = file:write_file(Inbox, Original, [exclusive]),
+               {ok, Original} = file:read_file(Inbox),
+               ok
+           end),
+           {ok, [#{retry_at := null}]} = zev_store:all(S, library_receipt),
+           io:format("Receipt retried with identical contents after VM and database restart.~n"),
+           ok = zev_store:close(S),
+           io:format("One loan survived PostgreSQL restart for ~ts.~n", [Name]), halt().'

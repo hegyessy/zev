@@ -1,0 +1,4 @@
+<form method="post" action="/logout">
+  <input type="hidden" name="csrf" value="{{state.csrf}}">
+  <button type="submit">Sign out</button>
+</form>

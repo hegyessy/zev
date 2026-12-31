@@ -1,0 +1,7 @@
+**/.git
+**/_build
+**/_checkouts
+**/.env
+**/.env.*
+**/*.beam
+**/erl_crash.dump

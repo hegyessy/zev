@@ -1,0 +1,4 @@
+render(Ctx) ->
+    Article = zev_view:fragment(Ctx, ~"articles/welcome", #{}, #{engine => markdown}),
+    zev_view:template(Ctx#{data => #{label => ~"Featured article", article => Article}},
+        ~"components/article_card").

@@ -1,0 +1,25 @@
+-module(live_members_layout).
+-include_lib("zev_html/include/zev_html.hrl").
+-export([render/2]).
+
+render(Body, Ctx) ->
+    Csrf = maps:get(csrf, maps:get(state, Ctx), ~""),
+    Html = ?Html(#{lang => ~"en"}, [
+        ?Head([
+            ?Meta(#{charset => ~"utf-8"}),
+            ?Meta(#{name => ~"viewport", content => ~"width=device-width, initial-scale=1"}),
+            ?Title(~"Live member editor"),
+            ?Script(#{src => zev_assets:url(Ctx, ~"zev-live.js"), defer => true}, [])
+        ]),
+        ?Body([
+            ?Nav([
+                ?A(#{href => ~"/"}, ~"Choose a demo profile"),
+                ?Form(#{method => ~"post", action => ~"/logout"}, [
+                    ?Input(#{type => ~"hidden", name => ~"csrf", value => Csrf}),
+                    ?Button(#{type => ~"submit"}, ~"Sign out")
+                ])
+            ]),
+            zev_html:raw(Body)
+        ])
+    ]),
+    zev_html:render(?Document(Html)).

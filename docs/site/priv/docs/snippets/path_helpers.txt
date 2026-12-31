@@ -1,0 +1,13 @@
+-module(fieldnotes_paths).
+-export([member_pattern/0, member/1, member/2, new_member/0]).
+
+%% One shared definition for registering the page and constructing its links.
+member_pattern() -> <<"/members/:id">>.
+new_member() -> <<"/members/new">>.
+
+member(Id) -> member(<<>>, Id).
+
+%% This application reserves the fixed address for its new-member form.
+member(_, <<"new">>) -> error({reserved_member_id, new});
+member(Prefix, Id) ->
+    zev_router:path(Prefix, member_pattern(), #{<<"id">> => Id}).

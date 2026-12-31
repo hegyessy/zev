@@ -1,0 +1,3 @@
+{{#data.featured}}
+{{> components/member_card}}
+{{/data.featured}}

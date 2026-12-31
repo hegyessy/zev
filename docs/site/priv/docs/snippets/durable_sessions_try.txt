@@ -1,0 +1,4 @@
+rebar3 compile
+escript scripts/durable_sessions prepare /tmp/zev-durable-preferences
+escript scripts/durable_sessions install /tmp/zev-durable-preferences
+escript scripts/durable_sessions serve /tmp/zev-durable-preferences

@@ -1,0 +1,583 @@
+-module(zev_cli_scaffold).
+-moduledoc false.
+-compile(warn_missing_doc).
+-export([new/3, new/4, page/5, app_name/1, existing_app_name/1,
+         page_name/1, route_path/1, template/3, create/2, register/5,
+         check_routes/3, content_paths/1, register_resource/7, extend_resource_database/3, test_path/1]).
+
+new(Bundle, Parent, Name) ->
+    new(Bundle, Parent, Name, false).
+
+new(Bundle, Parent, Name, Minimal) ->
+    app_name(Name),
+    {Starter, PageFiles, Fallback} = case Minimal of
+        true ->
+            {[{"src/" ++ Name ++ ".erl", "minimal.erl.tpl"},
+              {"priv/views/home.mustache", "page.mustache.tpl"},
+              {"priv/views/404.mustache", "404.mustache.tpl"},
+              {"test/" ++ Name ++ "_tests.erl", "minimal_tests.erl.tpl"},
+              {"README.md", "minimal.md.tpl"}],
+             [], "{{^data.title}}" ++ Name ++ "{{/data.title}}"};
+        false ->
+            {[{"Dockerfile", "Dockerfile.tpl"},
+              {".dockerignore", ".dockerignore.tpl"},
+              {"src/" ++ Name ++ ".erl", "app.erl.tpl"},
+              {"README.md", "README.md.tpl"}],
+             page_files(Bundle, Name, "home", "/", "Welcome to " ++ Name, true, false), ""}
+    end,
+    Vars = [{"APP", Name}, {"TITLE_FALLBACK", Fallback}],
+    Files = [
+        {"config/vm.args", "vm.args.tpl"},
+        {"config/cookie.sh", "cookie.sh.tpl"},
+        {"src/" ++ Name ++ ".app.src", "app.src.tpl"},
+        {"priv/views/layouts/site.mustache", "layout.mustache.tpl"},
+        {"priv/static/site.css", "site.css.tpl"}
+    ] ++ Starter,
+    AppFiles = [create("rebar.config", [template(Bundle, "rebar.config.tpl", Vars),
+        template(Bundle, "registry.config.tpl", [])]) |
+        [create(Path, template(Bundle, Tpl, Vars)) || {Path, Tpl} <- Files]],
+    Plan = [create(".zev", [Name, "\n"]),
+        create(".gitignore", "_build/\n_checkouts/\n.rebar3/\nerl_crash.dump\n*.beam\n.env\n.env.*\n!.env.example\n"),
+        {create, "bin/zev", zev_cli_files:read(filename:join(Bundle, "priv/bin/zev")), 8#755},
+        create("bin/zev.escript", zev_cli_files:read(filename:join(Bundle, "priv/bin/zev.escript")))] ++
+        AppFiles ++ PageFiles,
+    {filename:join(Parent, Name), Plan}.
+
+page(Bundle, Root, App, Name, Options) ->
+    existing_app_name(App),
+    page_name(Name),
+    Path = maps:get(path, Options, "/" ++ Name),
+    route_path(Path),
+    Module = page_module(App, Name),
+    Register = not maps:get(no_route, Options, false),
+    Script = maps:get(script, Options, false),
+    {Route, Files} = case maps:get(template_only, Options, false) of
+        true when Script ->
+            fail("--template-only cannot be combined with --script. Use an ordinary page module for request-dependent asset URLs.");
+        true ->
+            FixedRoute = iolist_to_binary(["{get, <<\"", Path, "\">>, zev_view:page(<<\"", Name,
+                "\">>, #{data => #{title => <<\"", Name, "\">>}})}"]),
+            {FixedRoute, fixed_page_files(Bundle, App, Name, Path, Module, Register, FixedRoute)};
+        false ->
+            {iolist_to_binary(["{get, <<\"", Path, "\">>, zev_view:page(", Module, ")}"]),
+                page_files(Bundle, App, Name, Path, Name, Register, Script)}
+    end,
+    Plan = register(Root, App, Files, [{"GET", Path, Route}], Register),
+    {Plan, Route}.
+
+%% Compose all declarations into one final replacement of the application file.
+register(_, _, Files, _, false) -> Files;
+register(Root, App, Files, Routes, true) ->
+    Source = "src/" ++ App ++ ".erl",
+    Old = zev_cli_files:read(filename:join(Root, Source)),
+    New = insert_routes(Root, Old, Routes),
+    Files ++ [{replace, Source, Old, New}].
+
+%% Compose routes, offline maintenance and supervision into one atomic edit.
+register_resource(Root, App, Files, {Routes, Page}, RegisterRoutes, Database, RegisterDatabase) ->
+    Source = "src/" ++ App ++ ".erl",
+    Old = zev_cli_files:read(filename:join(Root, Source)),
+    Routed = case RegisterRoutes of
+        true -> insert_resource_routes(Root, Old, Routes, Page, Database);
+        false -> Old
+    end,
+    New = case RegisterDatabase of
+        true -> ensure_database(Routed, Database);
+        false -> Routed
+    end,
+    case New =:= Old of
+        true -> Files;
+        false -> Files ++ [{replace, Source, Old, New}]
+    end.
+
+%% Extend a literal list of modules without evaluating application code.
+extend_resource_database(Root, Path, Model) ->
+    Old = zev_cli_files:read(filename:join(Root, Path)),
+    try
+        Chars = unicode:characters_to_list(Old),
+        {ok, Tokens, _} = erl_scan:string(Chars, {1, 1}),
+        Forms = parse_forms(Tokens, [], []),
+        [DbModule] = [M || {attribute, _, module, M} <- Forms],
+        true = atom_to_list(DbModule) ++ ".erl" =:= filename:basename(Path),
+        [] = [{models, 0}, {options, 0}, {assign, 2}] -- exports(Forms),
+        {map, _, Fields} = callback(options, Forms),
+        [{call, _, {atom, _, models}, []}] =
+            [V || {map_field_assoc, _, {atom, _, models}, V} <- Fields],
+        List = callback(models, Forms),
+        Models = erl_parse:normalise(List),
+        true = lists:all(fun is_atom/1, Models),
+        false = lists:member(list_to_atom(Model), Models),
+        New = insert_declarations(Old, Chars, List, [Model]),
+        {replace, Path, Old, New}
+    catch _:_ ->
+        fail(["Cannot safely extend ", Path, ". Add ", Model,
+            " to models/0, retain options/0 and assign/2, and rerun with --manual-database."])
+    end.
+
+%% Setup and the supervised pool must use the same options. Require manual
+%% wiring if the app already has its own database or supervision policy.
+ensure_database(Source, Database) ->
+    try
+        Chars = unicode:characters_to_list(Source),
+        {ok, Tokens, _} = erl_scan:string(Chars, {1, 1}),
+        Forms = parse_forms(Tokens, [], []),
+        Imports = lists:append([Fs || {attribute, _, import, {_, Fs}} <- Forms]),
+        Exports = exports(Forms),
+        Required = [{database, 0}, {children, 0}],
+        Required = Required -- Imports,
+        case {callback(database, Forms), callback(children, Forms)} of
+            {missing, missing} ->
+                Required = Required -- Exports,
+                add_database(Chars, Database, Forms);
+            {{tuple, _, [{atom, _, zev_store}, Options]}, Children} ->
+                [] = Required -- Exports,
+                Db = list_to_atom(Database),
+                true = db_options(Db, Options),
+                [_] = [C || C <- list_items(Children), pool_child(Db, C)],
+                Source
+        end
+    catch _:_ -> database_edit_error() end.
+
+exports(Forms) -> lists:append([Fs || {attribute, _, export, Fs} <- Forms]).
+
+callback(Name, Forms) ->
+    case [Clauses || {function, _, F, 0, Clauses} <- Forms, F =:= Name] of
+        [] -> missing;
+        [[{clause, _, [], [], [Body]}]] -> Body
+    end.
+
+pool_child(Db, {call, _, {remote, _, {atom, _, zev_pool}, {atom, _, child_spec}},
+        [{atom, _, Db}, Options]}) -> db_options(Db, Options);
+pool_child(_, _) -> false.
+
+db_options(Db, {call, _, {remote, _, {atom, _, Db}, {atom, _, options}}, []}) -> true;
+db_options(_, _) -> false.
+
+add_database(Chars, Database, Forms) ->
+    [Anno] = [A || {attribute, A, module, _} <- Forms],
+    {Line, _} = erl_anno:location(Anno),
+    {Before, ModuleAndRest} = lists:split(line_offset(Chars, Line), Chars),
+    {ModuleLine, [$\n | Rest]} = lists:splitwith(fun(C) -> C =/= $\n end, ModuleAndRest),
+    match = re:run(ModuleLine, ~S/^-module\([^)]*\)\.\r?$/, [{capture, none}]),
+    NL = case lists:last(ModuleLine) of $\r -> "\r\n"; _ -> "\n" end,
+    unicode:characters_to_binary([Before, ModuleLine, "\n",
+        "-export([database/0, children/0]).", NL, Rest,
+        NL, "database() -> {zev_store, ", Database, ":options()}.", NL,
+        NL, "children() -> [zev_pool:child_spec(", Database, ", ", Database, ":options())].", NL]).
+
+database_edit_error() ->
+    fail("Cannot safely wire database/0 and children/0. Register the model and supervise the store manually, then rerun with --manual-database.").
+
+app_name(Name) ->
+    case valid_identifier(Name) andalso length(Name) =< 64 andalso
+        Name =/= "zev" andalso not lists:prefix("zev_", Name) andalso
+        not lists:member(Name, ["cowboy", "cowlib", "ranch", "bbmustache"]) andalso
+        code:where_is_file(Name ++ ".beam") =:= non_existing andalso
+        code:where_is_file(Name ++ ".app") =:= non_existing of
+        true -> ok;
+        false -> fail("App names must be snake_case Erlang identifiers (max 64 characters), without OTP/framework name conflicts.")
+    end.
+
+%% Existing apps may already be loaded or belong to the framework itself.
+%% Keep identifier validation, but reserve collision checks for new projects.
+existing_app_name(Name) ->
+    case valid_identifier(Name) andalso length(Name) =< 64 of
+        true -> ok;
+        false -> fail("The .zev app name must be a snake_case Erlang identifier (max 64 characters).")
+    end.
+
+valid_identifier(Name) ->
+    case re:run(Name, "^[a-z][a-z0-9_]*$", [{capture, none}]) of
+        match ->
+            %% Reject Erlang keywords such as receive/end, without evaluating code.
+            case erl_scan:string(Name ++ ".") of {ok, [{atom, _, _}, {dot, _}], _} -> true; _ -> false end;
+        nomatch -> false
+    end.
+
+page_name(Name) ->
+    case length(Name) =< 128 andalso
+        lists:all(fun valid_identifier/1, string:split(Name, "/", all)) of
+        true -> ok;
+        false -> fail("Page names use snake_case segments, e.g. members/show (max 128 characters).")
+    end.
+
+route_path("/") -> ok;
+route_path([$/ | Tail] = Path) ->
+    Parts = string:split(Tail, "/", all),
+    Params = [P || [$: | P] <- Parts],
+    Valid = lists:all(fun
+        ([$: | P]) -> valid_identifier(P);
+        (P) -> P =/= "." andalso P =/= ".." andalso
+            re:run(P, "^[a-zA-Z0-9_.-]+$", [{capture, none}]) =:= match
+    end, Parts),
+    case Valid andalso length(Path) =< 1024 andalso length(Params) =:= length(lists:usort(Params)) of
+        true -> ok;
+        false -> fail("Use an absolute route such as /members/:id, with unique named parameters and no empty/dot segments.")
+    end;
+route_path(_) -> fail("--path must start with /.").
+
+%% Inspect only literal lists, generated page contributions, concatenation and
+%% groups. No application callback is evaluated while planning a change.
+insert_resource_routes(Root, Source, Routes, Page, Database) ->
+    Chars = unicode:characters_to_list(Source),
+    Tokens = case erl_scan:string(Chars, {1, 1}) of
+        {ok, Scanned, _} -> Scanned;
+        _ -> route_edit_error()
+    end,
+    Forms = parse_forms(Tokens, [], []),
+    Expr = case [F || F = {function, _, routes, 0, _} <- Forms] of
+        [{function, _, routes, 0, [{clause, _, [], [], [Body]}]}] -> Body;
+        _ -> route_edit_error()
+    end,
+    {Existing, Groups} = inspect_resource_routes(Expr, Root),
+    check_route_collisions(Existing ++ content_routes(Forms), Routes),
+    Contribution = [Page, ":routes()"],
+    {Position, Addition} = case Groups of
+        [] -> {expression_end(Tokens, element(2, Expr), dot),
+            [" ++ zev_web:group([zev:browser(), fun ", Database, ":assign/2], ", Contribution, ")"]};
+        [{GroupAnno, Middleware}] ->
+            require_resource_middleware(Middleware, Database),
+            {group_end(Tokens, GroupAnno), [" ++ ", Contribution]};
+        _ -> route_edit_error()
+    end,
+    {Line, Column} = Position,
+    Offset = line_offset(Chars, Line) + Column - 1,
+    {Before, After} = lists:split(Offset, Chars),
+    unicode:characters_to_binary([Before, Addition, After]).
+
+inspect_resource_routes({op, _, '++', Left, Right}, Root) ->
+    {LP, LG} = inspect_resource_routes(Left, Root),
+    {RP, RG} = inspect_resource_routes(Right, Root),
+    {LP ++ RP, LG ++ RG};
+inspect_resource_routes({call, Anno, {remote, _, {atom, _, zev_web}, {atom, _, group}}, [Middleware, Inner]}, Root) ->
+    {Paths, Groups} = inspect_resource_routes(Inner, Root),
+    case Groups of [] -> {Paths, [{Anno, Middleware}]}; _ -> route_edit_error() end;
+inspect_resource_routes({call, _, {remote, _, {atom, _, zev_live}, {atom, _, components}}, [_, Inner]}, Root) ->
+    %% The helper adds a transport POST for each GET lacking a matching POST.
+    Paths = route_paths(Inner, Root),
+    {lists:usort(Paths ++ [{"POST", Path} || {"GET", Path} <- Paths]), []};
+inspect_resource_routes({call, _, {remote, _, {atom, _, Module}, {atom, _, routes}}, []}, Root) ->
+    Name = atom_to_list(Module),
+    case valid_identifier(Name) of true -> ok; false -> route_edit_error() end,
+    try
+        Source = zev_cli_files:read(filename:join([Root, "src", Name ++ ".erl"])),
+        {ok, Tokens, _} = erl_scan:string(unicode:characters_to_list(Source), {1, 1}),
+        Forms = parse_forms(Tokens, [], []),
+        [Module] = [M || {attribute, _, module, M} <- Forms],
+        [{function, _, routes, 0, [{clause, _, [], [], [List]}]}] =
+            [F || F = {function, _, routes, 0, _} <- Forms],
+        {route_paths(List, Root), []}
+    catch _:_ -> route_edit_error() end;
+inspect_resource_routes(List, Root) -> {route_paths(List, Root), []}.
+
+require_resource_middleware(Middleware, Database) ->
+    Items = list_items(Middleware),
+    Browser = lists:any(fun({call, _, {remote, _, {atom, _, zev}, {atom, _, browser}}, []}) -> true;
+        (_) -> false end, Items),
+    Db = list_to_atom(Database),
+    Assign = lists:any(fun({'fun', _, {function, {atom, _, D}, {atom, _, assign}, {integer, _, 2}}}) when D =:= Db -> true;
+        (_) -> false end, Items),
+    case Browser andalso Assign of
+        true -> ok;
+        false -> fail(["The route group must already supply zev:browser() and fun ", Database,
+            ":assign/2. Use --no-route and place the printed contribution within your access policy."])
+    end.
+
+list_items({nil, _}) -> [];
+list_items({cons, _, Item, Tail}) -> [Item | list_items(Tail)];
+list_items(_) -> route_edit_error().
+
+expression_end(Tokens, Anno, Kind) ->
+    Start = erl_anno:location(Anno),
+    case [erl_anno:location(element(2, T)) || T <- Tokens,
+            element(1, T) =:= Kind, erl_anno:location(element(2, T)) >= Start] of
+        [Pos | _] -> Pos;
+        _ -> route_edit_error()
+    end.
+
+group_end(Tokens, Anno) ->
+    Start = erl_anno:location(Anno),
+    group_end_tokens([T || T <- Tokens, erl_anno:location(element(2, T)) >= Start], 0, false).
+group_end_tokens([{'(', _} | Rest], Depth, _) -> group_end_tokens(Rest, Depth + 1, true);
+group_end_tokens([{')', Anno} | _], 1, true) -> erl_anno:location(Anno);
+group_end_tokens([{')', _} | Rest], Depth, true) -> group_end_tokens(Rest, Depth - 1, true);
+group_end_tokens([_ | Rest], Depth, Seen) -> group_end_tokens(Rest, Depth, Seen);
+group_end_tokens(_, _, _) -> route_edit_error().
+
+insert_routes(_, Source, []) -> Source;
+insert_routes(Root, Source, Routes) ->
+    %% Parse without evaluating application code. Locations let us change only the
+    %% list opening, preserving the user's comments, whitespace, and other functions.
+    Chars = case unicode:characters_to_list(Source) of
+        Text when is_list(Text) -> Text;
+        _ -> route_edit_error()
+    end,
+    Tokens = case erl_scan:string(Chars, {1, 1}) of
+        {ok, Scanned, _} -> Scanned;
+        _ -> route_edit_error()
+    end,
+    Forms = parse_forms(Tokens, [], []),
+    List = case [F || F = {function, _, routes, 0, _} <- Forms] of
+        [{function, _, routes, 0, [{clause, _, [], [], Bodies}]}] -> lists:last(Bodies);
+        _ -> route_edit_error()
+    end,
+    {Existing, Groups} = inspect_resource_routes(List, Root),
+    %% Check the existing source once, before inserting any declarations. New
+    %% helpers are still pending files; their supplied paths are already known.
+    Destination = case public_route_lists(List) of
+        [Public0] -> {list, Public0};
+        [] when Groups =:= [] -> append;
+        _ -> route_edit_error()
+    end,
+    {Paths, Edit} = route_edit(Destination, Routes),
+    check_route_collisions(Existing ++ content_routes(Forms), Paths),
+    case Edit of
+        {insert, Public, Items} -> insert_declarations(Source, Chars, Public, Items);
+        {append, Contribution} ->
+            {Line0, Column0} = expression_end(Tokens, element(2, List), dot),
+            Offset0 = line_offset(Chars, Line0) + Column0 - 1,
+            {Before0, After0} = lists:split(Offset0, Chars),
+            unicode:characters_to_binary([Before0, " ++ ", Contribution, After0])
+    end.
+
+%% A component contributes a list of routes. Keep its middleware scoped to
+%% the generated host instead of wrapping any existing application routes.
+route_edit(_, {components, Path, Call}) ->
+    {[{"GET", Path, Call}, {"POST", Path, Call}], {append, Call}};
+route_edit({list, Public}, Routes) ->
+    {Routes, {insert, Public, [R || {_, _, R} <- Routes]}};
+route_edit(append, Routes) ->
+    {Routes, {append, ["[", lists:join(", ", [R || {_, _, R} <- Routes]), "]"]}}.
+
+%% Ordinary pages belong in the app's explicit public route list. Never enter
+%% a group to choose their access policy, or append outside a group-only app.
+public_route_lists({op, _, '++', Left, Right}) ->
+    public_route_lists(Left) ++ public_route_lists(Right);
+public_route_lists({cons, _, _, _} = List) -> [List];
+public_route_lists({nil, _} = List) -> [List];
+public_route_lists(_) -> [].
+
+check_route_collisions(Existing, Routes) ->
+    lists:foldl(fun({Method, Path, _}, Seen) ->
+        case lists:any(fun({M, P}) -> M =:= Method andalso shape(P) =:= shape(Path) end, Seen) of
+            true -> fail(["A ", Method, " route with this path shape already exists. Choose another --path."]);
+            false -> [{Method, Path} | Seen]
+        end
+    end, Existing, Routes).
+
+insert_declarations(Source, Chars, List, Declarations) ->
+    {Line, Column} = erl_anno:location(element(2, List)),
+    Offset = line_offset(Chars, Line) + Column - 1,
+    {Before, [$[ | After]} = lists:split(Offset, Chars),
+    Empty = element(1, List) =:= nil,
+    Comma = case Empty of true -> ""; false -> "," end,
+    Whitespace = lists:takewhile(fun(C) -> lists:member(C, " \t\r\n") end, After),
+    Insertion = case lists:member($\n, Whitespace) of
+        true ->
+            Newline = case binary:match(Source, <<"\r\n">>) of nomatch -> "\n"; _ -> "\r\n" end,
+            [Newline, "        ", lists:join([",", Newline, "        "], Declarations), Comma];
+        false -> [lists:join(", ", Declarations), Comma, case Empty of true -> ""; false -> " " end]
+    end,
+    unicode:characters_to_binary([Before, "[", Insertion, After]).
+
+parse_forms([], [], Forms) -> lists:reverse(Forms);
+parse_forms([{dot, _} = Dot | Rest], Current, Forms) ->
+    case erl_parse:parse_form(lists:reverse([Dot | Current])) of
+        {ok, Form} -> parse_forms(Rest, [], [Form | Forms]);
+        _ -> route_edit_error()
+    end;
+parse_forms([Token | Rest], Current, Forms) -> parse_forms(Rest, [Token | Current], Forms);
+parse_forms(_, _, _) -> route_edit_error().
+
+%% Only a direct, proper list is safe to extend automatically. Computed lists,
+%% macros, and multiple clauses remain supported through --no-route.
+route_paths(List, Root) ->
+    try [route_key(Item, Root) || Item <- list_items(List)]
+    catch _:_ -> route_edit_error() end.
+
+%% Only method and path determine a collision. Leave handlers, middleware
+%% and template data opaque, even when their expressions contain calls.
+route_key({call, _, {remote, _, {atom, _, zev}, {atom, _, get}}, [Path | Args]}, Root)
+        when length(Args) =:= 1; length(Args) =:= 2 ->
+    {"GET", binary_to_list(route_declaration(Path, Root))};
+route_key({call, _, {remote, _, {atom, _, zev}, {atom, _, post}}, [Path, _Handler]}, Root) ->
+    {"POST", binary_to_list(route_declaration(Path, Root))};
+route_key({tuple, _, [Method, Path | Args]}, Root)
+        when length(Args) =:= 1; length(Args) =:= 2 ->
+    Verb = case erl_parse:normalise(Method) of
+        M when is_atom(M) -> string:uppercase(atom_to_list(M));
+        M when is_binary(M) -> binary_to_list(M)
+    end,
+    {Verb, binary_to_list(route_declaration(Path, Root))}.
+
+route_declaration({call, _, {remote, _, {atom, _, Module}, {atom, _, pattern}},
+        [{atom, _, Action}]}, Root) ->
+    %% These are ordinary generated application modules, read as source. Keep
+    %% module names within src/ and require the declaration to match its file.
+    Name = atom_to_list(Module),
+    case valid_identifier(Name) of true -> ok; false -> route_edit_error() end,
+    Source = zev_cli_files:read(filename:join([Root, "src", Name ++ ".erl"])),
+    {ok, Tokens, _} = erl_scan:string(unicode:characters_to_list(Source), {1, 1}),
+    Forms = parse_forms(Tokens, [], []),
+    [Module] = [M || {attribute, _, module, M} <- Forms],
+    [{function, _, collection, 0, [{clause, _, [], [], [Collection]}]}] =
+        [F || F = {function, _, collection, 0, _} <- Forms],
+    Base = erl_parse:normalise(Collection),
+    true = is_binary(Base),
+    route_path(binary_to_list(Base)),
+    false = lists:member($:, binary_to_list(Base)),
+    [{function, _, pattern, 1, Clauses}] = [F || F = {function, _, pattern, 1, _} <- Forms],
+    Patterns = [case Clause of
+        {clause, _, [{atom, _, A}], [], [Body]} -> {A, Body};
+        _ -> route_edit_error()
+    end || Clause <- Clauses],
+    Actions = [A || {A, _} <- Patterns],
+    true = length(Actions) =:= length(lists:usort(Actions)),
+    {Action, Body} = lists:keyfind(Action, 1, Patterns),
+    helper_declaration(Body, Base);
+route_declaration(Path, _) -> erl_parse:normalise(Path).
+
+helper_declaration({call, _, {atom, _, collection}, []}, Base) -> Base;
+helper_declaration({call, _, {remote, _, {atom, _, zev_router}, {atom, _, prefix}},
+        [{call, _, {atom, _, collection}, []}, Suffix]}, Base) ->
+    Tail = erl_parse:normalise(Suffix),
+    true = is_binary(Tail),
+    %% Match prefix/2's root normalization without requiring zev_router at CLI
+    %% runtime. Restrict both literals to the CLI's inspectable path syntax.
+    route_path(binary_to_list(Tail)),
+    Prefix = case Base of <<"/">> -> <<>>; _ -> Base end,
+    Path = <<Prefix/binary, Tail/binary>>,
+    route_path(binary_to_list(Path)),
+    Path;
+helper_declaration(_, _) -> route_edit_error().
+
+line_offset(_, 1) -> 0;
+line_offset(Chars, Line) ->
+    {Before, [$\n | After]} = lists:splitwith(fun(C) -> C =/= $\n end, Chars),
+    length(Before) + 1 + line_offset(After, Line - 1).
+
+route_edit_error() ->
+    fail("Cannot safely add a route. Use a proper list of route tuples with literal methods, zev:get/2,3 or zev:post/2. "
+        "Use literal paths or inspectable resource pattern/1 helpers. "
+        "Ambiguous groups or other computed routes need manual registration; use --no-route where supported. "
+        "For a blog, configure content manually instead of using the generator.").
+
+shape(Path) -> [case P of [$: | _] -> ":"; _ -> P end || P <- string:split(Path, "/", all)].
+page_module(App, Name) -> App ++ "_" ++ lists:flatten(lists:join("_", string:split(Name, "/", all))) ++ "_page".
+
+fixed_page_files(Bundle, App, Name, Path, Module, Register, Route) ->
+    Test = case Register of
+        true -> "page_tests.erl.tpl";
+        false -> "fixed_page_unit_tests.erl.tpl"
+    end,
+    Vars = [{"APP", App}, {"MODULE", Module}, {"TITLE", Name},
+        {"PATH", test_path(Path)}, {"ROUTE", binary_to_list(Route)}, {"SCRIPT_ASSERTION", ""}],
+    [create("priv/views/" ++ Name ++ ".mustache", template(Bundle, "page.mustache.tpl", Vars)),
+        create("test/" ++ Module ++ "_tests.erl", template(Bundle, Test, Vars))].
+
+page_files(Bundle, App, Name, Path, Title, Register, Script) ->
+    Module = page_module(App, Name),
+    TestPath = test_path(Path),
+    ScriptOptions = case Script of
+        true -> ", #{scripts => [zev_assets:url(Ctx, ~\"pages/" ++ Name ++ ".js\")]}";
+        false -> ""
+    end,
+    ScriptAssertion = case Script of
+        true -> ",\n    #{static := #{prefix := Prefix}} = zev:config(" ++ App ++ "),\n"
+            "    ScriptUrl = <<Prefix/binary, \"/pages/" ++ Name ++ ".js\">>,\n"
+            "    ScriptTag = [~\"<script type=\\\"module\\\" src=\\\"\", zev_view:escape(ScriptUrl), "
+            "~\"\\\"></script>\"],\n"
+            "    ?assertNotEqual(nomatch, binary:match(Body, iolist_to_binary(ScriptTag))),\n"
+            "    ScriptResponse = zev_web:handle(App, zev_web:request(get, ScriptUrl)),\n"
+            "    ?assertMatch(#{status := 200}, ScriptResponse)";
+        false -> ""
+    end,
+    Vars = [{"APP", App}, {"MODULE", Module}, {"TEMPLATE", Name}, {"TITLE", Title},
+        {"PATH", TestPath}, {"SCRIPT_OPTIONS", ScriptOptions}, {"SCRIPT_ASSERTION", ScriptAssertion}],
+    Test = case Register of true -> "page_tests.erl.tpl"; false -> "page_unit_tests.erl.tpl" end,
+    PageTemplate = case Script of true -> "page_script.mustache.tpl"; false -> "page.mustache.tpl" end,
+    Files = [create("src/" ++ Module ++ ".erl", template(Bundle, "page.erl.tpl", Vars)),
+        create("priv/views/" ++ Name ++ ".mustache", template(Bundle, PageTemplate, Vars)),
+        create("test/" ++ Module ++ "_tests.erl", template(Bundle, Test, Vars))],
+    case Script of
+        true -> Files ++ [create("priv/static/pages/" ++ Name ++ ".js", template(Bundle, "page.js.tpl", Vars))];
+        false -> Files
+    end.
+
+test_path(Path) ->
+    lists:flatten(lists:join("/", [case P of [$: | _] -> "example"; _ -> P end || P <- string:split(Path, "/", all)])).
+
+template(Bundle, Name, Vars) ->
+    Data = zev_cli_files:read(filename:join([Bundle, "priv/templates", Name])),
+    lists:foldl(fun({Key, Value}, Acc) ->
+        binary:replace(Acc, list_to_binary("@@" ++ Key ++ "@@"), list_to_binary(Value), [global])
+    end, Data, Vars).
+
+create(Path, Data) -> {create, Path, iolist_to_binary(Data), 8#644}.
+fail(Message) -> throw({cli_error, Message}).
+
+-doc false.
+check_routes(Root, App, Routes) ->
+    _ = insert_routes(Root, zev_cli_files:read(filename:join([Root, "src", App ++ ".erl"])), Routes),
+    ok.
+
+%% Shorthand content collections contribute routes without explicit tuples.
+%% Read only literal declarations so later generators cannot shadow their URLs.
+content_routes(Forms) ->
+    case [F || F = {function, _, config, 0, _} <- Forms] of
+        [{function, _, config, 0, [{clause, _, [], [], Body}]}] ->
+            case lists:last(Body) of
+                {map, _, Fields} ->
+                    Settings = [case Field of
+                        {map_field_assoc, _, {atom, _, Key}, Value} -> {Key, Value};
+                        _ -> route_edit_error()
+                    end || Field <- Fields],
+                    case [V || {content, V} <- Settings] of
+                        [] -> [];
+                        [{map, _, Collections}] ->
+                            Entries = [case Field of
+                                {map_field_assoc, _, {atom, _, Alias}, Value} -> {Alias, Value};
+                                _ -> route_edit_error()
+                            end || Field <- Collections],
+                            Names = [Alias || {Alias, _} <- Entries],
+                            case length(Names) =:= length(lists:usort(Names)) of
+                                true -> lists:append([content_collection_routes(V) || {_, V} <- Entries]);
+                                false -> route_edit_error()
+                            end;
+                        _ -> route_edit_error()
+                    end;
+                _ -> []
+            end;
+        _ -> []
+    end.
+
+content_collection_routes(Node) ->
+    try erl_parse:normalise(Node) of
+        #{path := Path} = Config when is_binary(Path) ->
+            Paths = content_paths(Path),
+            Articles = [{"GET", P} || P <- Paths],
+            case maps:is_key(index, Config) of
+                true ->
+                    Parts = binary:split(string:trim(Path, trailing, "/"), <<"/">>, [global]),
+                    Index0 = iolist_to_binary(lists:join(<<"/">>, lists:droplast(Parts))),
+                    Index = case Index0 of <<>> -> <<"/">>; _ -> Index0 end,
+                    [{"GET", binary_to_list(Index)} | Articles];
+                false -> Articles
+            end;
+        _ -> route_edit_error()
+    catch _:_ -> route_edit_error() end.
+
+%% Mirror the three literal declarations made by zev_content:routes/2 without
+%% loading optional packages into the CLI. Capture names do not affect shape.
+-doc false.
+content_paths(Path) when is_binary(Path) ->
+    Base = binary_to_list(string:trim(Path, trailing, "/")),
+    route_path(Base),
+    Parts = string:split(Base, "/", all),
+    case {lists:last(Parts), [P || [$: | _] = P <- Parts]} of
+        {[$: | Name], [_]} when Name =/= [] ->
+            Asset = case Name of "asset" -> "asset_"; _ -> "asset" end,
+            [Base, Base ++ "/", Base ++ "/:" ++ Asset];
+        _ -> route_edit_error()
+    end;
+content_paths(_) -> route_edit_error().

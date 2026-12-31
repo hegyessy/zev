@@ -1,0 +1,33 @@
+-module(tasknotes_supabase_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+validation_test() ->
+    ?assertEqual(ok, tasknotes_todos:validate(#{title => ~"Read the guide", completed => false})),
+    ?assertEqual(ok, tasknotes_todos:validate(#{title => ~"árvíztűrő 🐺", completed => true})),
+    [?assertMatch({error, {validation, _}}, tasknotes_todos:validate(Value)) || Value <-
+        [#{title => ~"", completed => false}, #{title => ~"   ", completed => false},
+         #{title => <<255>>, completed => false},
+         #{title => <<"a", 0, "b">>, completed => false},
+         #{title => binary:copy(~"a", 201), completed => false},
+         #{title => ~"Valid", completed => ~"false"},
+         #{title => ~"Valid", completed => false, owner_id => ~"somebody"}, #{}]],
+    %% Invalid record IDs and revisions fail before any remote operation.
+    ?assertEqual(not_found, tasknotes_todos:find(#{}, ~"not-a-uuid")),
+    ?assertEqual(not_found, tasknotes_todos:delete(#{}, ~"not-a-uuid", ~"revision")),
+    ?assertMatch({error, {validation, _}}, tasknotes_todos:delete(#{},
+        ~"00000000-0000-0000-0000-000000000001", ~"invalid-revision")).
+
+%% Unusable credentials make an accidental storage call fail the test.
+invalid_input_test() ->
+    Ctx = #{supabase => unused, state => #{user_id => ~"ada"},
+        route => #{path => ~"/todos"}, params => #{}},
+    [?assertMatch(#{status := 400},
+        tasknotes_todo_page:get(Ctx#{request => #{query_string => Query}}))
+        || Query <- [~"q=read", ~"q=%ZZ"]],
+    Fields = #{~"title" => ~"Read", ~"completed" => ~"invalid"},
+    ?assertMatch({render, #{view := ~"new", values := Fields}, #{status := 422}},
+        tasknotes_todo_page:post(Ctx#{state => #{user_id => ~"ada", form => Fields}})),
+    %% A missing record takes precedence over a missing revision.
+    ?assertMatch(#{status := 404}, tasknotes_todo_page:post(Ctx#{
+        route => #{path => ~"/todos/:id/delete"}, params => #{~"id" => ~"bad-id"},
+        state => #{user_id => ~"ada", form => #{}}})).

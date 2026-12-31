@@ -1,0 +1,24 @@
+-module(garden_markup).
+-behaviour(zev_renderer).
+-export([prepare/2, templates/1, render/3]).
+
+%% The converter belongs to your app or chosen library. It returns finished HTML.
+prepare(Directory, #{extension := Extension, convert := Convert}) ->
+    Templates = maps:from_list([
+        begin
+            {ok, Source} = file:read_file(Path),
+            Html = Convert(Source),
+            _ = iolist_size(Html),
+            {filename:rootname(Name, Extension), Html}
+        end || {Name, Path} <- zev_files:scan(Directory),
+               filename:extension(Name) =:= Extension
+    ]),
+    #{templates => Templates}.
+
+templates(#{templates := Templates}) -> maps:keys(Templates).
+
+render(Name, _Ctx, #{templates := Templates}) ->
+    case maps:find(Name, Templates) of
+        {ok, Html} -> Html;
+        error -> error({unknown_template, Name})
+    end.

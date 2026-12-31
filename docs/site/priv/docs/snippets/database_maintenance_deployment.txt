@@ -1,0 +1,3 @@
+export ZEV_DATABASE=/srv/teamdesk/data.sqlite3
+zev db backup /srv/teamdesk/backup-1 --release /srv/teamdesk/bin/teamdesk --offline
+zev db restore /srv/teamdesk/backup-1 --into /srv/teamdesk/recovery-1 --release /srv/teamdesk/bin/teamdesk --offline

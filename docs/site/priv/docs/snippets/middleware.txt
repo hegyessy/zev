@@ -1,0 +1,7 @@
+-module(fieldnotes_middleware).
+-export([context/2]).
+
+context(Ctx, Next) ->
+    Ctx1 = zev_http:assign(visitor, <<"reader">>, Ctx),
+    Response = Next(Ctx1),
+    zev_http:header(<<"cache-control">>, <<"no-store">>, Response).

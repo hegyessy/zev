@@ -1,0 +1,8 @@
+{ok, zev_postgres_example} = c("src/zev_postgres_example.erl").
+#{database := Database, models := Models} = Options = zev_postgres_example:options(), ok.
+{ok, Setup} = zev_store:open(zev_postgres, Database, Models).
+{ok, [{create, members}]} = zev_store:plan(Setup).
+ok = zev_store:migrate(Setup).
+ok = zev_store:close(Setup).
+{ok, Pool} = zev_pool:start_link(members, fun() -> Options end).
+zev_pool:status(members).

@@ -1,0 +1,6 @@
+{application, durable_preferences, [
+    {description, "A preference that survives a server restart"},
+    {vsn, "0.1.0"}, {modules, []}, {registered, []},
+    {applications, [kernel, stdlib, zev, zev_env, zev_csrf, zev_session_mnesia]},
+    {mod, {zev_application, durable_preferences}}
+]}.

@@ -1,0 +1,6 @@
+-module(recordnotes_team).
+-behaviour(zev_model).
+-export([schema/0]).
+
+schema() ->
+    #{table => teams, fields => #{name => #{type => text, required => true}}}.

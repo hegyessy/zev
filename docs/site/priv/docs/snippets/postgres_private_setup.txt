@@ -1,0 +1,3 @@
+{ok, []} = tasknotes_db:offline(fun zev_store:plan/1),
+{ok, ~"alice"} = tasknotes_accounts:create_prompt(~"alice"),
+{ok, ~"bob"} = tasknotes_accounts:create_prompt(~"bob").

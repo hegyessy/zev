@@ -1,0 +1,7 @@
+Loaded = zev_mustache:load(Directory, [<<"hello">>, <<"layouts/site">>]),
+View = zev_view:middleware(#{
+    engine => mustache,
+    engines => #{mustache => {zev_mustache, Loaded}},
+    layout => ~"layouts/site"
+}),
+App = zev_web:compile(Routes, [View]).

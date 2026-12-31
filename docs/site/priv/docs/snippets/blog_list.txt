@@ -1,0 +1,2 @@
+{ok, #{data := Posts, meta := Meta}} =
+    zev_content:list(Ctx, posts, #{sort => [{published_at, desc}], limit => 10}).

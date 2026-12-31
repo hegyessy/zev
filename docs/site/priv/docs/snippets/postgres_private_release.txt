@@ -1,0 +1,2 @@
+bin/zev release
+_build/prod/rel/tasknotes/bin/tasknotes console_clean

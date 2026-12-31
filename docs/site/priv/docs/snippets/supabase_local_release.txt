@@ -1,0 +1,6 @@
+bin/zev build
+bin/zev release
+cd _build/prod/rel/tasknotes
+export AUTH_MODE=local
+# Replace this with a new absolute persistent directory outside the release.
+export LOCAL_ACCOUNT_DIR=/absolute/path/to/tasknotes-release-accounts

@@ -1,0 +1,7 @@
+.reading-card {
+  border-left: 4px solid #397362;
+  padding: 1rem 5rem 1rem 1rem;
+  margin-block: 1.5rem;
+}
+
+.reading-card h2 { margin-top: 0; }

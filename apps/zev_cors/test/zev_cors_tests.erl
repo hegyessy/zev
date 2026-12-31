@@ -1,0 +1,87 @@
+-module(zev_cors_tests).
+-include_lib("eunit/include/eunit.hrl").
+-export([adding_handler/1, removing_handler/1, log/2]).
+
+adding_handler(Config) -> {ok, Config}.
+removing_handler(_) -> ok.
+log(#{msg := {report, #{event := zev_request_completed} = Report}},
+        #{config := #{owner := Owner}}) -> Owner ! {access, Report}, ok;
+log(_, _) -> ok.
+
+route_tracking_test() ->
+    ok = logger:add_handler(zev_cors_access_test, ?MODULE, #{config => #{owner => self()}}),
+    Previous = logger:get_process_metadata(),
+    try
+        lists:foreach(fun({Run, Status}) ->
+            Ctx = ctx(<<"GET">>, #{<<"origin">> => <<"https://spa.test">>}),
+            Pipeline = zev_http:pipeline([zev_request_log:middleware(), middleware()],
+                fun(_) -> zev_diagnostics:route(#{path => <<"/users/:id">>}, Run) end),
+            Response = zev_diagnostics:boundary(maps:get(request, Ctx), fun() -> Pipeline(Ctx) end),
+            ?assertMatch(#{status := Status, headers := #{
+                <<"access-control-allow-origin">> := <<"https://spa.test">>}}, Response),
+            receive {access, Report} ->
+                ?assertMatch(#{route := <<"/users/:id">>, status := Status}, Report)
+            after 1000 -> error(missing_access_log) end,
+            ?assertEqual(Previous, logger:get_process_metadata())
+        end, [
+            {fun() -> zev_http:text(<<"ok">>) end, 200},
+            {fun() -> error(test_failure) end, 500},
+            {fun() ->
+                zev_diagnostics:boundary(#{method => <<"GET">>}, fun() ->
+                    zev_diagnostics:route(#{path => <<"/inner">>}, fun() -> error(inner_failure) end)
+                end),
+                zev_http:text(<<"outer">>)
+            end, 200}
+        ])
+    after logger:remove_handler(zev_cors_access_test) end.
+
+middleware() -> zev_cors:middleware(#{origins => [<<"https://spa.test">>], credentials => true}).
+ctx(Method, Headers) -> #{request => #{method => Method, headers => Headers}, state => #{}}.
+
+preflight_test() ->
+    M = middleware(),
+    Request = #{<<"origin">> => <<"https://spa.test">>, <<"access-control-request-method">> => <<"POST">>,
+        <<"access-control-request-headers">> => <<"Content-Type, X-CSRF-Token">>},
+    Never = fun(_) -> error(preflight_must_not_enter_session_middleware) end,
+    ?assertMatch(#{status := 204, headers := #{<<"access-control-allow-origin">> := <<"https://spa.test">>,
+        <<"access-control-allow-credentials">> := <<"true">>}}, M(ctx(<<"OPTIONS">>, Request), Never)),
+    ?assertMatch(#{status := 403}, M(ctx(<<"OPTIONS">>, Request#{<<"access-control-request-method">> => <<"DELETE">>}), Never)),
+    ?assertMatch(#{status := 403}, M(ctx(<<"OPTIONS">>, Request#{<<"access-control-request-headers">> => <<"authorization">>}), Never)),
+    Bad = M(ctx(<<"OPTIONS">>, Request#{<<"origin">> => <<"https://evil.test">>}), Never),
+    ?assertNot(maps:is_key(<<"access-control-allow-origin">>, maps:get(headers, Bad))).
+
+errors_and_vary_test() ->
+    M = middleware(), Ctx = ctx(<<"POST">>, #{<<"origin">> => <<"https://spa.test">>}),
+    R = M(Ctx, fun(_) -> zev_http:header(<<"vary">>, <<"Accept">>, zev_http:json(403, #{error => csrf_rejected})) end),
+    ?assertMatch(#{status := 403, headers := #{<<"vary">> := <<"Accept, Origin">>,
+        <<"access-control-allow-origin">> := <<"https://spa.test">>}}, R),
+    Broken = M(Ctx, fun(_) -> error(broken) end),
+    ?assertMatch(#{status := 500, headers := #{<<"access-control-allow-origin">> := <<"https://spa.test">>}}, Broken),
+    Plain = M(ctx(<<"GET">>, #{}), fun(_) -> zev_http:text(<<>>)
+    end),
+    ?assertEqual(<<"Origin">>, maps:get(<<"vary">>, maps:get(headers, Plain))),
+    ?assertNot(maps:is_key(<<"access-control-allow-origin">>, maps:get(headers, Plain))).
+
+early_error_headers_test() ->
+    Headers = zev_cors:early_error_headers(#{origins => [<<"https://spa.test">>], credentials => true}),
+    Allowed = Headers(#{<<"origin">> => <<"https://spa.test">>}),
+    ?assertEqual(<<"Origin">>, maps:get(<<"vary">>, Allowed)),
+    ?assertEqual(<<"https://spa.test">>, maps:get(<<"access-control-allow-origin">>, Allowed)),
+    ?assertEqual(<<"true">>, maps:get(<<"access-control-allow-credentials">>, Allowed)),
+    lists:foreach(fun(Origin) ->
+        Denied = Headers(#{<<"origin">> => Origin}),
+        ?assertEqual(#{<<"vary">> => <<"Origin">>}, Denied)
+    end, [<<"https://evil.test">>, <<"null">>, <<"https://spa.test/">>,
+          <<"https://spa.test, https://evil.test">>]),
+    ?assertEqual(#{<<"vary">> => <<"Origin">>}, Headers(#{})),
+    Public = zev_cors:early_error_headers(#{origins => [<<"https://spa.test">>]}),
+    PublicAllowed = Public(#{<<"origin">> => <<"https://spa.test">>}),
+    ?assertNot(maps:is_key(<<"access-control-allow-credentials">>, PublicAllowed)).
+
+invalid_config_test() ->
+    ?assertError({invalid_option, cors, options, {unknown_keys, [alpha, zeta]}},
+        zev_cors:middleware(#{origins => [<<"https://spa.test">>],
+            zeta => <<"secret-value">>, alpha => true})),
+    [?assertError({invalid_option, cors, origins, expected_nonempty_origin_list}, zev_cors:middleware(#{origins => [Origin]})) ||
+        Origin <- [<<"*">>, <<"null">>, <<"https://spa.test/">>, <<"https://spa.test\n">>]],
+    ?assertError({invalid_option, cors, headers, expected_header_list}, zev_cors:middleware(#{origins => [<<"https://spa.test">>], headers => [<<"*">>]})).

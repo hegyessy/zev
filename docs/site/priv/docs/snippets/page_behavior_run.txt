@@ -1,0 +1,2 @@
+zev test
+zev server --port 4000

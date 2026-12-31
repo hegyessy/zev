@@ -1,0 +1,4 @@
+-- Run as tasknotes_migration in each intended empty database.
+CREATE SCHEMA private_tasknotes;
+REVOKE ALL ON SCHEMA private_tasknotes FROM PUBLIC;
+GRANT USAGE ON SCHEMA private_tasknotes TO tasknotes_app;

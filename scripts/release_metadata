@@ -1,0 +1,80 @@
+#!/usr/bin/env escript
+%% Check or prepare coordinated release metadata without publishing anything.
+-mode(compile).
+
+main(Args) ->
+    Root = filename:dirname(filename:dirname(filename:absname(escript:script_name()))),
+    try
+        {ok, zev_tooling, Beam} = compile:file(filename:join(Root, "scripts/zev_tooling.erl"), [binary]),
+        {module, zev_tooling} = code:load_binary(zev_tooling, "zev_tooling.erl", Beam),
+        Options = options(Args, #{root => Root, json => false, dry_run => false}),
+        case maps:get(action, Options, undefined) of
+            test -> zev_tooling:load(Root, ["eunit", "--module", "zev_release_metadata_tests"]);
+            undefined -> error(usage());
+            Action ->
+                zev_tooling:load(Root, ["compile"]),
+                execute(Action, Options)
+        end,
+        zev_tooling:complete()
+    catch
+        error:{release_metadata, Message} -> io:format(standard_error, "~ts~n", [Message]), halt(1);
+        Class:Reason -> io:format(standard_error, "Release metadata failed: ~p:~tp~n", [Class, Reason]), halt(1)
+    end.
+
+options([], Options) ->
+    case {maps:get(dry_run, Options), maps:get(action, Options, undefined)} of
+        {true, {version, _}} -> Options;
+        {true, _} -> error("--dry-run requires --version");
+        _ -> Options
+    end;
+options(["--root", Root | Rest], Options) -> options(Rest, Options#{root => filename:absname(Root)});
+options(["--json" | Rest], Options) -> options(Rest, Options#{json => true});
+options(["--dry-run" | Rest], Options) -> options(Rest, Options#{dry_run => true});
+options(["--check" | Rest], Options) -> action(check, Rest, Options);
+options(["--current" | Rest], Options) -> action(current, Rest, Options);
+options(["--test" | Rest], Options) -> action(test, Rest, Options);
+options(["--next", Version | Rest], Options) -> action({next, unicode:characters_to_binary(Version)}, Rest, Options);
+options(["--plan", Version | Rest], Options) -> action({plan, unicode:characters_to_binary(Version)}, Rest, Options);
+options(["--version", Version | Rest], Options) -> action({version, unicode:characters_to_binary(Version)}, Rest, Options);
+options(["--tags", File, Version | Rest], Options) ->
+    action({tags, File, unicode:characters_to_binary(Version)}, Rest, Options);
+options(_, _) -> error(usage()).
+
+action(Action, Rest, Options) ->
+    case maps:is_key(action, Options) of
+        true -> error("Choose one metadata action");
+        false -> options(Rest, Options#{action => Action})
+    end.
+
+execute(Action, #{root := Root, json := Json, dry_run := DryRun}) ->
+    Result = case Action of
+        check -> zev_release_metadata:check(Root);
+        current -> zev_release_metadata:current_version(Root);
+        {next, V} -> zev_release_metadata:next_version(V);
+        {plan, V} -> zev_release_metadata:plan(Root, V);
+        {version, V} when DryRun -> zev_release_metadata:plan(Root, V);
+        {version, V} -> zev_release_metadata:update(Root, V);
+        {tags, File, V} ->
+            {ok, Source} = file:read_file(File),
+            zev_release_metadata:tags(Source, V)
+    end,
+    case Json of
+        true -> io:put_chars([json:encode(json_value(Result)), "\n"]);
+        false when is_binary(Result) -> io:format("Release metadata: ~ts~n", [Result]);
+        false when element(1, Action) =:= tags -> error("--tags requires --json");
+        false when is_map(Result) ->
+            Prefix = case DryRun orelse element(1, Action) =:= plan of
+                true -> "Would update "; false -> "Updated "
+            end,
+            [io:format("~s~ts~n", [Prefix, Path]) || Path <- lists:sort(maps:keys(Result))],
+            io:put_chars("Review the diff, update release notes, and run distribution checks before publishing.\n")
+    end.
+
+json_value(Map) when is_map(Map) ->
+    maps:from_list([{case K of A when is_atom(A) -> A; _ -> unicode:characters_to_binary(K) end, V}
+        || {K, V} <- maps:to_list(Map)]);
+json_value(Value) -> Value.
+
+usage() -> "Usage: escript scripts/release_metadata [--root DIRECTORY] [--json] "
+    "(--check | --version VERSION [--dry-run] | --test | --current | --next VERSION | "
+    "--plan VERSION | --tags FILE VERSION)".

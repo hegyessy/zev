@@ -1,0 +1,46 @@
+-module(garden_markdown_tests).
+-include_lib("eunit/include/eunit.hrl").
+-export([render/3]).
+
+article_and_composition_test() ->
+    App = zev:compile(garden),
+    Article = body(App, <<"/blog/welcome">>),
+    contains(Article, <<"<title>Welcome to the garden</title>">>),
+    contains(Article, ~B|<a href="https://garden.example/basil">https://garden.example/basil</a>|),
+    contains(Article, <<"{{data.name}} {{&gt; card}}">>),
+    ?assertEqual(1, length(binary:matches(Article, <<"<!doctype html>">>))),
+    [begin
+        Html = body(App, <<"/featured/", Name/binary>>),
+        contains(Html, <<"<title>Life in the garden</title>">>),
+        contains(Html, <<"<p class=\"eyebrow\">", Name/binary, "</p>">>),
+        contains(Html, ~B'<h1 id="welcome-to-the-garden">'),
+        ?assertEqual(1, length(binary:matches(Html, <<"<!doctype html>">>)))
+    end || Name <- [<<"Ada">>, <<"Bob">>]],
+    contains(body(App, <<"/featured/%3Cimg%3E">>), <<"&lt;img&gt;">>).
+
+third_engine_and_explicit_inputs_test() ->
+    Dir = filename:join(code:priv_dir(garden), "views"),
+    Ctx = #{data => #{secret => <<"MUST NOT LEAK">>}, state => #{site => <<"shared">>},
+        view => #{engine => mustache, engines => #{
+            mustache => {zev_mustache, zev_mustache:prepare(Dir, #{})},
+            markdown => {zev_markdown, zev_markdown:prepare(Dir, #{})},
+            panel => {?MODULE, #{}}}}},
+    Html = iolist_to_binary(zev_view:content(zev_view:fragment(Ctx, <<"panel">>, #{engine => panel}))),
+    contains(Html, <<"<section><article">>),
+    contains(Html, <<"shared">>),
+    contains(Html, <<"Welcome to the garden">>),
+    ?assertEqual(nomatch, binary:match(Html, <<"MUST NOT LEAK">>)).
+
+render(<<"panel">>, Ctx, _) ->
+    Article = zev_view:fragment(Ctx, <<"articles/welcome">>, #{}, #{engine => markdown}),
+    Inputs = #{article => Article, label => maps:get(site, maps:get(state, Ctx))},
+    Card = zev_view:fragment(Ctx, <<"components/article_card">>, Inputs, #{engine => mustache}),
+    %% Without an inherited layout content slot, both APIs produce the same card.
+    ?assertEqual(zev_view:fragment(Ctx#{data => Inputs},
+        <<"components/article_card">>, #{engine => mustache}), Card),
+    [<<"<section>">>, zev_view:content(Card), <<"</section>">>].
+
+body(App, Path) ->
+    #{status := 200, body := Html} = zev_web:handle(App, zev_web:request(get, Path)),
+    iolist_to_binary(Html).
+contains(Html, Text) -> ?assertNotEqual(nomatch, binary:match(Html, Text)).

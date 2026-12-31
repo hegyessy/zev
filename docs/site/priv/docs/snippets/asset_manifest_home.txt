@@ -1,0 +1,7 @@
+<section>
+  <h1>Welcome to manifest_consumer</h1>
+  <p>Your page loads modules, styles, images, and a font from one verified build.</p>
+  <div class="card"><img alt="Notebook" width="48" height="48"></div>
+  <button type="button" data-load-card>Open notebook details</button>
+  <aside><img alt="Notebook details" width="48" height="48"></aside>
+</section>

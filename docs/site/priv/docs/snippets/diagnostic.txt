@@ -1,0 +1,8 @@
+Ze'ev request failed [HMQICJT2NL-1]
+  GET /hello/:name
+  Stage: render (fieldnotes_hello_page:render/1)
+  Page: fieldnotes_hello_page:render/1
+  missing_map_key: A required map key is missing.
+  At: fieldnotes_hello_page:render/1 at fieldnotes_hello_page.erl:12
+  Hint: Check maps:get/2 and := map patterns.
+        For optional keys, use maps:get/3 with a default.

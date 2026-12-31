@@ -1,0 +1,5 @@
+-module(tasknotes_logout).
+-export([handle/1]).
+
+handle(_) ->
+    zev_session:clear(zev_http:redirect(<<"/login">>)).

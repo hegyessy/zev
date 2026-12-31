@@ -1,0 +1,4 @@
+zev_live:components(#{~"first" => fieldnotes_greeting_live,
+                      ~"second" => fieldnotes_greeting_live}, [
+    {get, ~"/twice", [zev:browser()], zev_view:page(~"twice")}
+])

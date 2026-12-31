@@ -1,0 +1,31 @@
+-module(fieldnotes).
+-behaviour(zev_app).
+-export([routes/0, config/0, database/0, children/0]).
+
+routes() ->
+    [
+        {get, ~"/api/session", [zev:browser(#{errors => json})], fun fieldnotes_api:session/1},
+        {post, ~"/api/preferences", [zev:browser(#{errors => json})], fun fieldnotes_api:save/1},
+        {post, ~"/api/reset", [zev:browser(#{errors => json})], fun fieldnotes_api:reset/1},
+        {get, ~"/", zev_view:page(fieldnotes_home_page)},
+        {get, ~"/hello/:name", zev_view:page(fieldnotes_hello_page)},
+        {get, ~"/teams/:slug", zev_view:page(fieldnotes_team_page)},
+        {get, ~"/preferences", [zev:browser()], zev_view:page(fieldnotes_preferences_page)},
+        {post, ~"/preferences", [zev:browser()], zev_view:page(fieldnotes_preferences_page)}
+    ] ++ zev_live:components(fieldnotes_greeting_live, [
+        {get, ~"/greeting", [zev:browser()], zev_view:page(~"greeting")}
+    ]) ++ zev_web:group([zev:browser(), fun fieldnotes_db:assign/2],
+        fieldnotes_member_page:routes() ++ fieldnotes_book_page:routes()).
+
+config() ->
+    {ok, Ip} = inet:parse_address(os:getenv("BIND_IP", "127.0.0.1")),
+    #{ip => Ip, views => #{layout => ~"layouts/site"},
+      middleware => [fun fieldnotes_site:context/2],
+      static => #{include => [fun zev_live:assets/0]},
+      sessions => #{store => memory, origin => development}}.
+
+database() ->
+    {zev_store, fieldnotes_db:options()}.
+
+children() ->
+    [zev_pool:child_spec(fieldnotes_db, fieldnotes_db:options())].

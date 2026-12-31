@@ -1,0 +1,5 @@
+-module(fieldnotes_focused_layout).
+-export([render/1]).
+
+render(Ctx) ->
+    zev_view:template(Ctx, <<"layouts/focused">>).

@@ -1,0 +1,9 @@
+Run = fun(Fun) -> zev_pool:run(your_app_db, Fun) end.
+{ok, Ada} = Run(fun(S) ->
+    zev_store:create(S, your_app_member, #{name => ~"Ada"})
+end).
+Rename = fun(Name) ->
+    Run(fun(S) -> zev_store:update(S, Ada, #{name => Name}) end)
+end.
+{ok, Saved} = Rename(~"Ada Lovelace").
+{error, conflict} = Rename(~"Older draft").

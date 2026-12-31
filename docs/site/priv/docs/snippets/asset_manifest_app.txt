@@ -1,0 +1,12 @@
+-module(manifest_consumer).
+-behaviour(zev_app).
+-export([routes/0, config/0]).
+
+routes() ->
+    [{get, ~"/", zev_view:page(manifest_consumer_home_page)}].
+
+config() ->
+    #{asset_manifest => #{file => filename:join(
+          code:priv_dir(manifest_consumer), "asset-manifest.json")},
+      static => #{prefix => ~"/nested/assets"},
+      views => #{layout => ~"layouts/site"}}.

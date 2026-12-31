@@ -1,0 +1,8 @@
+ByName = fun(S) ->
+    zev_store:summarize(S, your_app_member, #{
+        group_by => name,
+        select => #{members => count, first_id => {min, id}},
+        order_by => [{members, desc}], limit => 10})
+end.
+{{ok, Names}, Trace} = Run(fun(S) -> zev_inspect:trace(S, ByName) end).
+maps:with([queries, repeated], Trace).

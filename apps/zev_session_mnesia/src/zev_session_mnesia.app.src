@@ -1,0 +1,5 @@
+{application, zev_session_mnesia, [
+    {description, "Optional single-node durable session store for Ze'ev"},
+    {vsn, "0.11.0"}, {modules, []}, {registered, []},
+    {applications, [kernel, stdlib, mnesia, zev_session]}
+]}.

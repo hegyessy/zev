@@ -1,0 +1,1 @@
+bin/zev generate page hello --path /hello/:name

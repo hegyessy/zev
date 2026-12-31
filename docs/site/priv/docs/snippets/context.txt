@@ -1,0 +1,7 @@
+#{
+    request => #{method => <<"GET">>, path => <<"/hello/Ada">>,
+                 headers => #{}, body => <<>>, query_string => <<>>},
+    params => #{<<"name">> => <<"Ada">>},
+    state => #{},
+    route => #{method => <<"GET">>, path => <<"/hello/:name">>}
+}

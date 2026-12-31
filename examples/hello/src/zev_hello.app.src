@@ -1,0 +1,6 @@
+{application, zev_hello, [
+    {description, "Minimal routes-only example"},
+    {vsn, "0.1.0-alpha.7"}, {modules, []}, {registered, []},
+    {applications, [kernel, stdlib, zev]},
+    {mod, {zev_application, zev_hello}}
+]}.

@@ -1,0 +1,6 @@
+%% Alternative render/1 bodies:
+zev_view:template(Ctx, <<"hello">>)
+zev_view:template(Ctx, <<"hello">>, #{layout => false})
+zev_view:template(Ctx, <<"hello">>, #{layout => ~"layouts/site"})
+%% Requires an engine registered under the alias custom:
+zev_view:template(Ctx, <<"hello">>, #{engine => custom})

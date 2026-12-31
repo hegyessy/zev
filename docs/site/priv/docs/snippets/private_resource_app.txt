@@ -1,0 +1,31 @@
+-module(tasknotes).
+-behaviour(zev_app).
+-export([routes/0, config/0, database/0, children/0]).
+
+routes() ->
+    Browser = [zev:browser()],
+    Auth = fun tasknotes_auth:require/2,
+    Store = [fun tasknotes_db:assign/2],
+    [{get, ~"/", zev_view:page(tasknotes_home_page)},
+     {get, ~"/login", Browser, zev_view:page(tasknotes_login_page)},
+     {post, ~"/login", Browser, zev_view:page(tasknotes_login_page)}] ++
+    zev_web:group([zev:browser(), Auth], [
+        {post, ~"/logout", fun tasknotes_logout:handle/1},
+        {get, ~"/todos", Store, zev_view:page(tasknotes_todo_page, index)},
+        {get, ~"/todos/new", Store, zev_view:page(tasknotes_todo_page, new)},
+        {post, ~"/todos", Store, zev_view:page(tasknotes_todo_page, create)},
+        {get, ~"/todos/:id", Store, zev_view:page(tasknotes_todo_page, show)},
+        {get, ~"/todos/:id/edit", Store, zev_view:page(tasknotes_todo_page, edit)},
+        {post, ~"/todos/:id", Store, zev_view:page(tasknotes_todo_page, update)},
+        {post, ~"/todos/:id/delete", Store, zev_view:page(tasknotes_todo_page, delete)}]).
+
+config() ->
+    {ok, Ip} = inet:parse_address(os:getenv("BIND_IP", "127.0.0.1")),
+    #{ip => Ip, views => #{layout => ~"layouts/site"},
+      sessions => #{store => memory,
+          origin => list_to_binary(os:getenv("APP_ORIGIN", "http://127.0.0.1:8080")),
+          development_http => true}}.
+
+database() -> {zev_store, tasknotes_db:options()}.
+
+children() -> [zev_pool:child_spec(tasknotes_db, tasknotes_db:options())].

@@ -1,0 +1,14 @@
+SUPABASE_URL=https://YOUR_PROJECT.supabase.co
+SUPABASE_PUBLISHABLE_KEY=sb_publishable_REPLACE_WITH_YOUR_KEY
+AUTH_MODE=supabase
+APP_ORIGIN=http://127.0.0.1:8080
+DEVELOPMENT_HTTP=true
+
+# Optional: retain sign-in across restarts. Stop the app, then run:
+# bin/zev supabase setup --sessions --apply --offline
+SESSION_STORE=memory
+# SESSION_STORE=mnesia
+# SESSION_DATA_DIR=data/development
+# Keep this key outside the session database and its backups.
+# Setup creates the configured key file if it does not exist.
+# SUPABASE_TOKEN_KEY_FILE=secrets/supabase-token.key

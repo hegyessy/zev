@@ -1,0 +1,2 @@
+[{tasknotes, [{database, "data/development.sqlite3"}]},
+ {mnesia, [{dir, "data/sessions"}]}].

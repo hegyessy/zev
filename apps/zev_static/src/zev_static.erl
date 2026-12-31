@@ -1,0 +1,258 @@
+%% Explicit inputs and an ordinary rendering function; no server or application lifecycle.
+-module(zev_static).
+-moduledoc """
+Exports explicit pages/assets to a static directory using an ordinary render
+function, without server or OTP application lifecycle.
+
+Pages become directory `index.html` files; assets retain paths. Rewrites local
+HTML links to a public prefix and validates destinations/anchors before replacing
+an export. Only listed inputs render. Writes `.nojekyll` and `zev-static.json`,
+recording source paths, public URLs, and relative files. Inspect with `manifest/1`;
+check links with `validate/1`.
+""".
+-compile(warn_missing_doc).
+-include_lib("kernel/include/file.hrl").
+-export([export/3, export/4, validate/1, manifest/1]).
+-export_type([entry/0, renderer/0]).
+-doc """
+Concrete binary ASCII source path beginning with `/`; no route parameters or
+percent escapes. Segments start with a letter, digit, underscore, `@`, or hyphen;
+subsequent characters may include dots. Pages map to directory `index.html`
+and may end in `/`; assets cannot end in `/`. Assets allow `/.well-known/`.
+""".
+-type entry() :: {page | asset, binary()}.
+-doc """
+Receives a declared source path; returns complete page HTML or arbitrary asset
+bytes as iodata. Exceptions propagate and prevent publication of the staged export.
+""".
+-type renderer() :: fun((binary()) -> iodata()).
+
+-doc """
+Exports pages and assets without a public URL prefix.
+Equivalent to `export(Directory, Entries, Render, #{})`.
+""".
+-spec export(file:filename_all(), [entry()], renderer()) -> map().
+export(Directory, Entries, Render) -> export(Directory, Entries, Render, #{}).
+
+-doc """
+Builds, validates, and publishes an export; returns its manifest.
+
+Sole option: binary router `prefix`, default `<<>>`. For example, `~"/project"`
+changes URLs without changing files. Manifest fields: `format => ~"zev-static-v1"`,
+`prefix`, `pages`, `assets`; entries contain binary `source`, `url`, `file`.
+
+Calls `Render(SourcePath)` for every entry. Local HTML links must target listed
+entries; queries/fragments survive, external URLs remain unchanged. Rewrites and
+inspects `href`, `src`, `poster`, `action`. CSS `url(...)` destinations are checked
+but not rewritten. Base/style elements and `srcset`/`style` attributes raise
+`{unsupported_export_element, Tag}` or `{unsupported_export_attribute, Name}`
+during validation.
+
+Existing output must be a directory with a readable manifest of the expected
+format. Sibling staging preserves previous output on rendering/validation failure.
+Publication moves it aside, then replaces it; replacement failure attempts
+restoration and reports the backup path. Requires a trusted writable filesystem.
+
+Errors: `{invalid_export_path, Path}`, `{reserved_export_path, Path}`,
+`duplicate_export_destination`, `{invalid_path_prefix, Prefix}`,
+`{unexported_link, Source, Link}`, `{not_an_export_directory, AbsolutePath}`,
+`{cannot_replace_export, RenameResult}`,
+`{cannot_publish_export, RenameResult, BackupPath}`. File failures can raise
+`{badmatch, {error, FileReason}}`; renderer errors propagate. Unknown option
+keys raise `{badmatch, Keys}`. See `validate/1` for link errors.
+""".
+-spec export(file:filename_all(), [entry()], renderer(), #{prefix => binary()}) -> map().
+export(Directory, Entries, Render, Options) ->
+    [] = maps:keys(maps:without([prefix], Options)),
+    Prefix = maps:get(prefix, Options, <<>>),
+    Plan = plan(Entries, Prefix),
+    build(Directory, Plan, Render).
+
+build(Directory, Manifest, Render) ->
+    Output = filename:absname(unicode:characters_to_list(Directory)),
+    case file:read_link_info(Output) of
+        {error, enoent} -> ok;
+        {ok, #file_info{type = directory}} ->
+            #{format := <<"zev-static-v1">>} = manifest(Output);
+        _ -> error({not_an_export_directory, Output})
+    end,
+    Stage = filename:join(filename:dirname(Output),
+        ".zev-static-" ++ integer_to_list(erlang:system_time(nanosecond))),
+    ok = filelib:ensure_dir(filename:join(Stage, "site/index.html")),
+    Site = filename:join(Stage, "site"),
+    %% Keep the previous export outside staging, even if restoring it fails.
+    Backup = Stage ++ ".previous",
+    try
+        ok = render(Site, Manifest, Render),
+        ok = validate(Site, Manifest),
+        ok = publish(Site, Output, Backup),
+        Manifest
+    after file:del_dir_r(Stage)
+    end.
+
+publish(Site, Output, Backup) ->
+    case file:rename(Output, Backup) of
+        ok -> ok;
+        {error, enoent} -> ok;
+        Error -> error({cannot_replace_export, Error})
+    end,
+    case file:rename(Site, Output) of
+        ok -> _ = file:del_dir_r(Backup), ok;
+        Error2 ->
+            _ = file:rename(Backup, Output),
+            error({cannot_publish_export, Error2, Backup})
+    end.
+
+plan(Entries, Prefix) ->
+    Root = zev_router:path(Prefix, <<"/">>, #{}),
+    Prepared = [entry(Entry, Prefix) || Entry <- Entries],
+    Files = [maps:get(file, E) || {_, E} <- Prepared],
+    Sources = [maps:get(source, E) || {_, E} <- Prepared],
+    case length(Files) =:= length(lists:usort(Files)) andalso
+            length(Sources) =:= length(lists:usort(Sources)) of
+        true -> ok;
+        false -> error(duplicate_export_destination)
+    end,
+    #{format => <<"zev-static-v1">>, prefix => Root,
+        pages => [E || {page, E} <- Prepared], assets => [E || {asset, E} <- Prepared]}.
+
+entry({Kind, Path}, Prefix) when Kind =:= page; Kind =:= asset ->
+    %% Concrete ASCII paths, with neither route parameters nor encoded filenames.
+    CheckedPath = case {Kind, Path} of
+        {asset, <<"/.well-known/", Rest/binary>>} -> <<"/well-known/", Rest/binary>>;
+        _ -> Path
+    end,
+    case re:run(CheckedPath, <<"^/(?:[A-Za-z0-9_@-][A-Za-z0-9_.@-]*(?:/[A-Za-z0-9_@-][A-Za-z0-9_.@-]*)*/?)?$">>,
+            [{capture, none}]) of
+        match -> ok;
+        nomatch -> error({invalid_export_path, Path})
+    end,
+    case Kind =:= asset andalso binary:last(Path) =:= $/ of
+        true -> error({invalid_export_path, Path});
+        false -> ok
+    end,
+    Canonical = case Kind of page -> page_path(Path); asset -> Path end,
+    <<"/", Relative/binary>> = Canonical,
+    File = case Kind of page -> <<Relative/binary, "index.html">>; asset -> Relative end,
+    case File =:= <<>> orelse lists:member(File, [<<"zev-static.json">>, <<".nojekyll">>]) of
+        true -> error({reserved_export_path, Path});
+        false -> ok
+    end,
+    {Kind, #{source => Path, url => zev_router:path(Prefix, Canonical, #{}), file => File}}.
+
+page_path(Path) ->
+    case binary:last(Path) of $/ -> Path; _ -> <<Path/binary, "/">> end.
+
+render(Directory, #{pages := Pages, assets := Assets} = Manifest, Render) ->
+    Mapping = maps:from_list([{maps:get(source, E), maps:get(url, E)} || E <- Pages ++ Assets] ++
+        [{page_path(Path), Url} || #{source := Path, url := Url} <- Pages]),
+    lists:foreach(fun(#{source := Path, file := File}) ->
+        Html = zev_static_html:map_links(iolist_to_binary(Render(Path)),
+            fun(Value) -> public_link(Path, Value, Mapping) end),
+        write(Directory, File, Html)
+    end, Pages),
+    lists:foreach(fun(#{source := Path, file := File}) ->
+        write(Directory, File, Render(Path))
+    end, Assets),
+    write(Directory, <<"zev-static.json">>, json:encode(Manifest)),
+    write(Directory, <<".nojekyll">>, <<>>).
+
+public_link(_, <<"#", _/binary>> = Value, _) -> Value;
+public_link(Source, Value, Mapping) ->
+    case local_link(Source, Value) of
+        external -> Value;
+        #{path := Path} = Parts ->
+            case maps:find(Path, Mapping) of
+                {ok, Public} -> uri_string:recompose((maps:with([query, fragment], Parts))#{path => Public});
+                error -> error({unexported_link, Source, Value})
+            end
+    end.
+
+local_link(Source, Value) ->
+    case uri_string:parse(Value) of
+        #{scheme := _} -> external;
+        #{host := _} -> external;
+        _ -> uri_string:parse(uri_string:resolve(Value, <<"https://static.invalid", Source/binary>>))
+    end.
+
+-doc """
+Reads `zev-static.json` into atom-named manifest fields; entries have binary
+`source`, `url`, `file`. Does not check files/links. Requires a trusted export
+directory. Missing/non-regular manifests, read failures, invalid JSON, and
+malformed shapes raise exceptions.
+""".
+manifest(Directory) ->
+    Raw = json:decode(read(filename:join(Directory, "zev-static.json"))),
+    #{<<"format">> := Format, <<"prefix">> := Prefix, <<"pages">> := Pages,
+        <<"assets">> := Assets} = Raw,
+    Entry = fun(#{<<"source">> := Source, <<"url">> := Url, <<"file">> := File}) ->
+        #{source => Source, url => Url, file => File}
+    end,
+    #{format => Format, prefix => Prefix, pages => lists:map(Entry, Pages),
+        assets => lists:map(Entry, Assets)}.
+
+-doc """
+Returns `ok` after checking declared regular files and local HTML/CSS destinations
+against a trusted manifest; HTML fragments must match page IDs. External links
+are not fetched. HTML attributes/restrictions: `export/4`.
+
+Errors: `duplicate_html_id`, `{missing_export_destination, SourceUrl, Link}`,
+`{missing_export_anchor, SourceUrl, Link}`; missing/non-regular files and malformed
+manifests also raise exceptions. Checks links, not byte integrity or unrelated files.
+""".
+validate(Directory) -> validate(Directory, manifest(Directory)).
+
+validate(Directory, #{pages := Pages, assets := Assets}) ->
+    Entries = Pages ++ Assets,
+    %% Hosts serve /icon%402x.png and /icon@2x.png as the same file.
+    Files = maps:from_list([{decoded(Url), read(filename:join(Directory, binary_to_list(File)))} ||
+        #{url := Url, file := File} <- Entries]),
+    true = map_size(Files) =:= length(Entries),
+    Documents = maps:from_list([{decoded(Url), zev_static_html:inspect(maps:get(decoded(Url), Files))} ||
+        #{url := Url} <- Pages]),
+    maps:foreach(fun(Url, #{links := Links}) ->
+        lists:foreach(fun(Link) -> check_link(Url, Link, Files, Documents) end, Links)
+    end, Documents),
+    lists:foreach(fun(#{url := Url, file := File}) ->
+        case filename:extension(File) of
+            <<".css">> ->
+                Css = maps:get(decoded(Url), Files),
+                Pattern = ~B/url\(\s*['"]?([^\s)'"]+)/,
+                lists:foreach(fun([_, {At, Size}]) ->
+                    check_link(Url, binary:part(Css, At, Size), Files, #{})
+                end, zev_static_html:matches(Css, Pattern));
+            _ -> ok
+        end
+    end, Assets),
+    ok.
+
+check_link(Source, Value, Files, Documents) ->
+    case local_link(Source, Value) of
+        external -> ok;
+        #{path := Raw} = Parts ->
+            Path = decoded(Raw),
+            case maps:is_key(Path, Files) of
+                true -> ok;
+                false -> error({missing_export_destination, Source, Value})
+            end,
+            case {maps:find(fragment, Parts), maps:find(Path, Documents)} of
+                {{ok, Fragment}, {ok, #{ids := Ids}}} when Fragment =/= <<>> ->
+                    case lists:member(uri_string:percent_decode(Fragment), Ids) of
+                        true -> ok;
+                        false -> error({missing_export_anchor, Source, Value})
+                    end;
+                _ -> ok
+            end
+    end.
+
+decoded(Path) -> uri_string:percent_decode(Path).
+
+read(Path) ->
+    {ok, #file_info{type = regular}} = file:read_link_info(Path),
+    {ok, Body} = file:read_file(Path),
+    Body.
+
+write(Directory, Relative, Body) ->
+    Path = filename:join(Directory, binary_to_list(Relative)),
+    ok = filelib:ensure_dir(Path),
+    ok = file:write_file(Path, Body).

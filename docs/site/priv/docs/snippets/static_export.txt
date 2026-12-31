@@ -1,0 +1,14 @@
+-module(fieldnotes_export).
+-export([build/1]).
+
+build(Output) ->
+    Entries = [{page, <<"/">>}, {page, <<"/about">>}, {asset, <<"/site.css">>}],
+    zev_static:export(Output, Entries, fun render/1, #{prefix => <<"/fieldnotes">>}).
+
+render(<<"/">>) ->
+    <<"<!doctype html><link rel='stylesheet' href='/site.css'>"
+      "<h1>Fieldnotes</h1><a href='/about#team'>Meet the team</a>">>;
+render(<<"/about">>) ->
+    <<"<!doctype html><h1 id='team'>Our team</h1><a href='/'>Home</a>">>;
+render(<<"/site.css">>) ->
+    <<"body { max-width: 50rem; margin: 2rem auto; font-family: sans-serif; }">>.

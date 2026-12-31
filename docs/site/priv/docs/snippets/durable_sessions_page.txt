@@ -1,0 +1,43 @@
+-module(durable_preferences_page).
+-behaviour(zev_page).
+-export([get/1, post/1, render/1]).
+
+get(Ctx) ->
+    {render, #{name => zev_session:get(display_name, Ctx, <<>>)}}.
+
+post(#{state := #{form := Fields}}) ->
+    Name = string:trim(maps:get(<<"name">>, Fields, <<>>)),
+    case string:length(Name) of
+        N when N >= 1, N =< 80 ->
+            zev_session:put(display_name, Name, zev_http:redirect(<<"/">>));
+        _ -> {render, #{name => Name, message => <<"Enter a name of 1–80 characters."/utf8>>},
+            #{status => 422}}
+    end.
+
+render(#{data := #{name := Name} = Data, state := #{csrf := Csrf}}) ->
+    [<<"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+       "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+       "<title>A name that survives a restart</title>"
+       "<style>body{font:18px/1.6 system-ui;background:#f7f6f1;color:#24392c;"
+       "max-width:38rem;margin:4rem auto;padding:0 1.5rem}h1{line-height:1.15}"
+       "label{display:block}input,button{font:inherit;padding:.6rem;max-width:100%;"
+       "box-sizing:border-box}button{cursor:pointer;margin:.5rem 0}"
+       ".notice{color:#8b291e}form{margin:1.5rem 0}</style></head><body><main>"
+       "<p>ZE’EV / DURABLE SESSIONS</p><h1>A name that survives a restart.</h1>"
+       "<p>Save your name, restart the server, and refresh this page.</p>"/utf8>>,
+     case maps:get(message, Data, <<>>) of
+         <<>> -> [<<"<p id=\"remembered\">">>,
+             case Name of <<>> -> <<"Nothing remembered yet.">>;
+                 _ -> [<<"Welcome back, <strong>">>, zev_view:escape(Name), <<"</strong>.">>] end,
+             <<"</p>">>];
+         Message -> [<<"<p class=\"notice\" role=\"alert\">">>, zev_view:escape(Message), <<"</p>">>]
+     end,
+     <<"<form method=\"post\" action=\"/\"><label for=\"name\">Your name</label>"
+       "<input id=\"name\" name=\"name\" autocomplete=\"given-name\" maxlength=\"80\" required value=\"">>,
+     zev_view:escape(Name), <<"\"><input type=\"hidden\" name=\"csrf\" value=\"">>, Csrf,
+     <<"\"><button>Save name</button></form>"
+       "<form method=\"post\" action=\"/forget\"><input type=\"hidden\" name=\"csrf\" value=\"">>, Csrf,
+     <<"\"><button>Forget me</button></form>"
+       "<p>After choosing Forget me, restart again. Your name should stay forgotten.</p>"
+       "<p>This demonstration remembers a preference. It has no accounts or login.</p>"
+       "</main></body></html>">>].

@@ -1,0 +1,14 @@
+First = Counts#{edge := 11}.
+{wait, Window} = zev_batch:mark(zev_batch:new(mailbox)).
+Latest = First#{edge := 12}.
+{wait, Pending} = zev_batch:mark(Window).
+{flush, Idle} = receive
+    {timeout, _, zev_batch} = Tick -> zev_batch:handle_info(Tick, Pending)
+after 1000 -> error(missing_flush)
+end.
+ok = zev_events:publish({requests, edge}).
+receive
+    zev_events_changed -> ok = zev_events:acknowledge(Signal)
+after 1000 -> error(missing_update)
+end.
+maps:get(edge, Latest).

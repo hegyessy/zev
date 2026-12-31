@@ -1,0 +1,5 @@
+zev server --no-shell --port 0 &
+server_pid=$!
+# Open the address printed by the server. When finished:
+kill "$server_pid"
+wait "$server_pid"

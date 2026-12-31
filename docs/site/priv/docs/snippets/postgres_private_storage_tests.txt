@@ -1,0 +1,22 @@
+-module(tasknotes_postgres_tests).
+-include_lib("eunit/include/eunit.hrl").
+-include_lib("epgsql/include/epgsql.hrl").
+
+runtime_permissions_test_() -> {timeout, 30, fun() ->
+    {ok, C} = epgsql:connect(tasknotes_test_db:connection()),
+    try
+        {ok, _, [{~"tasknotes_app", false, false}]} = epgsql:equery(C,
+            ~"SELECT current_user::text, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user", []),
+        {ok, _, [{~"tasknotes_migration"}]} = epgsql:equery(C,
+            ~"SELECT pg_get_userbyid(nspowner)::text FROM pg_namespace WHERE nspname = 'private_tasknotes'", []),
+        {ok, _, [{true}]} = epgsql:equery(C,
+            ~"SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()", []),
+        denied(C, ~"CREATE TABLE private_tasknotes.forbidden (id integer)"),
+        denied(C, ~"ALTER TABLE private_tasknotes.todos ADD COLUMN forbidden integer"),
+        denied(C, ~"DELETE FROM private_tasknotes._zev_schema WHERE false"),
+        denied(C, ~"SET ROLE tasknotes_migration")
+    after epgsql:close(C) end
+end}.
+
+denied(C, SQL) ->
+    ?assertMatch({error, #error{code = ~"42501"}}, epgsql:squery(C, SQL)).

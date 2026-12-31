@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+example=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+cd "$work"
+mkdir -p _checkouts/zev_channels test
+printf '{minimum_otp_vsn, "28"}.\n{deps, [zev_channels]}.\n' > rebar.config
+src="$example/../../apps/zev_channels"
+cp -R "$src/src" "$src/rebar.config" _checkouts/zev_channels/
+cp "$example/stock_tests.erl" test/
+rebar3 tree
+rebar3 eunit

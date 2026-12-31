@@ -1,0 +1,7 @@
+config() ->
+    #{ip => {127, 0, 0, 1},
+      port => 4000,
+      views => #{layout => ~"layouts/site"},
+      sessions => #{store => memory,
+          origin => <<"https://app.example.com">>,
+          same_site => lax}}.

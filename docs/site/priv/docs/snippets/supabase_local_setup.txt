@@ -1,0 +1,3 @@
+ok = tasknotes_db:setup(),
+{ok, ~"alice"} = tasknotes_accounts:create_prompt(~"alice"),
+{ok, ~"bob"} = tasknotes_accounts:create_prompt(~"bob").

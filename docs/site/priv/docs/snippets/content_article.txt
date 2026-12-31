@@ -1,0 +1,15 @@
+---
+title: Welcome to the garden
+slug: welcome
+description: Notes from a small garden.
+date: 2026-10-04
+tags: [gardening, introductions]
+draft: false
+---
+# Hello from the garden
+
+We grow **herbs** and share what we learn.
+
+```mustache
+{{data.name}} stays literal in Markdown.
+```

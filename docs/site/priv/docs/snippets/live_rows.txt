@@ -1,0 +1,10 @@
+Tickets = [{7, ~"Call Ada"}, {8, ~"Fix <search>"}].
+Draw = fun({Id, Title}) ->
+    zev_html:render(zev_html:element(li, #{id => <<"ticket-", (integer_to_binary(Id))/binary>>}, Title))
+end.
+List = fun(Ordered) ->
+    Items = [{Id, Ticket} || {Id, _} = Ticket <- Ordered],
+    Rows = zev_live:rows({inbox, agent}, Items, Draw),
+    iolist_to_binary(zev_html:render(zev_html:element(ul, zev_html:raw(Rows))))
+end.
+List(lists:reverse(Tickets)).

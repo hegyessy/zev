@@ -1,0 +1,2 @@
+validate(#{weight := Weight}) when Weight < 0 -> #{weight => nonnegative};
+validate(_) -> #{}.

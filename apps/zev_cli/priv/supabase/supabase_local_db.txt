@@ -1,0 +1,42 @@
+-module(tasknotes_db).
+-export([child_spec/0, setup/0, offline/1]).
+
+%% Only local accounts live in this file. Todos stay in Supabase.
+options() ->
+    Local = case filelib:is_regular(".env") of
+        true -> zev_env:from_file(".env");
+        false -> #{}
+    end,
+    Directory = zev_env:get("LOCAL_ACCOUNT_DIR", ~"data/development", Local),
+    #{database => filename:join(Directory, ~"accounts.sqlite3"), models => [tasknotes_accounts]}.
+
+child_spec() ->
+    #{database := File} = Options = options(),
+    case filelib:is_regular(File) of
+        true ->
+            {ok, _} = application:ensure_all_started(zev_sqlite),
+            zev_pool:child_spec(?MODULE, Options);
+        false -> error({local_accounts, setup_required})
+    end.
+
+%% Run these functions only from the operator shell with the server stopped.
+setup() ->
+    #{database := File} = Options = options(),
+    ok = filelib:ensure_dir(File),
+    case file:open(File, [write, exclusive]) of
+        {ok, Io} ->
+            try ok = file:change_mode(File, 8#600)
+            after file:close(Io) end;
+        {error, eexist} -> ok
+    end,
+    offline(Options, fun zev_store:migrate/1).
+
+offline(Fun) ->
+    #{database := File} = Options = options(),
+    true = filelib:is_regular(File),
+    offline(Options, Fun).
+
+offline(#{database := File, models := Models}, Fun) ->
+    {ok, _} = application:ensure_all_started(zev_sqlite),
+    {ok, Store} = zev_store:open(File, Models),
+    try Fun(Store) after zev_store:close(Store) end.

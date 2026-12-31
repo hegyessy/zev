@@ -1,0 +1,26 @@
+#!/usr/bin/env escript
+-mode(compile).
+
+%% Opt-in native proxy investigation. Build the test libraries with rebar3 eunit first.
+main(Args) ->
+    Root = filename:dirname(filename:dirname(filename:absname(escript:script_name()))),
+    case Args of
+        ["--caddy", Caddy, "--output", Output | Rest] when Rest =:= []; Rest =:= ["--quick"] ->
+            true = list_to_integer(erlang:system_info(otp_release)) >= 28,
+            Deno = os:find_executable("deno"),
+            case Deno of false -> error("Deno is required on PATH"); _ -> ok end,
+            Port = open_port({spawn_executable, Deno}, [binary, exit_status, stderr_to_stdout,
+                {cd, Root}, {args, ["run", "--frozen", "--config", "tools/browser/deno.json", "-A",
+                    "tools/browser/sse_proxy_investigation.ts", filename:absname(Caddy),
+                    filename:absname(Output)] ++ Rest}]),
+            await(Port);
+        _ -> io:format(standard_error,
+            "Usage: escript scripts/test_sse_proxy --caddy PATH --output REPORT.json [--quick]~n", []),
+            halt(1)
+    end.
+
+await(Port) ->
+    receive
+        {Port, {data, Bytes}} -> io:put_chars(Bytes), await(Port);
+        {Port, {exit_status, Status}} -> halt(Status)
+    end.

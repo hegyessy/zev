@@ -1,0 +1,10 @@
+-module(garden_articles_page).
+-export([get/1, render/1]).
+
+get(Ctx) ->
+    {ok, #{data := Rows}} = zev_content:list(Ctx, articles, #{limit => 20}),
+    Articles = [Post#{url => <<"/journal/", (uri_string:quote(Slug))/binary, "/">>}
+        || #{slug := Slug} = Post <- Rows],
+    {render, #{title => <<"Garden journal">>, articles => Articles}}.
+
+render(Ctx) -> zev_view:template(Ctx, <<"articles_index">>).

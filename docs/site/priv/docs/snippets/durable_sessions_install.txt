@@ -1,0 +1,8 @@
+rebar3 shell --config config/sys.config --apps zev_session_mnesia
+
+% In that setup shell:
+ok = zev_session_mnesia:install(#{table => preference_sessions}).
+q().
+
+# Back in your terminal:
+rebar3 shell --config config/sys.config --apps durable_preferences

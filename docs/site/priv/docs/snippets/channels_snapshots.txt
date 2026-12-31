@@ -1,0 +1,8 @@
+Desk = ets:new(desk, [protected]).
+Ticket = #{ticket => 7, reply => ~"Resolved", note => ~"Call back"}.
+Public = maps:with([ticket, reply], Ticket).
+true = ets:insert(Desk, [
+    {{east, agent}, #{version => 3, tickets => [Ticket]}},
+    {{east, 42}, #{version => 1, tickets => [Public]}}
+]).
+ets:lookup_element(Desk, {east, 42}, 2).

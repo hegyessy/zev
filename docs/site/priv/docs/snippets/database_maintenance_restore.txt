@@ -1,0 +1,1 @@
+bin/zev db restore data/backups/before-change --into data/recovery-check --offline

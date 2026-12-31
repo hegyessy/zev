@@ -1,0 +1,2 @@
+bin/zev generate live greeting --dry-run
+bin/zev generate live greeting

@@ -1,0 +1,7 @@
+member(Result) ->
+    ?Div(maybe
+        {ok, Name} ?= Result,
+        [?H1(Name), ?P(~"Gardener")]
+    else
+        not_found -> [?H1(~"Member not found"), ?P(~"Try another name.")]
+    end).

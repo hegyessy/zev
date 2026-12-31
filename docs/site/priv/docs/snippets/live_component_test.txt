@@ -1,0 +1,12 @@
+-module(fieldnotes_hello_page_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+page_test() ->
+    {ok, _} = application:ensure_all_started(zev_live),
+    zev_test:with_app(fieldnotes, #{}, fun(Client) ->
+        {Page, _} = zev_test:get(Client, ~"/hello/Ada"),
+        ?assertMatch(#{status := 200}, Page),
+        Body = zev_test:body(Page),
+        ?assertNotEqual(nomatch, binary:match(Body, ~"Hello, Ada.")),
+        ?assertNotEqual(nomatch, binary:match(Body, ~"Hello, stranger."))
+    end).

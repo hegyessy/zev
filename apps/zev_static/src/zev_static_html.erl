@@ -1,0 +1,93 @@
+%% Small markup scanner for exported documents. Never interprets template code.
+-module(zev_static_html).
+-moduledoc false.
+-compile(warn_missing_doc).
+-export([map_links/2, inspect/1, matches/2]).
+-define(LINKS, [<<"href">>, <<"src">>, <<"poster">>, <<"action">>]).
+-define(TAG, ~B#<!--.*?-->|<(?:[^>"']|"[^"]*"|'[^']*')*>#).
+-define(TOKENS, ~B#<!--.*?-->|(?i:<script\b)(?:[^>"']|"[^"]*"|'[^']*')*>.*?(?i:</script\s*>)|<(?:[^>"']|"[^"]*"|'[^']*')*>#).
+
+map_links(Html, Fun) ->
+    replace(Html, [{At, Size, tag(Tag, Fun)} || {At, Size, Tag} <- tags(Html)]).
+
+tag(Tag, Fun) ->
+    Attributes = attributes(Tag),
+    Changes = [{At, Size, escape(Fun(decode(Value)))} ||
+        {Name, Value, At, Size} <- Attributes,
+        lists:member(Name, ?LINKS)],
+    replace(Tag, Changes).
+
+inspect(Html) ->
+    {Ids, Links} = lists:foldl(fun({_, _, Tag}, Acc) -> inspect_tag(Tag, Acc) end,
+        {[], []}, tags(Html)),
+    case length(Ids) =:= length(lists:usort(Ids)) of
+        true -> #{ids => Ids, links => Links};
+        false -> error(duplicate_html_id)
+    end.
+
+inspect_tag(Tag, {Ids, Links}) ->
+    case re:run(Tag, ~B#^<(base|style)(\s|/?>)#,
+            [caseless, {capture, none}]) of
+        match -> error({unsupported_export_element, Tag});
+        nomatch -> ok
+    end,
+    lists:foldl(fun
+        ({<<"id">>, Value, _, _}, {I, L}) -> {[decode(Value) | I], L};
+        ({Name, _, _, _}, _) when Name =:= <<"srcset">>; Name =:= <<"style">> ->
+            error({unsupported_export_attribute, Name});
+        ({Name, Value, _, _}, {I, L}) ->
+            case lists:member(Name, ?LINKS) of
+                true -> {I, [decode(Value) | L]};
+                false -> {I, L}
+            end
+    end, {Ids, Links}, attributes(Tag)).
+
+%% Share one scan for rewriting and inspection. Comments and script contents
+%% stay outside the returned spans; only an element's opening tag is inspected.
+tags(Html) ->
+    lists:filtermap(fun([{At, Size}]) ->
+        case binary:part(Html, At, Size) of
+            <<"<!--", _/binary>> -> false;
+            Token ->
+                {match, [{0, TagSize}]} = re:run(Token, ?TAG, [{capture, first, index}]),
+                {true, {At, TagSize, binary:part(Token, 0, TagSize)}}
+        end
+    end, matches(Html, ?TOKENS)).
+
+attributes(Tag) ->
+    Pattern = ~B#([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))#,
+    [begin
+        {At, Size} = hd([Span || {Start, _} = Span <- Values, Start >= 0]),
+        {string:lowercase(binary:part(Tag, NameAt, NameSize)),
+            binary:part(Tag, At, Size), At, Size}
+    end || [_, {NameAt, NameSize} | Values] <- matches(Tag, Pattern)].
+
+matches(Text, Pattern) ->
+    case re:run(Text, Pattern, [global, dotall, {capture, all, index}]) of
+        nomatch -> [];
+        {match, Found} -> Found
+    end.
+
+replace(Text, Changes) -> replace(Text, Changes, 0, []).
+replace(Text, [], Offset, Acc) ->
+    iolist_to_binary(lists:reverse([binary:part(Text, Offset, byte_size(Text) - Offset) | Acc]));
+replace(Text, [{At, Size, Value} | Rest], Offset, Acc) ->
+    replace(Text, Rest, At + Size, [Value, binary:part(Text, Offset, At - Offset) | Acc]).
+
+decode(Value) ->
+    Pattern = <<"&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);">>,
+    replace(Value, [{At, Size, entity(binary:part(Value, NameAt, NameSize))} ||
+        [{At, Size}, {NameAt, NameSize}] <- matches(Value, Pattern)]).
+
+entity(<<"amp">>) -> <<"&">>;
+entity(<<"lt">>) -> <<"<">>;
+entity(<<"gt">>) -> <<">">>;
+entity(<<"quot">>) -> <<"\"">>;
+entity(<<"apos">>) -> <<"'">>;
+entity(<<"#x", Hex/binary>>) -> unicode:characters_to_binary([binary_to_integer(Hex, 16)]);
+entity(<<"#", Decimal/binary>>) -> unicode:characters_to_binary([binary_to_integer(Decimal)]).
+
+escape(Value) ->
+    lists:foldl(fun({From, To}, Text) -> binary:replace(Text, From, To, [global]) end,
+        Value, [{<<"&">>, <<"&amp;">>}, {<<"\"">>, <<"&quot;">>},
+            {<<"'">>, <<"&#39;">>}, {<<"<">>, <<"&lt;">>}, {<<">">>, <<"&gt;">>}]).

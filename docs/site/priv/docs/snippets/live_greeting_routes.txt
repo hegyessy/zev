@@ -1,0 +1,3 @@
+zev_live:components(fieldnotes_greeting_live, [
+    {get, ~"/greeting", [zev:browser()], zev_view:page(~"greeting")}
+])

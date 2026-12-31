@@ -1,0 +1,92 @@
+%% A source transformation, independent of Markdown, HTTP, or a content store.
+-module(zev_frontmatter).
+-moduledoc """
+Separates leading YAML front matter from source as `{Metadata, Body}`.
+
+`parse/1` uses constrained YAML; `parse/2` accepts a custom decoder. Independent
+of Markdown, HTTP, and stores. Keys remain binaries without creating atoms.
+Recognition requires `---` as the complete first line after removing an optional
+initial UTF-8 BOM.
+""".
+-compile(warn_missing_doc).
+-export([parse/1, parse/2]).
+
+-doc """
+Parses with bundled YAML decoding. Supports binary-keyed mappings, nested
+maps/lists, text, booleans, integers, floats, and `null`; empty YAML yields `#{}`.
+Dates remain text. Rejects non-mapping roots, non-text/duplicate keys, unsupported
+values, nesting beyond 16 levels, and configured yamerl node extensions.
+
+Decoder exceptions raise `{frontmatter_decode_failed, {Class, Reason}}`.
+Inner reasons include `frontmatter_expected_mapping`,
+`frontmatter_expected_text_key`, `frontmatter_depth_limit`,
+`{duplicate_frontmatter_key, Key, SourceLine}`, and
+`{invalid_yaml, SourceLine, Column, MessageBinary}`. Lines include the opening
+delimiter. Delimiter/resource limits: `parse/2`.
+""".
+-spec parse(binary()) -> {map(), binary()}.
+parse(Source) -> parse(Source, fun zev_frontmatter_yaml:decode/1).
+
+%% A developer-supplied decoder receives only the YAML block and returns a map
+%% with binary keys. No parser-specific types escape this boundary.
+-doc """
+Parses leading front matter with `Decode`, which must return a binary-keyed map.
+The decoder receives only block bytes, CRLF normalized to LF with LF appended to
+each metadata line. It runs in a monitored process with bounded heap and a two-second
+timeout. Returns bytes after the closing `---` unchanged; without an opening delimiter, returns
+`{#{}, Source}` after removing an initial UTF-8 BOM.
+
+Errors: `frontmatter_missing_delimiter` for missing closure,
+`frontmatter_size_limit` above 65536 normalized block bytes,
+`frontmatter_expected_mapping` for invalid output,
+`{frontmatter_decode_failed, {Class, Reason}}` for decoder exceptions,
+`{frontmatter_decode_failed, ExitReason}` for worker exits, `frontmatter_timeout`.
+""".
+-spec parse(binary(), fun((binary()) -> map())) -> {map(), binary()}.
+parse(<<239,187,191, Rest/binary>>, Decode) -> parse(Rest, Decode);
+parse(Source, Decode) when is_binary(Source), is_function(Decode, 1) ->
+    case line(Source) of
+        {<<"---">>, Rest} ->
+            {Yaml, Body} = block(Rest, [], 0),
+            Metadata = bounded(fun() -> Decode(Yaml) end),
+            case is_map(Metadata) andalso lists:all(fun is_binary/1, maps:keys(Metadata)) of
+                true -> {Metadata, Body};
+                false -> error(frontmatter_expected_mapping)
+            end;
+        _ -> {#{}, Source}
+    end.
+
+block(<<>>, _, _) -> error(frontmatter_missing_delimiter);
+block(Source, Acc, Size) ->
+    case line(Source) of
+        {<<"---">>, Rest} -> {iolist_to_binary(lists:reverse(Acc)), Rest};
+        {Line, Rest} ->
+            Total = Size + byte_size(Line) + 1,
+            case Total =< 65536 of
+                true -> block(Rest, [[Line, <<"\n">>] | Acc], Total);
+                false -> error(frontmatter_size_limit)
+            end
+    end.
+
+line(Source) ->
+    case binary:split(Source, <<"\n">>) of
+        [Line, Rest] -> {string:trim(Line, trailing, "\r"), Rest};
+        [Line] -> {string:trim(Line, trailing, "\r"), <<>>}
+    end.
+
+bounded(Fun) ->
+    Parent = self(), Ref = make_ref(),
+    {Pid, Monitor} = spawn_opt(fun() ->
+        Result = try {ok, Fun()} catch Class:Reason -> {error, {Class, Reason}} end,
+        Parent ! {Ref, Result}
+    end, [monitor, {max_heap_size, #{size => 2 * 1024 * 1024, kill => true, error_logger => false}}]),
+    receive
+        {Ref, {ok, Value}} -> erlang:demonitor(Monitor, [flush]), Value;
+        {Ref, {error, Reason}} -> erlang:demonitor(Monitor, [flush]), error({frontmatter_decode_failed, Reason});
+        {'DOWN', Monitor, process, Pid, Reason} -> error({frontmatter_decode_failed, Reason})
+    after 2000 ->
+        exit(Pid, kill),
+        receive {'DOWN', Monitor, process, Pid, _} -> ok end,
+        receive {Ref, _} -> ok after 0 -> ok end,
+        error(frontmatter_timeout)
+    end.

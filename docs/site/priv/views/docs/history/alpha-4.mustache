@@ -1,0 +1,20 @@
+<div class="callout"><strong>Historical release: v0.1.0-alpha.4</strong><p>These notes describe this release at publication. For current setup and upgrade instructions, use <a href="/docs/release-history#upgrade">Upgrade an app</a>. Features added later on main do not change this release.</p></div>
+<p>This release makes sessions, form protection, environment settings, and the first data libraries available as optional packages. Generated apps keep the same small default dependency set.</p>
+<h2 id="update-the-command">Update the command</h2>
+<p>In your normal terminal, outside any app folder:</p>
+<div class="code-block terminal"><div class="code-label">Terminal</div><pre tabindex="0"><code>{{data.snippets.history_4_01}}</code></pre></div>
+<p>The version should be <code>0.1.0-alpha.4</code>. Inside an existing app, <code>zev</code> uses that app&#x27;s own CLI version. Homebrew does not change an app&#x27;s dependencies.</p>
+<h2 id="update-an-existing-app">Update an existing app</h2>
+<p>1. Stop its server with <code>q().</code>.</p>
+<p>2. In <code>rebar.config</code>, change each Ze&#x27;ev dependency tag to <code>v0.1.0-alpha.4</code>.</p>
+<p>3. Run <code>rebar3 upgrade zev,zev_cli,zev_dev</code>, followed by <code>bin/zev test</code>.</p>
+<p>Add any optional Ze&#x27;ev libraries declared in your <code>deps</code> to the upgrade list.</p>
+<p>4. Save the updated <code>rebar.config</code> and <code>rebar.lock</code> in Git, then restart the app.</p>
+<p>Existing apps do not need to enable any optional library to upgrade. New apps created with the updated command use alpha.4 automatically.</p>
+<h2 id="add-optional-features">Add optional features</h2>
+<ul><li><a href="/docs/forms#add">Sessions and CSRF</a>: install <code>zev_session</code> and <code>zev_csrf</code>, then enable <code>zev:browser()</code> on selected routes. <code>zev_cors</code> is available separately for browser clients on another origin.</li><li><a href="/docs/libraries#install">Data and Mnesia</a>: install <code>zev_data_mnesia</code>, which brings in the independent <code>zev_data</code> core. The <a href="/docs/records">profile walkthrough</a> follows data through a model, page, and template and demonstrates conflicting edits.</li><li><a href="/docs/configuration#environment">Environment settings</a>: install <code>zev_env</code> for explicit startup settings and secret-file reads.</li></ul>
+<p>The documentation directory is now read-only. A separate writable directory example keeps its records in Mnesia. Its own dependencies remain pinned to alpha.3; the new optional-library walkthroughs use alpha.4.</p>
+<p>Onboarding also explains how to stop the server and where to edit code, templates, and static files.</p>
+<h2 id="current-limits">Current limits</h2>
+<p>Sessions use memory and reset when their store restarts. The data adapter&#x27;s Mnesia storage is durable, but it is <strong>not</strong> a persistent session adapter. Authentication providers, authorization rules, and production deployment policy remain application responsibilities.</p>
+<p>The data layer is an early prototype for small datasets. Cursor pagination, relationship edits, migrations, and cross-resource transactions are deferred. This release makes no production-security or comparative performance claim.</p>

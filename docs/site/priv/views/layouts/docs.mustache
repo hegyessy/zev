@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="{{data.description}}">
+  <title>{{data.title}} · Ze'ev documentation</title>
+  {{#assets.prefix}}
+  <link rel="stylesheet" href="{{assets.prefix}}/built/tailwind.css">
+  <script src="{{assets.prefix}}/docs.js" defer></script>
+  {{/assets.prefix}}
+</head>
+<body id="top" data-layout="docs" class="{{#data.home}}overview{{/data.home}}">
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="masthead">
+    <a class="wordmark" href="/" aria-label="Ze'ev documentation home">Ze’ev <span>Documentation</span></a>
+    <a class="local-guide" href="/docs/local-examples" aria-label="Try the guides locally">Try <span>the guides </span>locally →</a>
+    <button type="button" class="find-guide" aria-label="Search guides" aria-haspopup="dialog" hidden>
+      <span>Search<span> guides</span></span> <kbd>/</kbd>
+    </button>
+  </header>
+  <dialog aria-label="Search guides" closedby="any">
+    <div class="search-bar">
+      <input type="search" aria-label="Search guides" placeholder="Search guides" autocomplete="off" autofocus>
+      <button type="button" aria-label="Close search">Esc</button>
+    </div>
+    <p role="status"></p>
+    <nav aria-label="Search results"></nav>
+  </dialog>
+  <div class="docs-shell">
+    <aside class="sidebar">
+      <div class="desktop-nav">
+        {{#data.navigation.desktop}}{{> docs/navigation}}{{/data.navigation.desktop}}
+      </div>
+      <details class="mobile-nav" name="menus">
+        <summary>Browse documentation</summary>
+        {{#data.navigation.mobile}}{{> docs/navigation}}{{/data.navigation.mobile}}
+      </details>
+      <details class="mobile-toc" name="menus">
+        <summary>On this page</summary>
+        {{> layouts/contents}}
+      </details>
+    </aside>
+    <main id="content" tabindex="-1">
+      <header class="article-header">
+        <h1>{{data.title}}</h1>
+        {{#data.home}}<p class="lede">{{data.description}}</p>{{/data.home}}
+      </header>
+      <div class="article-body">{{{content}}}</div>
+      <nav class="page-turns" aria-label="Previous and next guide">
+        {{#data.previous}}<a href="{{path}}"><span>← Previous</span>{{nav_title}}</a>{{/data.previous}}
+        {{#data.next}}<a class="next" href="{{path}}"><span>Next →</span>{{nav_title}}</a>{{/data.next}}
+      </nav>
+      <footer>
+        <a href="/docs/development#troubleshooting">Troubleshooting</a>
+        <a href="#top">Back to top ↑</a>
+      </footer>
+    </main>
+    <aside class="on-this-page">
+      <p>On this page</p>
+      {{> layouts/contents}}
+    </aside>
+  </div>
+</body>
+</html>

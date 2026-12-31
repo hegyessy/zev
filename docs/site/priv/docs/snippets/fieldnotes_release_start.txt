@@ -1,0 +1,4 @@
+export APP_ORIGIN=http://127.0.0.1:4000
+bin/zev db setup --release _build/prod/rel/fieldnotes/bin/fieldnotes --offline
+bin/zev db status --release _build/prod/rel/fieldnotes/bin/fieldnotes --offline
+PORT=4000 _build/prod/rel/fieldnotes/bin/fieldnotes foreground

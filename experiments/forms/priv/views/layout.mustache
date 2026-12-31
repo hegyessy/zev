@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{data.heading}} · Fieldnotes</title>
+  <link rel="stylesheet" href="/static/fieldnotes.css">
+  {{#data.client}}<script src="/static/zev-forms.js" defer></script>{{/data.client}}
+  {{#data.team}}<script src="/static/zev-live.js" defer></script>{{/data.team}}
+</head>
+<body>
+  <main>
+    <header>
+      <a class="wordmark" href="/">Fieldnotes</a>
+      {{#data.settings}}<a href="/books/1">Catalogue</a>{{/data.settings}}
+      {{^data.settings}}<a href="/preferences">Preferences</a>{{/data.settings}}
+    </header>
+    {{#data.base}}
+    <nav aria-label="Editor versions">
+      {{#data.steps}}<a href="{{data.base}}?step={{number}}" {{#active}}aria-current="page"{{/active}}><span>{{number}}</span> {{label}}</a>{{/data.steps}}
+    </nav>
+    {{/data.base}}
+    <h1>{{data.heading}}</h1>
+    <p class="hint">{{data.hint}}</p>
+    {{#data.saved}}
+    <dl class="saved">
+      <dt>Saved title</dt><dd>{{title}}</dd>
+      <dt>Author</dt><dd>{{author}}</dd>
+      <dt>Publication date</dt><dd>{{published}}</dd>
+    </dl>
+    {{#data.card}}<p><a href="{{data.card}}?step=5">Open the editor</a></p>{{/data.card}}
+    {{^data.card}}<h2>Your draft</h2>{{/data.card}}
+    {{/data.saved}}
+    <div class="editing">
+      <div>
+        {{{data.editor}}}
+        {{#data.team}}
+        <section class="team" aria-label="Working together">
+          {{#data.card}}{{{live}}}{{/data.card}}
+          {{^data.card}}
+          <div class="room">{{{live.tabs}}}<a href="{{data.base}}?step={{data.step}}" target="_blank" rel="noopener">Open another tab</a></div>
+          {{{live.date}}}
+          {{/data.card}}
+        </section>
+        {{/data.team}}
+      </div>
+      {{#data.stream}}
+      <div>
+        {{#data.choices}}
+        <section id="authors" aria-label="Author lookup" data-zev-choices-for="author">
+          {{{live.authors}}}
+        </section>
+        {{/data.choices}}
+        <aside{{#data.choices}} data-zev-choices-for="published"{{/data.choices}}>
+          {{#data.team}}
+          <strong>Saved copy</strong>
+          <a href="{{data.base}}/card" target="_blank" rel="noopener">View catalogue card</a>
+          <div id="latest" aria-live="polite" aria-atomic="true">{{{live.copy}}}</div>
+          {{/data.team}}
+          {{^data.team}}
+          <strong>Saved title</strong>
+          <a href="{{data.base}}" target="_blank" rel="noopener">Open another tab</a>
+          <output id="latest" data-zev-stream="{{data.base}}/title">Waiting for the saved copy…</output>
+          {{/data.team}}
+        </aside>
+      </div>
+      {{/data.stream}}
+    </div>
+  </main>
+</body>
+</html>

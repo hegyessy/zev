@@ -1,0 +1,221 @@
+-module(zev_session_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+with_store(Test) ->
+    {ok, Pid} = zev_session_memory:start_link(#{}),
+    try Test(Pid) after gen_server:stop(Pid) end.
+config(Pid) -> #{store => {zev_session_memory, Pid}, namespace => <<"test">>, origin => <<"https://app.test">>}.
+run(Pid, Cookie, Handler) ->
+    Middleware = zev_session:middleware(config(Pid)),
+    Ctx = #{request => #{method => <<"GET">>, headers => #{<<"cookie">> => Cookie}}, state => #{}},
+    Middleware(Ctx, Handler).
+set() -> fun(_) -> zev_session:put(color, blue, zev_http:text(<<"ok">>)) end.
+cookie(#{cookies := Cookies}) ->
+    {Id, _} = maps:get(<<"__Host-zev_test">>, Cookies), <<"__Host-zev_test=", Id/binary>>.
+
+lifecycle_test() -> with_store(fun(Pid) ->
+    Empty = run(Pid, <<>>, fun(_) -> zev_http:text(<<"ok">>) end),
+    ?assertNot(maps:is_key(cookies, Empty)),
+    First = run(Pid, <<>>, set()), Cookie = cookie(First),
+    ?assertMatch(#{<<"__Host-zev_test">> := {_, #{secure := true, http_only := true, path := <<"/">>, same_site := lax}}}, maps:get(cookies, First)),
+    ?assertNot(maps:is_key(zev_session, First)),
+    Read = run(Pid, Cookie, fun(Ctx) ->
+        ?assertEqual(blue, zev_session:get(color, Ctx)),
+        ?assertEqual(#{}, maps:get(state, Ctx)),
+        zev_http:text(<<"ok">>) end),
+    ?assertNot(maps:is_key(cookies, Read)),
+    LoggedOut = run(Pid, Cookie, fun(_) -> zev_session:clear(zev_http:text(<<"bye">>)) end),
+    ?assertMatch(#{<<"__Host-zev_test">> := {<<>>, #{max_age := 0}}}, maps:get(cookies, LoggedOut)),
+    run(Pid, Cookie, fun(Ctx) -> ?assertEqual(undefined, zev_session:get(color, Ctx)), zev_http:text(<<"ok">>) end)
+end).
+
+renewal_test() -> with_store(fun(Pid) ->
+    Cookie = cookie(run(Pid, <<>>, set())),
+    New = run(Pid, Cookie, fun(_) -> zev_session:renew(#{user => ada}, zev_http:redirect(<<"/">>)) end),
+    NewCookie = cookie(New), ?assertNotEqual(Cookie, NewCookie),
+    run(Pid, NewCookie, fun(Ctx) ->
+        ?assertEqual(ada, zev_session:get(user, Ctx)),
+        ?assertEqual(undefined, zev_session:get(color, Ctx)), zev_http:text(<<"ok">>) end),
+    run(Pid, Cookie, fun(Ctx) -> ?assertEqual(undefined, zev_session:get(user, Ctx)), zev_http:text(<<"ok">>) end)
+end).
+
+revocation_on_unauthorized_response_test() -> with_store(fun(Pid) ->
+    Cookie = cookie(run(Pid, <<>>, set())),
+    Response = run(Pid, Cookie, fun(_) -> zev_session:clear(zev_http:text(401, <<"Access revoked">>)) end),
+    ?assertMatch(#{status := 401, cookies := #{<<"__Host-zev_test">> := {<<>>, #{max_age := 0}}}}, Response),
+    run(Pid, Cookie, fun(Ctx) -> ?assertEqual(undefined, zev_session:get(color, Ctx)), zev_http:text(<<>>)
+    end)
+end).
+
+unrelated_quoted_cookies_test() -> with_store(fun(Pid) ->
+    Cookie = cookie(run(Pid, <<>>, set())),
+    Response = run(Pid, <<Cookie/binary, "; preferences=\"compact\"; empty=\"\"">>, fun(Ctx) ->
+        ?assertEqual(blue, zev_session:get(color, Ctx)), zev_http:text(<<"ok">>) end),
+    ?assertMatch(#{status := 200}, Response),
+    ?assertMatch(#{status := 400}, run(Pid, <<Cookie/binary, "; preferences=\"broken">>, set()))
+end).
+
+bare_rejection_does_not_touch_test() -> with_store(fun(Pid) ->
+    Cookie = cookie(run(Pid, <<>>, set())),
+    Rows = maps:get(rows, sys:get_state(Pid)),
+    timer:sleep(2),
+    run(Pid, Cookie, fun(_) -> zev_http:text(403, <<"Denied">>) end),
+    ?assertEqual(Rows, maps:get(rows, sys:get_state(Pid))),
+    Response = run(Pid, <<>>, fun(_) -> zev_http:text(403, <<"Denied">>) end),
+    ?assertNot(maps:is_key(cookies, Response)),
+    ?assertEqual(Rows, maps:get(rows, sys:get_state(Pid)))
+end).
+
+invalid_cookies_test() -> with_store(fun(Pid) ->
+    Cookie = cookie(run(Pid, <<>>, set())),
+    lists:foreach(fun(Bad) ->
+        ?assertMatch(#{status := 400}, run(Pid, Bad, fun(_) -> error(handler_must_not_run) end))
+    end, [<<Cookie/binary, "; ", Cookie/binary>>, <<"__Host-zev_test=abc">>,
+        <<Cookie/binary, "\n">>, <<"__Host-zev_test=\"", (binary:copy(<<"A">>, 64))/binary, "\"">>, <<"broken">>]),
+    Invented = <<"__Host-zev_test=", (binary:copy(<<"A">>, 64))/binary>>,
+    ?assertNotEqual(Invented, cookie(run(Pid, Invented, set())))
+end).
+
+late_response_test_() ->
+    [?_test(late_response(Action, Transition)) || Action <- [read, write, renew], Transition <- [clear, renew]].
+late_response(Action, Transition) -> with_store(fun(Pid) ->
+    Cookie = cookie(run(Pid, <<>>, set())),
+    Parent = self(),
+    Slow = spawn(fun() -> Parent ! {self(), run(Pid, Cookie, fun(_) ->
+        Parent ! ready, receive finish -> ok end,
+        case Action of
+            read -> zev_http:text(<<"ok">>);
+            write -> zev_session:put(color, red, zev_http:text(<<"ok">>));
+            renew -> zev_session:renew(#{user => old}, zev_http:text(<<"ok">>))
+        end end)} end),
+    receive ready -> ok after 1000 -> error(timeout) end,
+    run(Pid, Cookie, fun(_) -> case Transition of
+        clear -> zev_session:clear(zev_http:text(<<"bye">>));
+        renew -> zev_session:renew(#{user => new}, zev_http:text(<<"renewed">>))
+    end end),
+    Slow ! finish,
+    receive {Slow, Response} ->
+        ?assertEqual(409, maps:get(status, Response)),
+        ?assertNot(maps:is_key(cookies, Response))
+    after 1000 -> error(timeout) end
+end).
+
+intentional_error_commits_but_exception_discards_test() -> with_store(fun(Pid) ->
+    Cookie = cookie(run(Pid, <<>>, set())),
+    run(Pid, Cookie, fun(_) -> zev_session:put(color, red, zev_http:text(422, <<"invalid">>)) end),
+    ?assertError(broken, run(Pid, Cookie, fun(_) ->
+        _ = zev_session:clear(zev_http:text(<<>>)), error(broken) end)),
+    run(Pid, Cookie, fun(Ctx) -> ?assertEqual(red, zev_session:get(color, Ctx)), zev_http:text(<<>>)
+    end)
+end).
+
+outage_test() ->
+    {ok, Pid} = zev_session_memory:start_link(#{}),
+    Cookie = cookie(run(Pid, <<>>, set())), gen_server:stop(Pid),
+    ?assertMatch(#{status := 503}, run(Pid, Cookie, fun(_) -> error(must_not_run) end)),
+    ?assertMatch(#{status := 503}, run(Pid, <<>>, set())).
+
+expired_response_test_() ->
+    [?_test(expired_response(Action)) || Action <- [read, write, renew]].
+expired_response(Action) ->
+    {ok, Pid} = zev_session_memory:start_link(#{idle_timeout_ms => 30}),
+    try
+        Cookie = cookie(run(Pid, <<>>, set())),
+        Response = run(Pid, Cookie, fun(Ctx) ->
+            ?assertEqual(blue, zev_session:get(color, Ctx)),
+            timer:sleep(45),
+            case Action of
+                read -> zev_http:text(<<"ok">>);
+                write -> zev_session:put(color, red, zev_http:text(<<"ok">>));
+                renew -> zev_session:renew(#{user => ada}, zev_http:text(<<"ok">>))
+            end
+        end),
+        ?assertMatch(#{status := 409, headers := #{<<"cache-control">> := <<"no-store">>}}, Response),
+        ?assertNot(maps:is_key(cookies, Response)),
+        run(Pid, Cookie, fun(Ctx) ->
+            ?assertEqual(undefined, zev_session:get(color, Ctx)), zev_http:text(<<>>)
+        end)
+    after gen_server:stop(Pid) end.
+
+failed_commit_does_not_report_success_test() ->
+    {ok, Pid} = zev_session_memory:start_link(#{}),
+    try
+        Cookie = cookie(run(Pid, <<>>, set())),
+        Response = run(Pid, Cookie, fun(_) ->
+            gen_server:stop(Pid),
+            zev_session:put(color, red, zev_http:text(<<"Saved successfully">>))
+        end),
+        ?assertMatch(#{status := 503, headers := #{<<"cache-control">> := <<"no-store">>}}, Response),
+        ?assertNot(maps:is_key(cookies, Response)),
+        ?assertEqual(nomatch, binary:match(maps:get(body, Response), <<"Saved successfully">>))
+    after case is_process_alive(Pid) of true -> gen_server:stop(Pid); false -> ok end end.
+
+config_test() ->
+    C = config(self()),
+    ?assertError({invalid_option, sessions, origin, https_required}, zev_session:middleware(C#{origin => <<"http://app.test">>})),
+    ?assertError({invalid_option, sessions, origin, development_requires_loopback_http}, zev_session:middleware(C#{origin => <<"http://app.test">>, development_http => true})),
+    ?assertError({invalid_option, sessions, namespace, expected_cookie_namespace}, zev_session:middleware(C#{namespace => <<"bad;name">>})),
+    M = zev_session:middleware(C#{origin => <<"http://localhost:4000">>, development_http => true}),
+    ?assert(is_function(M, 2)).
+
+stream_guard_test() -> with_store(fun(Pid) ->
+    Stream = fun(_) -> zev_sse:response([private], fun() -> close end) end,
+    Cookie = cookie(run(Pid, <<>>, set())),
+    #{stream := #{authorize := Guard}} = run(Pid, Cookie, Stream),
+    ?assert(Guard()),
+    Rows = maps:get(rows, sys:get_state(Pid)),
+    ?assert(Guard()),
+    ?assertEqual(Rows, maps:get(rows, sys:get_state(Pid))),
+    run(Pid, Cookie, fun(_) -> zev_session:clear(zev_http:text(<<>>)) end),
+    ?assertNot(Guard()),
+    Ensured = run(Pid, <<>>, fun(Ctx) -> zev_session:ensure(Stream(Ctx)) end),
+    #{stream := #{authorize := FreshGuard}} = Ensured,
+    ?assert(FreshGuard()),
+    run(Pid, cookie(Ensured), fun(_) -> zev_session:renew(#{}, zev_http:text(<<>>)) end),
+    ?assertNot(FreshGuard()),
+    ?assertError(stream_session_mutation, run(Pid, <<>>, fun(Ctx) ->
+        zev_session:put(user, ada, Stream(Ctx)) end))
+end).
+
+stream_expiry_test() ->
+    {ok, Pid} = zev_session_memory:start_link(#{idle_timeout_ms => 30}),
+    try
+        Cookie = cookie(run(Pid, <<>>, set())),
+        #{stream := #{authorize := Guard}} = run(Pid, Cookie,
+            fun(_) -> zev_sse:response([private], fun() -> close end) end),
+        ?assert(Guard()),
+        timer:sleep(40),
+        ?assertNot(Guard())
+    after gen_server:stop(Pid) end.
+
+guard_test() -> with_store(fun(Pid) ->
+    Cookie = cookie(run(Pid, <<>>, set())),
+    Parent = self(),
+    run(Pid, Cookie, fun(Ctx) ->
+        Parent ! {guard, zev_session:guard(Ctx)},
+        zev_http:text(~"ok")
+    end),
+    Guard = receive {guard, G} -> G after 1000 -> error(guard_timeout) end,
+    Rows = maps:get(rows, sys:get_state(Pid)),
+    ?assert(Guard()),
+    ?assert(Guard()),
+    ?assertEqual(Rows, maps:get(rows, sys:get_state(Pid))),
+    run(Pid, Cookie, fun(_) -> zev_session:put(color, red, zev_http:text(~"ok")) end),
+    ?assertNot(Guard()),
+    ?assertError(session_middleware_required, zev_session:guard(#{}))
+end).
+
+guard_outage_test() ->
+    {ok, Pid} = zev_session_memory:start_link(#{}),
+    try
+        Cookie = cookie(run(Pid, <<>>, set())),
+        Parent = self(),
+        run(Pid, Cookie, fun(Ctx) ->
+            Parent ! {guard, zev_session:guard(Ctx)},
+            zev_http:text(~"ok")
+        end),
+        Guard = receive {guard, G} -> G after 1000 -> error(guard_timeout) end,
+        ?assert(Guard()),
+        gen_server:stop(Pid),
+        ?assertNot(Guard())
+    after case is_process_alive(Pid) of true -> gen_server:stop(Pid); false -> ok end end.

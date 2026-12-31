@@ -1,0 +1,46 @@
+#!/usr/bin/env escript
+-mode(compile).
+
+main(Args) ->
+    ok = code:add_pathsa(filelib:wildcard("_build/default/lib/*/ebin")),
+    Dir = filename:dirname(escript:script_name()),
+    Options = case Args of ["lab"] -> [{d, 'LAB'}]; _ -> [] end,
+    Compile = fun(File) ->
+        {ok, Module, Beam} = compile:file(File, [binary, report, warnings_as_errors | Options]),
+        {module, Module} = code:load_binary(Module, File, Beam)
+    end,
+    lists:foreach(Compile, filelib:wildcard(filename:join(Dir, "*.erl"))),
+    {ok, _} = application:ensure_all_started(zev),
+    {ok, _} = application:ensure_all_started(zev_live),
+    case Args of
+        ["dashboard"] ->
+            reads_data:init([]),
+            lists:foreach(Compile, filelib:wildcard(filename:join([Dir, "dashboard", "*.erl"]))),
+            reads_dashboard:run();
+        _ -> reads_data:init(Args), run(Args, Compile)
+    end.
+
+run(Args, Compile) ->
+    case Args of
+        ["pool"] -> Compile("experiments/commons/board_card.erl"), reads_pool:run();
+        ["test"] -> ok = eunit:test(reads_tests, [verbose]);
+        _ -> serve(Args)
+    end.
+
+serve(Args) ->
+    {ok, _} = zev:start(reads),
+    try
+        case Args of
+            ["lab"] -> output(#{ready => zev:port(reads)}), loop();
+            [] -> io:format("Open http://127.0.0.1:~B/helper~n", [zev:port(reads)]),
+                  io:get_line("Press Return to stop. ")
+        end
+    after zev:stop(reads) end.
+
+loop() ->
+    case io:get_line("") of
+        eof -> ok;
+        Line -> output(reads_data:command(string:trim(Line))), loop()
+    end.
+
+output(Map) -> io:format("RESULT ~ts~n", [json:encode(Map)]).

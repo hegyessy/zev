@@ -1,0 +1,29 @@
+-module(garden_markup_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+custom_engine_without_framework_bundle_test() ->
+    Directory = filename:join(os:getenv("TMPDIR", "/tmp"),
+        "garden-markup-" ++ integer_to_list(erlang:unique_integer([positive]))),
+    ok = file:make_dir(Directory),
+    File = filename:join(Directory, "welcome.prose"),
+    try
+        ok = file:write_file(File, <<"A <literal> example">>),
+        %% A plain-text converter makes the contract visible without installing
+        %% a particular Markdown parser. Substitute your library's converter.
+        Convert = fun(Source) -> [<<"<article>">>, zev_view:escape(Source), <<"</article>">>] end,
+        Prepared = garden_markup:prepare(Directory, #{extension => <<".prose">>, convert => Convert}),
+        ok = file:delete(File),
+        Mustache = #{templates => #{<<"card">> =>
+            bbmustache:parse_binary(<<"<section>{{data.article}}</section>">>)}},
+        Config = #{engine => mustache, engines => #{
+            markdown => {garden_markup, Prepared},
+            mustache => {zev_mustache, Mustache}}},
+        Middleware = zev_view:middleware(Config),
+        Html = Middleware(#{}, fun(Ctx) ->
+            Article = zev_view:fragment(Ctx, <<"welcome">>, #{engine => markdown}),
+            zev_view:content(zev_view:fragment(Ctx, <<"card">>, #{article => Article}, #{}))
+        end),
+        ?assertEqual(<<"<section><article>A &lt;literal&gt; example</article></section>">>,
+            iolist_to_binary(Html))
+    after file:del_dir_r(Directory)
+    end.

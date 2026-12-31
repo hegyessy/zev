@@ -1,0 +1,10 @@
+{shell, [{apps, [tasknotes]}]}.
+{relx, [
+    {release, {tasknotes, "0.1.0"}, [sasl, tasknotes, {mnesia, load}, {zev_session_mnesia, load}, {zev_sqlite, load}]},
+    {vm_args, "config/vm.args"},
+    {overlay, [{copy, "config/cookie.sh", "bin/hooks/cookie.sh"}]},
+    {extended_start_script_hooks, [{pre_start, [{custom, "hooks/cookie.sh"}]}]},
+    {dev_mode, false},
+    {include_erts, true},
+    {include_src, false}
+]}.

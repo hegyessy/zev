@@ -1,0 +1,21 @@
+validate(#{name := Name}) ->
+    case string:trim(Name) of
+        <<>> -> #{name => required};
+        Text ->
+            case string:length(Text) =< 80 of
+                true -> #{};
+                false -> #{name => too_long}
+            end
+    end.
+
+rename(Store, Id, Name, Revision) ->
+    case zev_store:get(Store, ?MODULE, Id) of
+        {ok, _} when Revision =:= <<>> -> {error, {validation, #{revision => required}}};
+        {ok, #{'__meta__' := #{revision := Revision}} = Member} ->
+            case zev_model:valid(text, Name) of
+                true -> zev_store:update(Store, Member, #{name => string:trim(Name)});
+                false -> {error, {validation, #{name => invalid_type}}}
+            end;
+        {ok, _} -> {error, conflict};
+        Other -> Other
+    end.

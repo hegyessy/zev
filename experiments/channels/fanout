@@ -1,0 +1,95 @@
+#!/usr/bin/env escript
+-mode(compile).
+%% No networking or web applications. One deliberately blocked reader, 31 live.
+main([]) ->
+    true = code:add_patha("_build/default/lib/zev_channels/ebin"),
+    {ok, _} = application:ensure_all_started(zev_channels),
+    ets:new(latest, [named_table, protected, {read_concurrency,true}]),
+    switch(),
+    Modes = [direct, group, drain, armed],
+    lists:foreach(fun(I) ->
+        Order = lists:nthtail(I rem 4, Modes) ++ lists:sublist(Modes, I rem 4),
+        [trial(I, N, Mode) || N <- [1000,10000], Mode <- Order]
+    end, lists:seq(1,4)).
+
+switch() ->
+    {ok, Flag, Hub} = zev_events:subscribe([west,north]),
+    ok = zev_events:publish(west),
+    ok = zev_events:replace(Flag, [east,north]),
+    ok = zev_events:publish(east),
+    receive zev_events_changed -> ok after 1000 -> error(no_change) end,
+    ok = zev_events:acknowledge(Flag),
+    ok = zev_events:publish(east),
+    receive zev_events_changed -> ok after 1000 -> error(missing_new_topic) end,
+    ok = zev_events:acknowledge(Flag),
+    ok = zev_events:publish(west),
+    receive zev_events_changed -> error(stale) after 0 -> ok end,
+    Ref = monitor(process, Hub),
+    ok = supervisor:terminate_child(zev_channels_sup, zev_events),
+    receive {'DOWN', Ref, _, _, _} -> ok end,
+    {ok, _} = supervisor:restart_child(zev_channels_sup, zev_events),
+    [] = pg:get_local_members(zev_events_pg, east).
+
+trial(Run, N, Mode) ->
+    Parent = self(),
+    Group = make_ref(),
+    [Slow | _] = Members = [spawn_link(fun() -> reader(Parent, Group, Mode, I) end)
+        || I <- lists:seq(1,32)],
+    [receive {ready,Pid} -> ok end || Pid <- Members],
+    erlang:suspend_process(Slow),
+    Times = [begin
+        true = ets:insert(latest, {version, I}),
+        Start = clock(),
+        case Mode of
+            direct -> notify(Members);
+            armed -> zev_events:publish(Group);
+            _ -> notify(pg:get_local_members(zev_events_pg, Group))
+        end,
+        clock() - Start
+    end || I <- lists:seq(1,N)],
+    {message_queue_len, Length} = process_info(Slow, message_queue_len),
+    {memory, Memory} = process_info(Slow, memory),
+    case Mode of armed -> 1 = Length; _ -> N = Length end,
+    Last = clock(),
+    [Pid ! finish || Pid <- Members],
+    erlang:resume_process(Slow),
+    Measures = [receive {Pid, N, Count, End} -> {Count, End - Last} after 5000 -> error(stale) end
+        || Pid <- Members],
+    [{Reads, Delay}|_] = Measures,
+    io:format("~ts~n", [json:encode(#{trial => Run, mode => Mode, publishes => N,
+        publish_us => percentiles(Times), queued => Length, reader_memory => Memory,
+        slow_reads => Reads, slow_drain_us => Delay/1000, all_drain_us => lists:max([T || {_,T} <- Measures])/1000,
+        total_reads => lists:sum([C || {C,_} <- Measures])})]).
+
+clock() -> erlang:monotonic_time(nanosecond).
+
+percentiles(Times) ->
+    Sorted = lists:sort(Times),
+    maps:from_list([{atom_to_binary(Key),lists:nth(length(Times)*P div 100, Sorted)/1000}
+        || {Key,P} <- [{p50,50},{p95,95},{p99,99}]]).
+
+notify(Pids) -> lists:foreach(fun(Pid) -> Pid ! changed end, Pids).
+
+reader(Parent, Group, Mode, _) ->
+    Signal = case Mode of
+        direct -> none;
+        armed -> {ok, F, _} = zev_events:subscribe([Group]), F;
+        _ -> pg:join(zev_events_pg, Group, self())
+    end,
+    Parent ! {ready, self()},
+    consume(Parent, Mode, Signal, 0, 0).
+
+consume(Parent, Mode, Flag, Current, Count) ->
+    receive
+        finish -> Parent ! {self(), Current, Count, clock()};
+        Tag when Tag =:= changed; Tag =:= zev_events_changed ->
+            case Mode of
+                armed -> zev_events:acknowledge(Flag);
+                drain -> drain();
+                _ -> ok
+            end,
+            Version = ets:lookup_element(latest, version, 2),
+            consume(Parent, Mode, Flag, Version, Count + 1)
+    end.
+
+drain() -> receive changed -> drain() after 0 -> ok end.

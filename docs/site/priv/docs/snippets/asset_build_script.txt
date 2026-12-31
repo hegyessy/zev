@@ -1,0 +1,39 @@
+import * as esbuild from 'esbuild';
+
+const root = Deno.realPathSync(new URL('../', import.meta.url));
+const built = `${root}/priv/static/built`;
+const output = `${built}/cards.css`;
+let staging;
+try {
+  const result = await esbuild.build({
+    absWorkingDir: root,
+    entryPoints: ['assets/cards.css'],
+    outfile: output,
+    bundle: true,
+    minify: true,
+    sourcemap: false,
+    external: ['*.svg'],
+    write: false,
+    logLevel: 'silent',
+  });
+  if (result.warnings.length) {
+    throw new Error((await esbuild.formatMessages(result.warnings, {kind: 'warning'})).join('\n'));
+  }
+  const [file] = result.outputFiles;
+  if (result.outputFiles.length !== 1 || file.path !== output || !file.text.trim()) {
+    throw new Error('Expected one nonempty cards.css file. Check assets/cards.css.');
+  }
+  staging = await Deno.makeTempDir({dir: root, prefix: '.asset-build-'});
+  const stagedFile = `${staging}/cards.css`;
+  await Deno.writeFile(stagedFile, file.contents);
+  await Deno.mkdir(built, {recursive: true});
+  await Deno.rename(stagedFile, output);
+  console.log('Built priv/static/built/cards.css');
+} catch (error) {
+  console.error(`Asset build failed: ${error instanceof Error ? error.message : String(error)}`);
+  console.error('Fix the reported problem, then run deno task assets again.');
+  Deno.exitCode = 1;
+} finally {
+  if (staging) await Deno.remove(staging, {recursive: true});
+  esbuild.stop();
+}

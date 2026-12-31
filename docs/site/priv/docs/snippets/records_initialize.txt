@@ -1,0 +1,2 @@
+recordnotes_db:setup().
+q().

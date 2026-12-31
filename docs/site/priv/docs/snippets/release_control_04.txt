@@ -1,0 +1,4 @@
+export RELX_CONFIG_PATH=/absolute/path/release.config
+_build/prod/rel/your_app/bin/your_app rpc erlang node
+_build/prod/rel/your_app/bin/your_app rpc os getpid
+_build/prod/rel/your_app/bin/your_app stop

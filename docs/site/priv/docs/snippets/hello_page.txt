@@ -1,0 +1,9 @@
+-module(fieldnotes_hello_page).
+-behaviour(zev_page).
+-export([get/1, render/1]).
+
+get(#{params := #{<<"name">> := Name}}) ->
+    {render, #{title => <<"Hello">>, name => Name}}.
+
+render(Ctx) ->
+    zev_view:template(Ctx, <<"hello">>).

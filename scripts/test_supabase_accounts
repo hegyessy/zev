@@ -1,0 +1,31 @@
+#!/usr/bin/env escript
+-mode(compile).
+
+%% Opt-in local services and browsers; never reads hosted verification fixtures.
+main(Args) ->
+    Root = filename:dirname(filename:dirname(filename:absname(escript:script_name()))),
+    try
+        "28" = erlang:system_info(otp_release),
+        BrowserEnv = options(Args),
+        Program = case os:find_executable("deno") of false -> error(deno_required); Exe -> Exe end,
+        Port = open_port({spawn_executable, Program}, [binary, exit_status, stderr_to_stdout,
+            {cd, Root}, {env, BrowserEnv}, {args, ["test", "--frozen", "--config",
+                filename:join(Root, "tools/browser/deno.json"), "-A",
+                filename:join(Root, "tools/browser/supabase_accounts_test.ts")]}]),
+        forward(Port)
+    catch _:_ ->
+        io:put_chars(standard_error,
+            "Supabase account check requires OTP 28, Deno, rebar3, Playwright browsers, "
+            "openssl and a running Apple container system. Use [--browsers chromium,webkit].\n"),
+        halt(1)
+    end.
+
+options([]) -> [];
+options(["--browsers", Engines]) -> [{"ZEV_TEST_BROWSERS", Engines}];
+options(_) -> error(invalid_arguments).
+
+forward(Port) ->
+    receive
+        {Port, {data, Bytes}} -> io:put_chars(Bytes), forward(Port);
+        {Port, {exit_status, Status}} -> halt(Status)
+    end.

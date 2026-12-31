@@ -1,0 +1,5 @@
+-module(tasknotes_test_db).
+-export([with_store/1]).
+
+with_store(Test) ->
+    zev_store:temporary(tasknotes_db:models(), Test).

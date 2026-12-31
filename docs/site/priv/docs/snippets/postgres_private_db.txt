@@ -1,0 +1,37 @@
+-module(tasknotes_db).
+-export([models/0, options/0, connection/0, assign/2, offline/1]).
+
+models() -> [tasknotes_todo, tasknotes_accounts].
+
+options() ->
+    #{models => models(), adapter => zev_postgres, size => 4,
+      database => #{connection => connection(), schema => ~"private_tasknotes"}}.
+
+connection() ->
+    Host = os:getenv("ZEV_PG_HOST", "localhost"),
+    #{host => Host, port => list_to_integer(os:getenv("ZEV_PG_PORT", "5432")),
+      database => os:getenv("ZEV_PG_DATABASE", "tasknotes"),
+      username => os:getenv("ZEV_PG_USERNAME", "tasknotes_app"),
+      password => required("ZEV_PG_PASSWORD"), timeout => 5000,
+      ssl => required, ssl_opts => [{cacertfile, required("ZEV_PG_CA")},
+          {verify, verify_peer}, {server_name_indication, Host},
+          {customize_hostname_check,
+              [{match_fun, public_key:pkix_verify_hostname_match_fun(https)}]}]}.
+
+required(Name) ->
+    case os:getenv(Name) of
+        false -> error({missing_environment, Name});
+        Value -> Value
+    end.
+
+assign(Ctx, Next) ->
+    case zev_pool:run(?MODULE, fun(Store) -> Next(Ctx#{store => Store}) end) of
+        {error, _} -> zev_http:text(503, ~"Storage unavailable.");
+        Response -> Response
+    end.
+
+offline(Fun) ->
+    {ok, _} = application:ensure_all_started(zev_postgres),
+    #{database := Database} = options(),
+    {ok, Store} = zev_store:open(zev_postgres, Database, models()),
+    try Fun(Store) after zev_store:close(Store) end.

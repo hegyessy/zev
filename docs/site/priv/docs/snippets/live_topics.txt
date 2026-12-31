@@ -1,0 +1,4 @@
+{ok, _} = application:ensure_all_started(zev_web).
+Counts = #{edge => 10, api => 20}.
+{ok, Signal, _Hub} = zev_events:subscribe([{requests, edge}]).
+maps:get(edge, Counts).

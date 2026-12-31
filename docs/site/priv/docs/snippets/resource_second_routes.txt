@@ -1,0 +1,6 @@
+{get, tasknotes_book_paths:pattern(index), Store, zev_view:page(tasknotes_book_page, index)},
+{get, tasknotes_book_paths:pattern(new), Store, zev_view:page(tasknotes_book_page, new)},
+{post, tasknotes_book_paths:pattern(index), Store, zev_view:page(tasknotes_book_page, create)},
+{get, tasknotes_book_paths:pattern(show), Store, zev_view:page(tasknotes_book_page, show)},
+{get, tasknotes_book_paths:pattern(edit), Store, zev_view:page(tasknotes_book_page, edit)},
+{post, tasknotes_book_paths:pattern(show), Store, zev_view:page(tasknotes_book_page, update)}

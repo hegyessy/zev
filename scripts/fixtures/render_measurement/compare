@@ -1,0 +1,148 @@
+#!/usr/bin/env escript
+%% From the repository root on OTP 28:
+%%   OUT="$(mktemp -d)"
+%%   git show origin/main:apps/zev_html/src/zev_html.erl > "$OUT/zev_html.erl"
+%%   escript scripts/fixtures/render_measurement/compare "$OUT/zev_html.erl"
+-mode(compile).
+
+main([Baseline]) ->
+    load("apps/zev_html/src/zev_html_tags.erl"),
+    load("apps/zev_html/src/zev_html_transform.erl"),
+    load(Baseline),
+    load("scripts/fixtures/render_measurement/bench_page.erl"),
+    Rows = bench_page:rows(),
+    Page = measure("baseline", Rows),
+    load("apps/zev_html/src/zev_html.erl"),
+    Page = measure("current", Rows),
+    37825 = byte_size(Page),
+    io:format("100 rows, 37,825 identical bytes~n"),
+    %% Keep both versions available for side-by-side comparisons.
+    {ok, Forms} = epp:parse_file(Baseline, []),
+    {ok, baseline, Beam} = compile:forms([case Form of
+        {attribute, Line, module, zev_html} -> {attribute, Line, module, baseline};
+        _ -> Form
+    end || Form <- Forms], [report]),
+    {module, baseline} = code:load_binary(baseline, Baseline, Beam),
+    rand:seed(exsss, {1, 2, 3}),
+    compare(hand_built, 300000, 0, 0),
+    compare(constructed, 300000, 0, 0).
+
+load(File) ->
+    {ok, Module, Beam} = compile:file(File, [binary, report, {i, "apps/zev_html/include"}]),
+    {module, Module} = code:load_binary(Module, File, Beam).
+
+%% Keep row generation and flattening outside the timed build + render.
+measure(Label, Rows) ->
+    Html = iolist_to_binary(zev_html:render(bench_page:tree(Rows))),
+    loop(60, Rows),
+    Times = [sample(Rows) || _ <- lists:seq(1, 7)],
+    io:format("~s build + render, median of 7 x 300 pages: ~.3f ms/page~n",
+              [Label, lists:nth(4, lists:sort(Times))]),
+    Html.
+
+sample(Rows) ->
+    erlang:garbage_collect(),
+    {Us, ok} = timer:tc(fun() -> loop(300, Rows) end),
+    Us / 300 / 1000.
+
+loop(0, _) -> ok;
+loop(N, Rows) ->
+    zev_html:render(bench_page:tree(Rows)),
+    loop(N - 1, Rows).
+
+compare(Kind, 0, Ok, Errors) ->
+    io:format("~p trees matched (~p rendered, ~p errors)~n", [Kind, Ok, Errors]);
+compare(Kind, N, Ok, Errors) ->
+    Input = case Kind of hand_built -> root(); constructed -> spec(3) end,
+    Old = result(baseline, Kind, Input),
+    case result(zev_html, Kind, Input) of
+        Old when is_binary(Old) -> compare(Kind, N - 1, Ok + 1, Errors);
+        Old -> compare(Kind, N - 1, Ok, Errors + 1);
+        New -> error({mismatch, Kind, Input, Old, New})
+    end.
+
+result(Module, Kind, Input) ->
+    try
+        Tree = case Kind of hand_built -> Input; constructed -> build(Module, Input) end,
+        iolist_to_binary(Module:render(Tree))
+    catch
+        error:{invalid_html, _, _} = Error -> Error
+    end.
+
+%% Random trees, valid and invalid.
+pick(List) -> lists:nth(rand:uniform(length(List)), List).
+
+texts() -> [<<>>, ~"plain", <<"a & b < c > d \"q\" 'x'">>, ~"\r", ~"\n", ~"\r\n",
+    ~"line\r", ~"\nnext", ~"\r\rx", <<0>>, <<"a", 0, "b">>, ~"Zoë 東京 🦊",
+    ~"tail\r\n", ~"<script", ~"</style", ~"</title>", ~"<!--", <<255>>, <<16#e2, 16#82>>,
+    ~"&amp;", ~"  spaced  ", ~"\n\ntwo", ~"\r\ntext"].
+tags() -> [~"div", ~"p", ~"span", ~"pre", ~"textarea", ~"title", ~"br", ~"input",
+    ~"script", ~"style", ~"listing", ~"svg", ~"my-card", ~"DIV", p, 'div', ~"1x",
+    ~"ul", ~"li", ~"a", ~"img", ~"xmp", ~"noscript", ~"html"].
+attr_names() -> [~"class", ~"id", ~"title", ~"disabled", ~"hidden", ~"data-x",
+    ~"CLASS", class, href, ~"a b", ~"checked", ~"aria-label"].
+attr_values() -> texts() ++ [true, false, undefined, 42].
+
+attrs() ->
+    case rand:uniform(10) of
+        1 -> #{bad => shape};
+        2 -> [{pick(attr_names()), pick(attr_values())} | bad];
+        _ -> [{pick(attr_names()), pick(attr_values())} || _ <- lists:seq(1, rand:uniform(4) - 1)]
+    end.
+
+root() ->
+    case rand:uniform(12) of
+        1 -> {document, gen_node(3)};
+        2 -> {document, {element, ~"html", attrs(), children(3)}};
+        3 -> children(3);
+        4 -> pick(texts());
+        _ -> gen_node(4)
+    end.
+
+gen_node(0) -> leaf();
+gen_node(Depth) ->
+    case rand:uniform(14) of
+        N when N =< 7 -> {element, pick(tags()), attrs(), children(Depth - 1)};
+        8 -> {fragment, children(Depth - 1)};
+        9 -> {raw, pick(texts())};
+        10 -> {fragment, pick(texts())};
+        11 -> {document, gen_node(Depth - 1)};
+        12 -> {element, pick(tags()), attrs(), pick(texts())};
+        _ -> leaf()
+    end.
+
+leaf() ->
+    case rand:uniform(30) of
+        1 -> pick([false, undefined, 1, "chars", #{}, {zev_html, ~"x"}, {text, "chars"}, {raw, [~"x"]}]);
+        N when N =< 12 -> {text, pick(texts())};
+        _ -> pick(texts())
+    end.
+
+children(Depth) ->
+    case rand:uniform(25) of
+        1 -> [gen_node(Depth) | bad];
+        _ -> [case rand:uniform(8) of
+                  1 -> children(max(0, Depth - 1));
+                  _ -> gen_node(Depth)
+              end || _ <- lists:seq(1, rand:uniform(5) - 1)]
+    end.
+
+%% Constructor specs, replayed against both modules.
+spec(0) -> {t, pick(texts())};
+spec(Depth) ->
+    case rand:uniform(10) of
+        N when N =< 6 ->
+            {e, pick(tags()), maps:from_list([{pick(attr_names()), pick(attr_values())}
+                || _ <- lists:seq(1, rand:uniform(3) - 1)]),
+             [spec(Depth - 1) || _ <- lists:seq(1, rand:uniform(4) - 1)]};
+        7 -> {f, [spec(Depth - 1) || _ <- lists:seq(1, rand:uniform(4) - 1)]};
+        8 -> {r, pick(texts())};
+        9 -> {l, [spec(Depth - 1) || _ <- lists:seq(1, rand:uniform(3))]};
+        _ -> {t, pick(texts())}
+    end.
+
+build(_, {t, Text}) -> Text;
+build(M, {r, Text}) -> M:raw(Text);
+build(M, {l, Specs}) -> [build(M, S) || S <- Specs];
+build(M, {f, Specs}) -> M:fragment([build(M, S) || S <- Specs]);
+build(M, {e, Tag, Attrs, Specs}) -> M:element(Tag, Attrs, [build(M, S) || S <- Specs]).

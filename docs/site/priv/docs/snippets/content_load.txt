@@ -1,0 +1,3 @@
+Loaded = zev_content:load("priv/views", #{prefix => <<"articles/">>,
+    renderer => {zev_markdown, #{frontmatter => fun zev_frontmatter:parse/1}}}),
+zev_content:find(Loaded, ~"welcome").

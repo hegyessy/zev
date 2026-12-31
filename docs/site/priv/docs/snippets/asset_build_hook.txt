@@ -1,0 +1,4 @@
+{profiles, [{prod, [
+    {erl_opts, [no_debug_info]},
+    {pre_hooks, [{compile, "deno task --frozen assets"}]}
+]}]}.

@@ -1,0 +1,7 @@
+<section data-zev-choices-for="author">
+  {{{live.authors}}}
+</section>
+
+<aside data-zev-choices-for="published">
+  {{{live.copy}}}
+</aside>

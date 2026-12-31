@@ -1,0 +1,227 @@
+#!/usr/bin/env escript
+-mode(compile).
+
+main(["--help"]) ->
+    io:put_chars("Usage: escript scripts/test_postgres [--private-notes]\n"
+        "Requires macOS Apple container 1.5+, running container system, OTP 28+, rebar3 and openssl.\n"
+        "Creates a disposable TLS PostgreSQL 17 fixture and runs the standalone packaged adapter checks.\n");
+main([]) -> main_mode(adapter);
+main(["--private-notes"]) -> main_mode(private_notes);
+main(_) -> main(["--help"]), halt(1).
+
+main_mode(Mode) ->
+    try run(Mode) catch Class:Reason ->
+        io:format(standard_error, "PostgreSQL adapter failed: ~p:~tp~n", [Class, Reason]), halt(1)
+    end.
+
+run(Mode) ->
+    true = list_to_integer(erlang:system_info(otp_release)) >= 28,
+    io:format("PostgreSQL adapter verification: OTP ~s; ERTS ~s~n",
+        [erlang:system_info(otp_release),erlang:system_info(version)]),
+    {unix, darwin} = os:type(),
+    {ok, _} = application:ensure_all_started(crypto),
+    Project = filename:dirname(filename:dirname(filename:absname(escript:script_name()))),
+    {ok, zev_tooling, Beam} = compile:file(filename:join(Project, "scripts/zev_tooling.erl"), [binary]),
+    {module, zev_tooling} = code:load_binary(zev_tooling, "zev_tooling.erl", Beam),
+    zev_tooling:load(Project, "tools/integration", ["compile"]),
+    [executable(P) || P <- ["container", "openssl", "rebar3"]],
+    Version = command(["container", "--version"], Project, [], 10000),
+    case re:run(Version, ~B"version ([0-9]+)\.([0-9]+)\.", [{capture, [1, 2], list}]) of
+        {match, ["1", Minor]} ->
+            case list_to_integer(Minor) >= 5 of true -> ok; false -> error({requires_container_1_5, Version}) end;
+        _ -> error({requires_container_1_5, Version})
+    end,
+    command(["container", "system", "status"], Project, [], 10000),
+    Suffix = os:getpid() ++ "-" ++ binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(6), lowercase)),
+    Name = "zev-pg-adapter-" ++ Suffix,
+    Temp = filename:join(os:getenv("TMPDIR", "/tmp"), Name),
+    ok = file:make_dir(Temp), ok = file:change_mode(Temp, 8#700),
+    try fixture(Project, Temp, Name, Mode)
+    after
+        cleanup(["container", "delete", "--force", Name], Project),
+        case file:del_dir_r(Temp) of
+            ok -> ok;
+            {error, Why} -> io:format(standard_error, "Remove owned fixture ~s manually: ~tp~n", [Temp, Why])
+        end
+    end.
+
+fixture(Project, Temp, Name, Mode) ->
+    Admin = password(), App = password(),
+    EnvFile = filename:join(Temp, "postgres.env"),
+    ok = file:write_file(EnvFile, ["POSTGRES_DB=zev_adapter\nPOSTGRES_PASSWORD=", Admin, "\n"]),
+    ok = file:change_mode(EnvFile, 8#600),
+    certificates(Temp),
+    ok = file:write_file(filename:join(Temp, "pg_hba.conf"),
+        "local all all trust\nhostnossl all all 0.0.0.0/0 reject\nhostnossl all all ::/0 reject\n"
+        "hostssl all all 0.0.0.0/0 scram-sha-256\nhostssl all all ::/0 scram-sha-256\n"),
+    Image = "docker.io/library/postgres:17.9-bookworm@sha256:"
+        "47f917f7409eacd22fc5dfb1dee634e1b55cf0c01d1a7eb701be2227a03e0641",
+    command(["container", "image", "pull", "--arch", "arm64", Image], Project, [], 300000),
+    {ok, Socket} = gen_tcp:listen(0, [{ip, {127,0,0,1}}, {active, false}]),
+    {ok, {_, Port}} = inet:sockname(Socket), ok = gen_tcp:close(Socket),
+    Startup = "cp /fixture/server.crt /tmp/probe-server.crt; "
+        "cp /fixture/server.key /tmp/probe-server.key; "
+        "cp /fixture/pg_hba.conf /tmp/probe-hba; "
+        "chown postgres:postgres /tmp/probe-server.crt /tmp/probe-server.key /tmp/probe-hba; "
+        "chmod 600 /tmp/probe-server.key; "
+        "exec /usr/local/bin/docker-entrypoint.sh postgres "
+        "-c ssl=on -c ssl_cert_file=/tmp/probe-server.crt "
+        "-c ssl_key_file=/tmp/probe-server.key -c hba_file=/tmp/probe-hba",
+    %% The released ephemeral port can race another process; a bind failure fails this invocation.
+    command(["container", "run", "--arch", "arm64", "--detach", "--name", Name,
+        "--cpus", "2", "--memory", "1G", "--env-file", EnvFile,
+        "--mount", "type=bind,source=" ++ Temp ++ ",target=/fixture,readonly",
+        "--publish", "127.0.0.1:" ++ integer_to_list(Port) ++ ":5432",
+        "--entrypoint", "/bin/sh", Image, "-ec", Startup], Project, [], 60000),
+    ready(Project, Name, erlang:monotonic_time(millisecond) + 60000),
+    command(["container", "exec", Name, "postgres", "--version"], Project, [], 10000),
+    Env = [{"ZEV_PG_PORT", integer_to_list(Port)}, {"ZEV_PG_CA", filename:join(Temp, "ca.crt")},
+        {"ZEV_PG_WRONG_CA", filename:join(Temp, "wrong-ca.crt")},
+        {"ZEV_PG_APP_PASSWORD", App}, {"ZEV_PG_CONTAINER", Name}],
+    case Mode of
+        adapter ->
+            consumer(Project, Temp, Name, Env),
+            io:put_chars("PostgreSQL adapter checks passed.\n");
+        private_notes ->
+            private_notes(Project, Temp, Name, App, Env),
+            io:put_chars("PostgreSQL private application checks passed.\n")
+    end.
+
+private_notes(Root, Temp, Name, Password, Env) ->
+    Provision = filename:join(Temp, "private-notes-roles.sql"),
+    %% Password is generated hexadecimal text, never a command argument.
+    ok = file:write_file(Provision, [
+        "CREATE ROLE tasknotes_operator NOLOGIN CREATEDB CREATEROLE;\nSET ROLE tasknotes_operator;\n",
+        zev_tool_guide:sample(Root, "postgres_private_database_setup"),
+        "RESET ROLE;\n",
+        "ALTER ROLE tasknotes_migration LOGIN PASSWORD '", Password, "';\n",
+        "ALTER ROLE tasknotes_app PASSWORD '", Password, "';\n"]),
+    ok = file:change_mode(Provision, 8#600),
+    command(["container", "exec", Name, "psql", "-U", "postgres", "-d", "zev_adapter",
+        "-v", "ON_ERROR_STOP=1", "-f", "/fixture/private-notes-roles.sql"], Root, [], 30000),
+    Schema = zev_tool_guide:sample(Root, "postgres_private_schema"),
+    ok = file:write_file(filename:join(Temp, "private-notes-schema.sql"),
+        ["SET ROLE tasknotes_migration;\n", Schema, "\nRESET ROLE;\n"]),
+    [command(["container", "exec", Name, "psql", "-U", "postgres", "-d", Database,
+        "-v", "ON_ERROR_STOP=1", "-f", "/fixture/private-notes-schema.sql"], Root, [], 30000)
+        || Database <- ["tasknotes", "tasknotes_test"]],
+    zev_postgres_auth_check:check(Root, [
+        {"ZEV_PG_HOST", "localhost"}, {"ZEV_PG_DATABASE", "tasknotes"},
+        {"ZEV_PG_MIGRATION_USERNAME", "tasknotes_migration"}, {"ZEV_PG_USERNAME", "tasknotes_app"}, {"ZEV_PG_PASSWORD", Password},
+        {"ZEV_PG_TEST_DATABASE", "tasknotes_test"}, {"ZEV_PG_FIXTURE_PATH", Temp} | Env]).
+
+consumer(Root, Temp, Name, FixtureEnv) ->
+    Env = FixtureEnv ++ zev_tool_guide:fixture(Root, Temp, "PostgreSQL Adapter Check"),
+    Consumer = filename:join(Temp, "standalone consumer"),
+    {ok, DependencySnippet} = file:read_file(filename:join(Root, "docs/site/priv/docs/snippets/postgres_dependencies.txt")),
+    ok = zev_tool_files:write(filename:join(Consumer, "rebar.config"),
+        [DependencySnippet, "\n", zev_tool_registry:entry(Root, Env)]),
+    command(["rebar3", "compile"], Consumer, Env, 300000),
+    ok = zev_tool_distribution:closure(Consumer, maps:get("zev_postgres", zev_tool_distribution:packages())),
+    packaged(Root, Temp, Name, Consumer, Env).
+
+packaged(Root, Temp, Name, Consumer, Env0) ->
+    {ok, SQL} = file:read_file(filename:join(Root, "docs/site/priv/docs/snippets/postgres_schema.txt")),
+    ok = file:write_file(filename:join(Temp, "guide.sql"),
+        ["CREATE ROLE zev_adapter_app LOGIN PASSWORD '", proplists:get_value("ZEV_PG_APP_PASSWORD", Env0),
+         "';\n", SQL, "\n"]),
+    ok = file:change_mode(filename:join(Temp, "guide.sql"), 8#600),
+    command(["container", "exec", Name, "psql", "-U", "postgres", "-d", "zev_adapter",
+        "-v", "ON_ERROR_STOP=1", "-f", "/fixture/guide.sql"], Root, [], 30000),
+    {ok, Module} = file:read_file(filename:join(Root, "docs/site/priv/docs/snippets/postgres_store.txt")),
+    ok = zev_tool_files:write(filename:join(Consumer,"src/zev_postgres_example.erl"), Module),
+    ok = zev_tool_files:write(filename:join(Consumer,"priv/operations.txt"),
+        zev_tool_files:read(filename:join(Root,"docs/site/priv/docs/snippets/postgres_operations.txt"))),
+    ok = zev_tool_files:write(filename:join(Consumer,"src/zev_postgres_release_probe.erl"),
+        zev_tool_files:read(filename:join(Root,"scripts/fixtures/zev_postgres_release_probe.erl"))),
+    ok = zev_tool_files:write(filename:join(Consumer,"src/postgres_consumer.app.src"),
+        "{application, postgres_consumer, [{description, \"PostgreSQL packaged consumer check\"}, {vsn, \"0.1.0\"}, {applications, [kernel,stdlib,zev_postgres]}, {mod, {zev_postgres_release_probe, []}}, {registered, []}, {modules, []}]}.\n"),
+    Config = filename:join(Consumer,"rebar.config"),
+    {ok, Bytes} = file:read_file(Config),
+    ok = file:write_file(Config, [Bytes,
+        "{relx, [{release, {postgres_consumer, \"0.1.0\"}, [sasl, postgres_consumer]}, {dev_mode, false}, {include_erts, true}, {vm_args, \"vm.args\"}]}.\n"]),
+    ok = file:write_file(filename:join(Consumer,"vm.args"),
+        ["-sname zev_pg_release_", os:getpid(), "\n-setcookie ", password(), "\n"]),
+    command(["rebar3","release"], Consumer, Env0, 300000),
+    Release = filename:join(Consumer,"_build/default/rel/postgres_consumer"),
+    Env = [{"ZEV_PG_PASSWORD",proplists:get_value("ZEV_PG_APP_PASSWORD",Env0)} | Env0],
+    boot_release(Release,Temp,"write",Env),
+    Relocated = filename:join(Temp,"relocated release"),
+    ok = file:rename(Release,Relocated),
+    %% The copied ERTS and packaged applications must stand on their own.
+    ok = file:del_dir_r(Consumer),
+    boot_release(Relocated,Temp,"read",Env),
+    io:put_chars("Standalone packaged release restart, persistence and relocation passed.\n").
+
+boot_release(Release, Temp, Phase, Env0) ->
+    Marker = filename:join(Temp, "release-" ++ Phase ++ ".passed"),
+    Env = [{"ZEV_PG_RELEASE_PHASE",Phase},{"ZEV_PG_RELEASE_MARKER",Marker} | Env0],
+    Bin = filename:join(Release,"bin/postgres_consumer"),
+    io:format("Booting packaged release in ~ts (~s).~n", [Release,Phase]),
+    Process = zev_tool_process:start([Bin,"foreground"],#{cwd => Release,env => Env}),
+    try
+        zev_tool_process:until(Process,fun(_) -> file:read_file(Marker) =:= {ok,~"passed"} end,30000),
+        ok = zev_tool_process:signal(Process,15),
+        #{status := 0,output := Output} = zev_tool_process:until(Process,
+            fun(#{status := Status}) -> Status =/= running end,30000),
+        io:put_chars(Output)
+    after zev_tool_process:stop(Process) end.
+
+password() -> binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(24), lowercase)).
+
+certificates(Temp) ->
+    [command(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+        "-subj", "/CN=Ze'ev disposable adapter CA", "-keyout", Prefix ++ ".key",
+        "-out", Prefix ++ ".crt", "-addext", "basicConstraints=critical,CA:TRUE"], Temp, [], 30000)
+        || Prefix <- ["ca", "wrong-ca"]],
+    command(["openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
+        "-keyout", "server.key", "-out", "server.csr"], Temp, [], 30000),
+    ok = file:write_file(filename:join(Temp, "server.ext"),
+        "subjectAltName=DNS:localhost\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n"),
+    command(["openssl", "x509", "-req", "-days", "2", "-in", "server.csr", "-CA", "ca.crt",
+        "-CAkey", "ca.key", "-CAcreateserial", "-extfile", "server.ext", "-out", "server.crt"], Temp, [], 30000),
+    [ok = file:change_mode(filename:join(Temp, P), 8#600) || P <- ["ca.key", "wrong-ca.key", "server.key"]], ok.
+
+ready(Project, Name, Deadline) ->
+    case execute(["container", "exec", Name, "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "zev_adapter"],
+            Project, [], 5000, false) of
+        {0, _} -> ok;
+        _ ->
+            case erlang:monotonic_time(millisecond) >= Deadline of
+                true -> command(["container", "logs", Name], Project, [], 10000), error(postgres_start_timeout);
+                false -> receive after 250 -> ok end, ready(Project, Name, Deadline)
+            end
+    end.
+
+executable(Name) ->
+    case os:find_executable(Name) of false -> error({required_on_path, Name}); Path -> Path end.
+
+command(Args, Cwd, Env, Timeout) ->
+    case execute(Args, Cwd, Env, Timeout, true) of
+        {0, Bytes} -> Bytes;
+        {Status, Bytes} -> error({command_failed, Args, Status, Bytes})
+    end.
+
+execute([Program | Args], Cwd, Env, Timeout, Display) ->
+    case Display of true -> io:format("Running ~tp~n", [[Program | Args]]); false -> ok end,
+    Port = open_port({spawn_executable, executable(Program)}, [binary, exit_status, stderr_to_stdout,
+        {cd, Cwd}, {args, Args}, {env, Env}]),
+    collect(Port, erlang:monotonic_time(millisecond) + Timeout, Display, <<>>).
+
+collect(Port, Deadline, Display, Tail) ->
+    receive
+        {Port, {data, Bytes}} ->
+            case Display of true -> io:put_chars(Bytes); false -> ok end,
+            All = <<Tail/binary, Bytes/binary>>,
+            Kept = case byte_size(All) > 8192 of true -> binary:part(All, byte_size(All)-8192, 8192); false -> All end,
+            collect(Port, Deadline, Display, Kept);
+        {Port, {exit_status, Status}} -> {Status, Tail}
+    after max(0, Deadline - erlang:monotonic_time(millisecond)) ->
+        port_close(Port), error({command_timeout, Tail})
+    end.
+
+cleanup(Args, Project) ->
+    try execute(Args, Project, [], 30000, false) of
+        {0, _} -> ok;
+        {_, Bytes} -> io:format(standard_error, "Check owned container cleanup ~tp: ~ts~n", [Args, Bytes])
+    catch Class:Reason -> io:format(standard_error, "Check owned container cleanup ~tp: ~p:~tp~n", [Args, Class, Reason]) end.

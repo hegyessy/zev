@@ -1,0 +1,3 @@
+_build/prod/rel/fieldnotes/bin/fieldnotes rpc erlang node
+_build/prod/rel/fieldnotes/bin/fieldnotes rpc os getpid
+_build/prod/rel/fieldnotes/bin/fieldnotes stop

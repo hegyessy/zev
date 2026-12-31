@@ -1,0 +1,7 @@
+<h1>{{data.team.name}}</h1>
+<p>{{data.team.description}}</p>
+<ul>
+  {{#data.team.members}}
+  <li>{{name}} — {{role}}</li>
+  {{/data.team.members}}
+</ul>

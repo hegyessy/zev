@@ -1,0 +1,106 @@
+--- a/c_src/exec_impl.cpp
++++ b/c_src/exec_impl.cpp
+@@ -958,13 +958,48 @@
+     }
+   }
+ 
++  // The parent owns pipe-mode group creation. Do not race its setpgid()
++  // against the child's, or let the child exec before isolation is complete.
++  int group_ready[2] = {-1, -1};
++  if (!op.pty() && op.group() != std::numeric_limits<int>::max()) {
++    if (pipe(group_ready) < 0) {
++      error = strerror(errno);
++      return -1;
++    }
++    if (fcntl(group_ready[0], F_SETFD, FD_CLOEXEC) < 0 ||
++        fcntl(group_ready[1], F_SETFD, FD_CLOEXEC) < 0) {
++      error = strerror(errno);
++      close(group_ready[0]);
++      close(group_ready[1]);
++      return -1;
++    }
++  }
++
+   pid_t pid = fork();
+ 
+   if (pid < 0) {
+     error = strerror(errno);
++    if (group_ready[0] >= 0) {
++      close(group_ready[0]);
++      close(group_ready[1]);
++    }
+     return pid;
+   } else if (pid == 0) {
+     // I am the child
++    if (group_ready[0] >= 0) {
++      close(group_ready[1]);
++      char unused;
++      ssize_t ready;
++      do {
++        ready = read(group_ready[0], &unused, 1);
++      } while (ready < 0 && errno == EINTR);
++      close(group_ready[0]);
++      if (ready != 0) {
++        err.write("Cannot synchronize process group setup");
++        perror(err.c_str());
++        exit(EXIT_FAILURE);
++      }
++    }
+     if (op.pty()) {
+       int fds;
+ 
+@@ -1071,7 +1106,13 @@
+     // PTY children that own their session/group already got it from setsid().
+     if (!op.pty_owns_group() && op.group() != std::numeric_limits<int>::max()) {
+       pid_t gid = op.group() ? op.group() : getpid();
+-      if (setpgid(0, gid) < 0) {
++      // Pipe-mode children verify the parent's completed group assignment.
++      if (!op.pty() && getpgrp() != gid) {
++        err.write("Cannot verify process group %d (actual %d)", gid, getpgrp());
++        fprintf(stderr, "%s\n", err.c_str());
++        exit(EXIT_FAILURE);
++      }
++      if (op.pty() && setpgid(0, gid) < 0) {
+         int group_errno = errno;
+         // The parent also assigns this group immediately after fork(). On
+         // macOS the child's concurrent call can fail even when the parent
+@@ -1163,6 +1204,8 @@
+   }
+ 
+   // I am the parent
++  if (group_ready[0] >= 0)
++    close(group_ready[0]);
+ 
+   #ifdef __APPLE__
+   // Close the pre-opened slave fd; the child has inherited it and uses it directly.
+@@ -1172,18 +1215,8 @@
+ 
+   DEBUG(debug > 1, "Spawned child pid %d", pid);
+ 
+-  // Either the parent or the child could use setpgid() to change
+-  // the process group ID of the child. However, because the scheduling
+-  // of the parent and child is indeterminate after a fork(), we can’t
+-  // rely on the parent changing the child’s process group ID before the
+-  // child does an exec(); nor can we rely on the child changing its
+-  // process group ID before the parent tries to send any job-control
+-  // signals to it (dependence on either one of these behaviors would
+-  // result in a race condition). Therefore, here the parent and the
+-  // child process both call setpgid() to change the child’s process
+-  // group ID to the same value immediately after a fork(), and the
+-  // parent ignores any occurrence of the EACCES error on the setpgid() call.
+-
++  // For pipe-mode commands the child is waiting for this group assignment.
++  // Closing group_ready releases it only after the assignment has completed.
+   if (!op.pty_owns_group() && op.group() != std::numeric_limits<int>::max()) {
+     pid_t gid = op.group() ? op.group() : pid;
+     if (setpgid(pid, gid) == -1 && errno != EACCES)
+@@ -1193,6 +1226,9 @@
+       DEBUG(debug, "  Set group of pid %d to %d", pid, gid);
+   }
+ 
++  if (group_ready[1] >= 0)
++    close(group_ready[1]);
++
+   for (int i=STDIN_FILENO; i <= STDERR_FILENO; i++) {
+     int  wr  = i==STDIN_FILENO ? WR : RD;
+     int& cfd = op.stream_fd(i);

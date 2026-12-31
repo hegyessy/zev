@@ -1,0 +1,16 @@
+-module(tasknotes_test_db).
+-export([with_store/1, connection/0]).
+
+%% Each test works in its own temporary schema on a dedicated session.
+with_store(Test) ->
+    zev_store:temporary({zev_postgres, connection()}, tasknotes_db:models(), Test).
+
+connection() ->
+    {ok, _} = application:ensure_all_started(zev_postgres),
+    #{database := Runtime} = Config = tasknotes_db:connection(),
+    case os:getenv("ZEV_PG_TEST_DATABASE") of
+        false -> error({missing_environment, "ZEV_PG_TEST_DATABASE"});
+        [] -> error(empty_test_database);
+        Runtime -> error(test_database_must_be_separate);
+        Name -> Config#{database => Name}
+    end.

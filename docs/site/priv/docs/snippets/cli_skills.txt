@@ -1,0 +1,6 @@
+bin/zev skills install --skills codex --dry-run
+bin/zev skills install --skills codex
+bin/zev skills update --dry-run
+bin/zev skills update
+bin/zev skills remove --skills codex --dry-run
+bin/zev skills remove --skills codex

@@ -1,0 +1,5 @@
+{application, zev_files, [
+    {description, "Startup file discovery for framework adapters"},
+    {vsn, "0.11.0"}, {modules, []}, {registered, []},
+    {applications, [kernel, stdlib]}
+]}.

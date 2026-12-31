@@ -1,0 +1,39 @@
+-module(html_notes_page).
+-behaviour(zev_page).
+-include_lib("zev_html/include/zev_html.hrl").
+-export([get/1, render/1]).
+
+get(Ctx) ->
+    case zev_http:query(Ctx) of
+        {ok, Params} ->
+            Search = maps:get(~"q", Params, ~""),
+            Notes = [#{title => ~"Zoë & 東京", body => ~"Plant <b>peas</b>."},
+                     #{title => ~"Water seedlings", body => ~"Check the soil."}],
+            Matching = [Note || #{title := Title} = Note <:- Notes,
+                Search =:= ~"" orelse binary:match(Title, Search) =/= nomatch],
+            {render, #{title => ~"Garden notes", query => Search, notes => Matching}};
+        {error, _} -> zev_http:text(400, ~"Invalid query")
+    end.
+
+render(#{data := #{query := Search, notes := Notes},
+         state := #{site := #{name := Site}}} = Ctx) ->
+    Badge = zev_view:fragment(Ctx, ~"components/note_badge",
+        #{label => ~"From Mustache & safely escaped"}, #{}),
+    Heading = case Notes of [] -> ~"No matching notes"; _ -> ~"Garden notes" end,
+    Tree = ?Main(#{class => ~"mx-auto max-w-2xl p-6"}, [
+        ?H1(#{class => ~"text-2xl font-bold"}, Heading),
+        ?P([~"Part of ", Site]),
+        zev_html:raw(zev_view:content(Badge)),
+        ?Form(#{action => ~"/notes", method => ~"get"}, [
+            ?Label(#{for => ~"search"}, ~"Search note titles"),
+            ?Input(#{id => ~"search", name => ~"q", type => ~"search", value => Search}),
+            ?Button(#{type => ~"submit"}, ~"Search")
+        ]),
+        cards(Notes),
+        ?Dl([[?Dt(Title), ?Dd(Body)] || #{title := Title, body := Body} <:- Notes])
+    ]),
+    zev_html:render(Tree).
+
+cards([]) -> ?P(~"Try another title.");
+cards(Notes) ->
+    [?H2(~"Your notes"), ?Section([html_notes_components:card(Note) || Note <- Notes])].

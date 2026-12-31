@@ -1,0 +1,6 @@
+{{#available}}
+<p class="member-status">Happy to help</p>
+{{/available}}
+{{^available}}
+<p class="member-status">Busy growing</p>
+{{/available}}

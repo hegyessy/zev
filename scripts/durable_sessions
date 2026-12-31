@@ -1,0 +1,33 @@
+#!/usr/bin/env escript
+-mode(compile).
+
+main(Args) ->
+    Root = filename:dirname(filename:dirname(filename:absname(escript:script_name()))),
+    try
+        {ok, zev_tooling, Beam} = compile:file(filename:join(Root, "scripts/zev_tooling.erl"), [binary]),
+        {module, zev_tooling} = code:load_binary(zev_tooling, "zev_tooling.erl", Beam),
+        {Action, App, Port} = case Args of
+            [A, Directory] -> {A, filename:absname(Directory), 4002};
+            [A, Directory, "--port", P] -> {A, filename:absname(Directory), list_to_integer(P)};
+            _ -> error("Usage: prepare|install|serve DIRECTORY [--port PORT]")
+        end,
+        true = Port > 0 andalso Port =< 65535,
+        zev_tooling:load(Root, ["compile"]),
+        Env = [{"REBAR_CACHE_DIR", filename:join(Root, ".rebar3")}, {"PORT", integer_to_list(Port)}],
+        Status = case Action of
+            "prepare" ->
+                ok = zev_durable_demo:prepare(Root, App, true),
+                Result = zev_durable_demo:terminal(["rebar3", "compile"], App, Env),
+                case Result of 0 -> io:format("Demo prepared in ~ts. Next run install, then serve, with this directory.~n", [App]); _ -> ok end,
+                Result;
+            "install" -> zev_durable_demo:terminal(zev_durable_demo:runtime(App, install, false), App, Env);
+            "serve" ->
+                io:format("Open http://127.0.0.1:~p/ or http://localhost:~p/. "
+                    "Stop with q().; run serve again to verify persistence.~n", [Port, Port]),
+                zev_durable_demo:terminal(zev_durable_demo:runtime(App, serve, true), App, Env);
+            _ -> error("Usage: prepare|install|serve DIRECTORY [--port PORT]")
+        end,
+        halt(Status)
+    catch Class:Reason ->
+        io:format(standard_error, "Durable demo failed: ~p:~tp~n", [Class, Reason]), halt(1)
+    end.

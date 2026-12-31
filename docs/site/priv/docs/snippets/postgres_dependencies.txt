@@ -1,0 +1,4 @@
+{minimum_otp_vsn, "28"}.
+{deps, [
+    {zev_postgres, "~> 0.11.0"}
+]}.

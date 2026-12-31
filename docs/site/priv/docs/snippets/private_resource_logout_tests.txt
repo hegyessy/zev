@@ -1,0 +1,7 @@
+-module(tasknotes_logout_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+logout_response_test() ->
+    Response = tasknotes_logout:handle(#{}),
+    ?assertMatch(#{status := 303, headers := #{<<"location">> := <<"/login">>}}, Response),
+    ?assertEqual([clear], maps:get(zev_session, Response)).

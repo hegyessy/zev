@@ -1,0 +1,6 @@
+{ok, #{rows := Members, next := Next}} = Run(fun(S) ->
+    zev_store:page(S, your_app_member, #{
+        search => #{fields => [name], text => ~"Ada"},
+        order_by => [{name, asc}], limit => 20})
+end).
+[Name || #{name := Name} <- Members].

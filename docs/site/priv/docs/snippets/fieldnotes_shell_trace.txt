@@ -1,0 +1,4 @@
+{{ok, Counts}, Trace} = Run(fun(Db) ->
+    zev_inspect:trace(Db, ByStatus)
+end).
+maps:with([queries, repeated], Trace).

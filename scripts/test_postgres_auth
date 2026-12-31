@@ -1,0 +1,23 @@
+#!/usr/bin/env escript
+-mode(compile).
+
+main(Args) ->
+    Root = filename:dirname(filename:dirname(filename:absname(escript:script_name()))),
+    case Args of
+        [] -> forward(Root);
+        ["--help"] -> io:put_chars("Usage: escript scripts/test_postgres_auth\n"
+            "Creates a disposable TLS PostgreSQL fixture and verifies the generated private notes guide.\n"
+            "Requires OTP 28+, rebar3, Deno, Playwright Chromium/WebKit, openssl and Apple container 1.5+.\n");
+        _ -> main(["--help"]), halt(1)
+    end.
+
+forward(Root) ->
+    Port = open_port({spawn_executable, os:find_executable("escript")},
+        [binary, exit_status, stderr_to_stdout, {cd, Root},
+         {args, [filename:join(Root, "scripts/test_postgres"), "--private-notes"]}]),
+    relay(Port).
+relay(Port) ->
+    receive
+        {Port, {data, Bytes}} -> io:put_chars(Bytes), relay(Port);
+        {Port, {exit_status, Status}} -> halt(Status)
+    end.

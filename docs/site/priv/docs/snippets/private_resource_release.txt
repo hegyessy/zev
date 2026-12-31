@@ -1,0 +1,5 @@
+bin/zev release
+mkdir -p data/release
+printf '[{tasknotes, [{database, "%s/data/release/tasknotes.sqlite3"}]}].\n' "$PWD" > config/release.config
+export RELX_CONFIG_PATH="$PWD/config/release.config"
+_build/prod/rel/tasknotes/bin/tasknotes console_clean

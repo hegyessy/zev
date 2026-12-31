@@ -1,0 +1,15 @@
+-module(tasknotes_auth).
+-export([require/2, verify/2]).
+
+require(Ctx, Next) ->
+    case zev_session:get(user_id, Ctx, undefined) of
+        undefined -> zev_http:redirect(~"/login");
+        UserId -> Next(zev_http:assign(user_id, UserId, Ctx))
+    end.
+
+verify(Username, Password) ->
+    %% Return the connection before doing the expensive password check.
+    Account = zev_pool:run(tasknotes_db, fun(Store) ->
+        tasknotes_accounts:find(Store, Username)
+    end),
+    tasknotes_accounts:verify(Account, Password).

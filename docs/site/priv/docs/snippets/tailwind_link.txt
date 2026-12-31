@@ -1,0 +1,1 @@
+{{#assets.prefix}}<link rel="stylesheet" href="{{assets.prefix}}/built/tailwind.css">{{/assets.prefix}}

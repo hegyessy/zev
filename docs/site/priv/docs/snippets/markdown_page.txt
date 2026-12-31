@@ -1,0 +1,8 @@
+-module(garden_article_page).
+-behaviour(zev_page).
+-export([get/1, render/1]).
+
+get(_Ctx) -> {render, #{}}.
+
+render(Ctx) ->
+    zev_view:template(Ctx, <<"articles/welcome">>, #{engine => markdown}).

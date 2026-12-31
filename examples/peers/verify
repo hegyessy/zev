@@ -1,0 +1,41 @@
+#!/bin/sh
+set -eu
+example=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+check() (
+    name=$1
+    shift
+    mkdir "$work/$name"
+    cd "$work/$name"
+    mkdir _checkouts test
+    cp "$example/${name}_tests.erl" test/
+    IFS=,
+    printf '{minimum_otp_vsn, "28"}.\n{deps, [%s]}.\n' "$*" > rebar.config
+    for package in "$@"; do
+        src="$example/../../apps/$package"
+        mkdir "_checkouts/$package"
+        cp -R "$src/src" "$src/rebar.config" "_checkouts/$package/"
+    done
+    rebar3 tree
+    rebar3 eunit
+    # Each dependency must come from this project's checkouts and use only OTP.
+    erl -noshell -pa _build/test/checkouts/*/ebin -eval "
+        [] = filelib:wildcard(\"_build/test/lib/*/ebin/*.app\"),
+        lists:foreach(fun(App) ->
+            ok = application:load(App),
+            {ok, [kernel,stdlib]} = application:get_key(App, applications),
+            {ok, Modules} = application:get_key(App, modules),
+            lists:foreach(fun(M) ->
+                {ok, {docs_v1, _, _, _, #{<<\"en\">> := Text}, _, Entries}} = code:get_doc(M),
+                true = byte_size(Text) > 0,
+                true = lists:any(fun({{function, _, _}, _, _, D, _}) -> is_map(D); (_) -> false end, Entries)
+            end, Modules)
+        end, [$*]),
+        halt()."
+)
+
+check board zev_relay
+check attendees zev_tracker
+check meeting zev_relay zev_tracker

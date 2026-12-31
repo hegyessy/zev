@@ -1,0 +1,2 @@
+<h1>Garden note: {{params.name}}</h1>
+<p>This Mustache template still renders request information.</p>

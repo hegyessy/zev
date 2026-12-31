@@ -1,0 +1,1 @@
+export ZEV_DATABASE="$(cd ../fieldnotes-data && pwd)/fieldnotes.sqlite3"

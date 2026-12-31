@@ -1,0 +1,18 @@
+#!/usr/bin/env escript
+-mode(compile).
+
+main(Args) ->
+    Root = filename:dirname(filename:dirname(filename:absname(escript:script_name()))),
+    try
+        Path = filename:join(Root, "tools/integration/src/zev_containers.erl"),
+        {ok, zev_containers, Beam} = compile:file(Path, [binary, warnings_as_errors]),
+        {module, zev_containers} = code:load_binary(zev_containers, Path, Beam),
+        zev_containers:main(Root, Args)
+    catch
+        error:{command_failed, Command, Status, Output} ->
+            io:format(standard_error, "Container check failed (~tp): ~tp~nLast command output:\n~ts~n", [Status, Command, Output]),
+            halt(1);
+        Class:Reason ->
+            io:format(standard_error, "Container check failed: ~p:~tp~n", [Class, Reason]),
+            halt(1)
+    end.

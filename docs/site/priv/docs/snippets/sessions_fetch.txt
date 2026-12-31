@@ -1,0 +1,12 @@
+const bootstrap = await fetch('/api/session', { credentials: 'include' });
+if (!bootstrap.ok) throw new Error(`Session unavailable: ${bootstrap.status}`);
+const { csrf } = await bootstrap.json();
+
+const response = await fetch('/api/preferences', {
+  method: 'POST',
+  credentials: 'include',
+  headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+  body: JSON.stringify({ name: 'Ada' })
+});
+if (!response.ok) throw new Error(`Save needs attention: ${response.status}`);
+console.log(await response.json());

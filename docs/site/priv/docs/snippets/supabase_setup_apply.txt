@@ -1,0 +1,2 @@
+supabase login
+bin/zev supabase setup --apply --project-ref YOUR_PROJECT_REF

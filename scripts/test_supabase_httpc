@@ -1,0 +1,97 @@
+#!/usr/bin/env escript
+-mode(compile).
+
+%% Opt-in transport investigation; production modules are never replaced on disk.
+main(Args) ->
+    Root = filename:dirname(filename:dirname(filename:absname(escript:script_name()))),
+    case options(Args, #{mode => "all"}) of
+        #{output := Output, mode := Mode} ->
+            require_runtime(),
+            OutputPath = filename:absname(Output),
+            Tmp = filename:join(temp_dir(), "zev-httpc-" ++ integer_to_list(erlang:system_time(nanosecond))),
+            ok = filelib:ensure_dir(filename:join(Tmp, "placeholder")),
+            try
+                Modes = case Mode of "all" -> ["baseline", "prototype", "capabilities"]; _ -> [Mode] end,
+                Results = [run(Root, Tmp, M) || M <- Modes],
+                Passed = lists:all(fun(#{passed := P}) -> P end, Results),
+                Report = #{schema => 1, all_checks_passed => Passed, runs => Results},
+                ok = filelib:ensure_dir(OutputPath),
+                ok = file:write_file(OutputPath, [json:encode(Report), $\n]),
+                io:format("Transport investigation ~s. Report: ~s~n",
+                    [case Passed of true -> "passed"; false -> "failed" end, OutputPath]),
+                case Passed of true -> ok; false -> halt(1) end
+            after file:del_dir_r(Tmp) end;
+        _ -> usage()
+    end.
+
+options([], Acc) -> Acc;
+options(["--output", Path | Rest], Acc) -> options(Rest, Acc#{output => Path});
+options(["--mode", Mode | Rest], Acc)
+        when Mode =:= "all"; Mode =:= "baseline"; Mode =:= "prototype"; Mode =:= "capabilities" ->
+    options(Rest, Acc#{mode => Mode});
+options(_, _) -> usage().
+
+usage() ->
+    io:format(standard_error,
+        "Usage: escript scripts/test_supabase_httpc --output REPORT.json [--mode baseline|prototype|capabilities|all]~n", []),
+    halt(2).
+
+temp_dir() -> case os:getenv("TMPDIR") of false -> "/tmp"; Dir -> Dir end.
+
+require_runtime() ->
+    VersionFile = filename:join([code:root_dir(), "releases", erlang:system_info(otp_release), "OTP_VERSION"]),
+    {ok, Text} = file:read_file(VersionFile),
+    Parts = [binary_to_integer(Part) || Part <- binary:split(string:trim(Text), ~".", [global])],
+    case Parts >= [28, 4, 1] of
+        true -> ok;
+        false -> error({probe_requires_otp, "28.4.1 or newer"})
+    end.
+
+run(Root, Tmp, Mode) ->
+    Dir = filename:join(Tmp, Mode),
+    ok = file:make_dir(Dir),
+    Fixture = filename:join([Root, "scripts", "fixtures", "supabase_httpc"]),
+    Client = case Mode of
+        "prototype" -> filename:join(Fixture, "zev_supabase.erl");
+        _ -> filename:join([Root, "apps", "zev_supabase", "src", "zev_supabase.erl"])
+    end,
+    Files = [Client,
+        filename:join([Root, "apps", "zev_supabase", "src", "zev_supabase_auth.erl"]),
+        filename:join(Fixture, "zev_httpc_probe_tls.erl"),
+        filename:join(Fixture, "zev_httpc_probe_tests.erl"),
+        filename:join(Fixture, "zev_httpc_probe.erl")],
+    lists:foreach(fun(File) ->
+        case compile:file(File, [report_errors, report_warnings, warnings_as_errors, {outdir, Dir}]) of
+            {ok, _} -> ok;
+            Error -> error({probe_compile_failed, filename:basename(File), Error})
+        end
+    end, Files),
+    Sources = maps:from_list([{list_to_binary(filename:basename(File)), source_hash(File)}
+        || File <- [filename:absname(escript:script_name()) | Files]]),
+    Partial = filename:join(Dir, "result.json"),
+    Erl = filename:join([code:root_dir(), "bin", "erl"]),
+    io:format("Running isolated ~s transport checks...~n", [Mode]),
+    Port = open_port({spawn_executable, Erl}, [binary, exit_status, stderr_to_stdout,
+        {cd, Root}, {env, [{"ZEV_HTTPC_PROBE_ROOT", Root}]},
+        {args, ["+S", "2:2", "-noshell", "-noinput", "-pa", Dir,
+            "-s", "zev_httpc_probe", "main", "-extra", Mode, Partial]}]),
+    Status = await(Port, erlang:monotonic_time(millisecond) + 210000),
+    case file:read_file(Partial) of
+        {ok, Bytes} ->
+            #{mode => list_to_binary(Mode), passed => Status =:= 0,
+              source_sha256 => Sources, report => json:decode(Bytes)};
+        {error, Reason} -> #{mode => list_to_binary(Mode), passed => false,
+            exit_status => Status, report_error => atom_to_binary(Reason)}
+    end.
+
+source_hash(File) ->
+    {ok, Source} = file:read_file(File),
+    binary:encode_hex(crypto:hash(sha256, Source)).
+
+await(Port, Deadline) ->
+    receive
+        {Port, {data, Bytes}} -> io:put_chars(Bytes), await(Port, Deadline);
+        {Port, {exit_status, Status}} -> Status
+    after max(1, Deadline - erlang:monotonic_time(millisecond)) ->
+        port_close(Port), error(probe_vm_timeout)
+    end.

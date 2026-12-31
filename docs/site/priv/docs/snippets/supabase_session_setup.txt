@@ -1,0 +1,2 @@
+bin/zev supabase setup --sessions
+bin/zev supabase setup --sessions --apply --offline

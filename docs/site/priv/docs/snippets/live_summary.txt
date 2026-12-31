@@ -1,0 +1,20 @@
+-module(live_members_summary).
+-include_lib("zev_html/include/zev_html.hrl").
+-export([mount/1, handle_info/2, render/1]).
+
+mount(#{live := #{connected := Connected}}) ->
+    case Connected of true -> ok = live_members_store:subscribe(); false -> ok end,
+    {ok, live_members_store:read()}.
+
+handle_info(member_saved, _) ->
+    %% A later save may have overtaken this notification.
+    {ok, live_members_store:read()};
+handle_info(_, Saved) -> {ok, Saved}.
+
+render(Saved) ->
+    Tree = ?Section(#{id => ~"saved-summary", 'aria-label' => ~"Saved member"}, [
+        ?H2(~"Saved member"),
+        ?P(#{id => ~"saved-name"}, maps:get(~"name", Saved)),
+        ?P(#{id => ~"saved-team"}, maps:get(~"team", Saved))
+    ]),
+    zev_html:render(Tree).

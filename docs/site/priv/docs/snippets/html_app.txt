@@ -1,0 +1,16 @@
+-module(html_notes).
+-behaviour(zev_app).
+-export([routes/0, config/0, site/2]).
+
+routes() ->
+    [{get, ~"/notes", zev_view:page(html_notes_page)},
+     {get, ~"/notes/mustache", zev_view:page(html_notes_mustache_page)}].
+
+config() ->
+    {ok, Ip} = inet:parse_address(os:getenv("BIND_IP", "127.0.0.1")),
+    #{ip => Ip,
+      views => #{layout => html_notes_layout},
+      middleware => [fun ?MODULE:site/2]}.
+
+site(Ctx, Next) ->
+    Next(zev_http:assign(site, #{name => ~"Garden notebook"}, Ctx)).

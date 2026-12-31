@@ -1,0 +1,5 @@
+docker logs fieldnotes
+curl --fail http://127.0.0.1:4000/
+docker exec fieldnotes /app/bin/fieldnotes rpc erlang node
+docker exec fieldnotes /app/bin/fieldnotes rpc os getpid
+docker stop --timeout 30 fieldnotes

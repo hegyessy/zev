@@ -1,0 +1,11 @@
+Pattern = <<"/members/:id">>.
+Params = #{<<"id">> => <<"Zoë+100%"/utf8>>}.
+MemberPath = zev_router:path(Pattern, Params).
+%% Returns <<"/members/Zo%C3%AB%2B100%25">>.
+
+HostedPattern = zev_router:prefix(<<"/zev">>, Pattern).
+%% Returns <<"/zev/members/:id">>; use this for route registration.
+HostedPath = zev_router:path(<<"/zev">>, Pattern, Params).
+%% Returns <<"/zev/members/Zo%C3%AB%2B100%25">>.
+
+{MemberPath, HostedPattern, HostedPath}.

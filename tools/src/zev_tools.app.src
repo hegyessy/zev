@@ -1,0 +1,7 @@
+{application, zev_tools, [
+    {description, "Private repository development tools"},
+    {vsn, "0.0.0"},
+    {modules, []},
+    {registered, []},
+    {applications, [kernel, stdlib, htmerl, xmerl]}
+]}.

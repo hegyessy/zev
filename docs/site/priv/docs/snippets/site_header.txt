@@ -1,0 +1,7 @@
+<header>
+  <a href="/">{{state.site.name}}</a>
+  <nav aria-label="Main navigation">
+    <a href="/">Home</a>
+    <a href="/teams/gardeners">Meet the gardeners</a>
+  </nav>
+</header>

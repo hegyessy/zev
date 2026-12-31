@@ -1,0 +1,160 @@
+-- zev setup: guarded private todos v1
+-- Deliberate operator setup only. One statement is one atomic transaction.
+-- Repeating setup preserves matching schemas and data; drift stops the command.
+do $zev_setup$
+declare
+  target oid;
+  expected oid;
+  revision_function oid;
+begin
+  perform pg_advisory_xact_lock(hashtext('zev_tasknotes_todos_setup'));
+  target := to_regclass('public.zev_tasknotes_todos');
+  if target is not null then
+    create temporary table zev_setup_expected_todos (
+      id uuid primary key default gen_random_uuid(),
+      revision uuid not null default gen_random_uuid(),
+      owner_id text not null,
+      title text not null check (
+        char_length(title) between 1 and 200 and char_length(btrim(title)) > 0
+        and octet_length(title) <= 800),
+      completed boolean not null default false
+    ) on commit drop;
+    create policy tasknotes_read on zev_setup_expected_todos for select
+      to authenticated using ((select auth.uid())::text = owner_id);
+    create policy tasknotes_create on zev_setup_expected_todos for insert
+      to authenticated with check ((select auth.uid())::text = owner_id);
+    create policy tasknotes_update on zev_setup_expected_todos for update
+      to authenticated using ((select auth.uid())::text = owner_id)
+      with check ((select auth.uid())::text = owner_id);
+    create policy tasknotes_delete on zev_setup_expected_todos for delete
+      to authenticated using ((select auth.uid())::text = owner_id);
+    expected := 'pg_temp.zev_setup_expected_todos'::regclass;
+    -- Compare both directions: extra columns, constraints or policies are drift.
+    if exists (
+      (select attname, format_type(atttypid, atttypmod), attnotnull,
+          pg_get_expr(d.adbin, d.adrelid) as default_value
+        from pg_attribute a left join pg_attrdef d
+          on d.adrelid = a.attrelid and d.adnum = a.attnum
+        where a.attrelid = target and a.attnum > 0 and not a.attisdropped
+       except
+       select attname, format_type(atttypid, atttypmod), attnotnull,
+          pg_get_expr(d.adbin, d.adrelid)
+        from pg_attribute a left join pg_attrdef d
+          on d.adrelid = a.attrelid and d.adnum = a.attnum
+        where a.attrelid = expected and a.attnum > 0 and not a.attisdropped)
+      union all
+      (select attname, format_type(atttypid, atttypmod), attnotnull,
+          pg_get_expr(d.adbin, d.adrelid)
+        from pg_attribute a left join pg_attrdef d
+          on d.adrelid = a.attrelid and d.adnum = a.attnum
+        where a.attrelid = expected and a.attnum > 0 and not a.attisdropped
+       except
+       select attname, format_type(atttypid, atttypmod), attnotnull,
+          pg_get_expr(d.adbin, d.adrelid)
+        from pg_attribute a left join pg_attrdef d
+          on d.adrelid = a.attrelid and d.adnum = a.attnum
+        where a.attrelid = target and a.attnum > 0 and not a.attisdropped)
+    ) or exists (
+      (select contype, pg_get_constraintdef(oid), convalidated from pg_constraint where conrelid = target
+       except select contype, pg_get_constraintdef(oid), convalidated from pg_constraint where conrelid = expected)
+      union all
+      (select contype, pg_get_constraintdef(oid), convalidated from pg_constraint where conrelid = expected
+       except select contype, pg_get_constraintdef(oid), convalidated from pg_constraint where conrelid = target)
+    ) or exists (
+      (select polname, polcmd, polpermissive, polroles, pg_get_expr(polqual, polrelid),
+          pg_get_expr(polwithcheck, polrelid) from pg_policy where polrelid = target
+       except select polname, polcmd, polpermissive, polroles, pg_get_expr(polqual, polrelid),
+          pg_get_expr(polwithcheck, polrelid) from pg_policy where polrelid = expected)
+      union all
+      (select polname, polcmd, polpermissive, polroles, pg_get_expr(polqual, polrelid),
+          pg_get_expr(polwithcheck, polrelid) from pg_policy where polrelid = expected
+       except select polname, polcmd, polpermissive, polroles, pg_get_expr(polqual, polrelid),
+          pg_get_expr(polwithcheck, polrelid) from pg_policy where polrelid = target)
+    ) then
+      raise exception 'Ze''ev setup drift: columns, defaults, constraints or ownership policies differ. Inspect before migrating; nothing replaced.';
+    end if;
+    if not exists (select 1 from pg_class where oid = target and relkind = 'r' and relrowsecurity)
+      or has_table_privilege('anon', target, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+      or exists (select 1 from pg_class c, lateral aclexplode(c.relacl) acl
+        where c.oid = target and (acl.grantee not in (c.relowner,
+            'authenticated'::regrole::oid, 'service_role'::regrole::oid)
+          or (acl.grantee <> c.relowner and acl.privilege_type not in ('SELECT', 'INSERT', 'UPDATE', 'DELETE'))))
+      or exists (select 1 from (values ('authenticated'), ('service_role')) roles(name),
+          (values ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE')) privileges(name)
+        where not has_table_privilege(roles.name, target, privileges.name))
+      or not exists (select 1 from pg_index i join pg_class c on c.oid = i.indexrelid
+        join pg_am am on am.oid = c.relam
+        where i.indrelid = target and c.relname = 'zev_tasknotes_todos_owner_id'
+          and am.amname = 'btree' and i.indisvalid and i.indisready
+          and not i.indisunique and i.indkey::text = '3 1'
+          and i.indpred is null and i.indexprs is null)
+    then
+      raise exception 'Ze''ev setup drift: row security, grants or owner index differ. Inspect before migrating; nothing replaced.';
+    end if;
+    revision_function := to_regprocedure('public.zev_tasknotes_revision()');
+    if revision_function is null or not exists (
+      select 1 from pg_proc p join pg_language l on l.oid = p.prolang
+      where p.oid = revision_function and not p.prosecdef and l.lanname = 'plpgsql'
+        and p.prorettype = 'trigger'::regtype
+        and p.proconfig = array['search_path=""']
+        and regexp_replace(p.prosrc, '\s', '', 'g') =
+          'beginnew.revision:=gen_random_uuid();returnnew;end;'
+    ) or has_function_privilege('anon', revision_function, 'EXECUTE')
+      or has_function_privilege('authenticated', revision_function, 'EXECUTE')
+      or exists (select 1 from pg_proc p, lateral aclexplode(p.proacl) acl
+        where p.oid = revision_function and acl.grantee = 0)
+      or (select count(*) from pg_trigger where tgrelid = target and not tgisinternal) <> 1
+      or not exists (select 1 from pg_trigger where tgrelid = target
+        and tgname = 'zev_tasknotes_revision' and tgfoid = revision_function
+        and tgtype = 19 and tgenabled = 'O' and tgnargs = 0
+        and tgattr::text = '' and tgqual is null and not tgisinternal)
+    then
+      raise exception 'Ze''ev setup drift: revision function or trigger differs. Inspect before migrating; nothing replaced.';
+    end if;
+    return;
+  end if;
+  -- A partial or unrelated installation must not be overwritten.
+  if to_regprocedure('public.zev_tasknotes_revision()') is not null
+    or to_regclass('public.zev_tasknotes_todos_owner_id') is not null then
+    raise exception 'Ze''ev setup drift: conflicting setup objects exist without the table. Inspect before migrating; nothing replaced.';
+  end if;
+  create table public.zev_tasknotes_todos (
+    id uuid primary key default gen_random_uuid(),
+    revision uuid not null default gen_random_uuid(),
+    owner_id text not null,
+    title text not null check (
+      char_length(title) between 1 and 200 and char_length(btrim(title)) > 0
+      and octet_length(title) <= 800),
+    completed boolean not null default false
+  );
+  create index zev_tasknotes_todos_owner_id
+    on public.zev_tasknotes_todos (owner_id, id);
+
+  -- A fresh revision makes compare-and-update atomic, including direct API writes.
+  create function public.zev_tasknotes_revision() returns trigger
+  language plpgsql security invoker set search_path = '' as $$
+  begin
+    new.revision := gen_random_uuid();
+    return new;
+  end;
+  $$;
+  revoke all on function public.zev_tasknotes_revision() from public, anon, authenticated;
+  create trigger zev_tasknotes_revision before update on public.zev_tasknotes_todos
+    for each row execute function public.zev_tasknotes_revision();
+
+  alter table public.zev_tasknotes_todos enable row level security;
+  revoke all on public.zev_tasknotes_todos from public, anon, authenticated, service_role;
+  grant select, insert, update, delete on public.zev_tasknotes_todos
+    to authenticated, service_role;
+
+  create policy tasknotes_read on public.zev_tasknotes_todos for select
+    to authenticated using ((select auth.uid())::text = owner_id);
+  create policy tasknotes_create on public.zev_tasknotes_todos for insert
+    to authenticated with check ((select auth.uid())::text = owner_id);
+  create policy tasknotes_update on public.zev_tasknotes_todos for update
+    to authenticated using ((select auth.uid())::text = owner_id)
+    with check ((select auth.uid())::text = owner_id);
+  create policy tasknotes_delete on public.zev_tasknotes_todos for delete
+    to authenticated using ((select auth.uid())::text = owner_id);
+end;
+$zev_setup$;

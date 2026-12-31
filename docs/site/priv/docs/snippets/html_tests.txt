@@ -1,0 +1,26 @@
+-module(html_notes_html_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+layouts_test() ->
+    App = zev:compile(html_notes, #{port => 0}),
+    lists:foreach(fun({Path, Footer}) ->
+        Response = zev_web:handle(App, zev_web:request(get, Path)),
+        ?assertMatch(#{status := 200}, Response),
+        ?assertEqual(~"text/html; charset=utf-8",
+            maps:get(~"content-type", maps:get(headers, Response))),
+        Body = iolist_to_binary(maps:get(body, Response)),
+        [?assertNotEqual(nomatch, binary:match(Body, Text)) || Text <-
+            [~"Zoë &amp; 東京", ~"Plant &lt;b&gt;peas&lt;/b&gt;.",
+             ~"Garden notebook", ~"From Mustache &amp; safely escaped", Footer]],
+        ?assertEqual(1, length(binary:matches(Body, ~"<!doctype html>")))
+    end, [{~"/notes", ~"Written with Erlang"},
+          {~"/notes/mustache", ~"Surrounded by Mustache"}]).
+
+empty_search_test() ->
+    App = zev:compile(html_notes, #{port => 0}),
+    Response = zev_web:handle(App, zev_web:request(get, ~"/notes",
+        #{query_string => ~"q=absent"})),
+    ?assertMatch(#{status := 200}, Response),
+    Body = iolist_to_binary(maps:get(body, Response)),
+    ?assertNotEqual(nomatch, binary:match(Body, ~"No matching notes")),
+    ?assertEqual(nomatch, binary:match(Body, ~"Water seedlings")).

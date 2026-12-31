@@ -1,0 +1,14 @@
+-module(fieldnotes_about_page).
+-behaviour(zev_page).
+-export([get/1, render/1]).
+
+get(Ctx) ->
+    case zev_http:query(Ctx) of
+        {ok, Query} ->
+            {render, #{title => maps:get(~"title", Query, ~"about")}};
+        {error, Status} ->
+            zev_http:text(Status, ~"Invalid query string")
+    end.
+
+render(Ctx) ->
+    zev_view:template(Ctx, ~"about").

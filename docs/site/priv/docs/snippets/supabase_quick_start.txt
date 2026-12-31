@@ -1,0 +1,4 @@
+zev new tasknotes --supabase --dry-run
+zev new tasknotes --supabase
+cd tasknotes
+cp .env.example .env

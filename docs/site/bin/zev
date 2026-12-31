@@ -1,0 +1,11 @@
+#!/usr/bin/env escript
+%% Older installed CLIs invoke project launchers through escript directly.
+-mode(compile).
+
+main(Args) ->
+    Launcher = filename:absname(filename:join(filename:dirname(escript:script_name()),
+        "../../../bin/zev")),
+    %% Preserve the caller's directory, arguments and terminal for the checkout CLI.
+    Port = open_port({spawn_executable, "/bin/sh"},
+        [exit_status, nouse_stdio, {args, [Launcher | Args]}]),
+    receive {Port, {exit_status, Status}} -> halt(Status) end.

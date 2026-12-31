@@ -1,0 +1,9 @@
+<h1>Your display name</h1>
+<p>Saved for this browser until the session expires or the app restarts.</p>
+<form action="/preferences" method="post">
+  <input type="hidden" name="csrf" value="{{state.csrf}}">
+  <label for="name">Name</label>
+  <input id="name" name="name" value="{{data.values.name}}" maxlength="80">
+  {{#data.field_errors.name}}<p role="alert">Enter a name of 1-80 characters.</p>{{/data.field_errors.name}}
+  <button>Save name</button>
+</form>

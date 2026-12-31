@@ -1,0 +1,7 @@
+<section class="asset-card" aria-labelledby="browser-demo-title">
+  <img src="{{#asset}}images/notebook.svg{{/asset}}"
+       alt="A green notebook" width="96" height="96">
+  <h2 id="browser-demo-title">A little browser magic</h2>
+  <p id="browser-message" aria-live="polite">Ready when you are.</p>
+  <button id="hello-button" type="button">Say hello</button>
+</section>

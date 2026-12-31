@@ -1,0 +1,13 @@
+#!/usr/bin/env escript
+-mode(compile).
+
+main([]) ->
+    Here = filename:dirname(filename:absname(escript:script_name())),
+    Root = filename:dirname(filename:dirname(Here)),
+    ok = code:add_pathsa(filelib:wildcard(filename:join(Root, "_build/default/lib/*/ebin"))),
+    {ok, _} = application:ensure_all_started(zev_sqlite),
+    lists:foreach(fun(File) ->
+        {ok, Module, Beam} = compile:file(File, [binary, report, warnings_as_errors]),
+        {module, Module} = code:load_binary(Module, File, Beam)
+    end, filelib:wildcard(filename:join(Here, "*.erl"))),
+    ok = eunit:test([ledger_tests, ledger_form_tests], [verbose]).

@@ -1,0 +1,6 @@
+welcome(Ctx) ->
+    Name = zev_http:param(~"name", Ctx),
+    case string:length(Name) > 30 of
+        true -> zev:html(Ctx, 422, ?P(~"Use at most 30 characters."));
+        false -> zev:html(Ctx, ?H1([~"Welcome, ", ?Strong(Name), ~"!"]))
+    end.

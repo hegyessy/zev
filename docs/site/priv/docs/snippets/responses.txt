@@ -1,0 +1,7 @@
+%% Alternative return values, not a sequence to execute:
+zev_http:text(<<"Hello">>)
+zev_http:text(404, <<"Not found">>)
+zev_http:json(#{name => <<"Ada">>})
+zev_http:redirect(<<"/members">>)
+zev_http:header(<<"cache-control">>, <<"no-store">>,
+    zev_http:text(<<"Hello">>))

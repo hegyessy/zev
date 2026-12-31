@@ -1,0 +1,3 @@
+member(Ctx) ->
+    Body = [zev_live:component(Ctx, ~"editor"), zev_live:component(Ctx, ~"summary")],
+    zev_http:html(live_members_layout:render(Body, Ctx)).

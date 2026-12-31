@@ -1,0 +1,4 @@
+%% In fieldnotes.erl; include config/0 in -export([...]).
+config() ->
+    #{views => #{layout => ~"layouts/site"},
+      middleware => [fun fieldnotes_middleware:context/2]}.

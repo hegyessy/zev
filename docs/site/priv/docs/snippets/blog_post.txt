@@ -1,0 +1,8 @@
+---
+title: My next post
+date: "2026-03-01"
+description: A small discovery worth sharing.
+---
+# My next post
+
+The garden looks different after the rain.

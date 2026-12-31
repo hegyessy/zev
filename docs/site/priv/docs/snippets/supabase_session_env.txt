@@ -1,0 +1,3 @@
+SESSION_STORE=mnesia
+SESSION_DATA_DIR=data/development
+SUPABASE_TOKEN_KEY_FILE=secrets/supabase-token.key

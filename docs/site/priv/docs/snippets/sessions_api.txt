@@ -1,0 +1,26 @@
+-module(fieldnotes_api).
+-export([session/1, save/1, reset/1]).
+
+session(Ctx) ->
+    zev_http:json(#{csrf => zev_session:token(Ctx),
+        name => zev_session:get(display_name, Ctx, <<>>)}).
+
+save(Ctx) ->
+    case zev_http:json_body(Ctx) of
+        {ok, #{~"name" := Name}} when is_binary(Name), byte_size(Name) =< 320 ->
+            save_name(string:trim(Name));
+        {ok, _} -> invalid();
+        {error, 400} -> zev_http:json(400, #{error => invalid_json});
+        {error, 413} -> zev_http:json(413, #{error => body_too_large});
+        {error, 415} -> zev_http:json(415, #{error => unsupported_media_type})
+    end.
+
+save_name(Name) ->
+    case string:length(Name) of
+        Length when Length >= 1, Length =< 80 ->
+            zev_session:put(display_name, Name, zev_http:json(#{name => Name}));
+        _ -> invalid()
+    end.
+
+invalid() -> zev_http:json(422, #{error => invalid_name}).
+reset(_) -> zev_session:clear(zev_http:json(#{reset => true})).

@@ -1,0 +1,3 @@
+config() ->
+    #{views => #{layout => ~"layouts/site",
+        engines => #{markdown => {zev_markdown, #{linkify => true}}}}}.

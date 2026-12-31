@@ -1,0 +1,27 @@
+{
+  "imports": {
+    "@std/assert": "jsr:@std/assert@1.0.19",
+    "esbuild": "npm:esbuild@0.28.2",
+    "playwright": "npm:playwright@1.63.0"
+  },
+  "compilerOptions": {
+    "lib": ["deno.ns", "dom"]
+  },
+  "fmt": {
+    "singleQuote": true,
+    "lineWidth": 110
+  },
+  "lint": {
+    "rules": {
+      "include": ["no-node-globals", "no-process-global"]
+    }
+  },
+  "tasks": {
+    "browsers": "deno run --frozen -A playwright install chromium webkit",
+    "check": "deno check --frozen . && deno lint && deno fmt --check",
+    "unit": "deno test --frozen --allow-read stream_lifecycle_test.ts live_test.ts && deno test --frozen -A harness_test.ts",
+    "sessions": "deno test --frozen -A sessions_test.ts",
+    "https": "deno test --frozen -A session_https_test.ts",
+    "fingerprints": "deno run --frozen -A asset_fingerprints_investigation.ts"
+  }
+}

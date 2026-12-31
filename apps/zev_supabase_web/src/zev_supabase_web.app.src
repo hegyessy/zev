@@ -1,0 +1,7 @@
+{application, zev_supabase_web, [
+    {description, "Optional Supabase browser and API authentication integration"},
+    {vsn, "0.11.0"},
+    {modules, []},
+    {registered, []},
+    {applications, [kernel, stdlib, zev_supabase, zev_http, zev_session, zev_env]}
+]}.

@@ -1,0 +1,1 @@
+ok = zev_session_mnesia:install(#{table => tasknotes_browser_sessions}).

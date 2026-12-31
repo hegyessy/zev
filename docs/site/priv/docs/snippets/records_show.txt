@@ -1,0 +1,11 @@
+<h1>Edit {{data.member.name}}</h1>
+<p>{{data.member.team_name}} · {{data.member.email}}</p>
+{{#data.message}}<p role="alert">{{data.message}}</p>{{/data.message}}
+<form action="{{data.action}}" method="post">
+  <input type="hidden" name="csrf" value="{{state.csrf}}">
+  <input type="hidden" name="revision" value="{{data.member.revision}}">
+  <label for="name">Name</label>
+  <input id="name" name="name" value="{{data.member.name}}" maxlength="80">
+  <button>Save name</button>
+</form>
+<p><a href="{{data.action}}">Open the latest profile</a> · <a href="/members">All members</a></p>

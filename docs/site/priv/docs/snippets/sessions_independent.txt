@@ -1,0 +1,7 @@
+children() ->
+    [zev_session_memory:child_spec(#{name => my_sessions})].
+
+browser_middleware() ->
+    [zev_session:middleware(#{store => {zev_session_memory, my_sessions},
+        namespace => <<"my_app">>, origin => <<"https://example.com">>}),
+     zev_csrf:middleware()].

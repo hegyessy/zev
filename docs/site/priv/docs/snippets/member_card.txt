@@ -1,0 +1,8 @@
+<article class="member-card">
+  <h2>{{name}}</h2>
+  <p>{{role}}</p>
+  {{> components/member_badge}}
+  {{#state.site}}
+  <p class="member-card-site">Part of {{name}}</p>
+  {{/state.site}}
+</article>

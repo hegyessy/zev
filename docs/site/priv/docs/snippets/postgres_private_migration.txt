@@ -1,0 +1,4 @@
+-- Run after the model migration as tasknotes_migration.
+GRANT SELECT ON private_tasknotes._zev_schema TO tasknotes_app;
+GRANT SELECT, INSERT ON private_tasknotes.accounts TO tasknotes_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON private_tasknotes.todos TO tasknotes_app;

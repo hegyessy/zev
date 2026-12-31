@@ -1,0 +1,22 @@
+-module(tasknotes_login_page).
+-behaviour(zev_page).
+-export([get/1, post/1, render/1]).
+
+get(_) -> form(<<>>, 200).
+
+post(#{state := #{form := Fields}} = Ctx) ->
+    Username = maps:get(<<"username">>, Fields, <<>>),
+    Password = maps:get(<<"password">>, Fields, <<>>),
+    case zev_supabase_web:sign_in(Username, Password, Ctx) of
+        {ok, SessionData} ->
+            zev_session:renew(SessionData,
+                zev_http:redirect(<<"/todos">>));
+        error -> form(~"Incorrect login.", 422);
+        {error, unavailable} ->
+            form(~"Sign-in is temporarily unavailable. Try again later.", 503)
+    end.
+
+form(Message, Status) ->
+    {render, #{message => Message, provider_auth => tasknotes_config:provider_auth()}, #{status => Status}}.
+
+render(Ctx) -> zev_view:template(Ctx, <<"login">>).

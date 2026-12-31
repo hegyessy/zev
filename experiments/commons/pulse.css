@@ -1,0 +1,26 @@
+.pulse .pulse-filters { display:flex; flex-wrap:wrap; gap:.4rem; margin:1rem 0 1.6rem }
+.pulse .pulse-filters button {
+  padding:.55rem .95rem; border:1px solid var(--line); color:var(--ink);
+  border-radius:2rem; background:transparent; font-size:.9rem; font-weight:600;
+}
+.pulse .pulse-filters button:hover { border-color:var(--green) }
+.pulse .pulse-filters [aria-pressed="true"] { color:white; background:var(--ink); border-color:var(--ink) }
+.pulse .pulse-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr)); gap:1rem }
+.pulse .pulse-card {
+  border:1px solid var(--line); background:white; border-radius:1rem;
+  padding:clamp(1rem,2.1vw,1.5rem); font-variant-numeric:tabular-nums;
+}
+.pulse .pulse-card h2 { font-size:1.1rem; margin:0; display:flex; align-items:center; gap:.55em }
+.pulse .pulse-card h2::before { content:""; height:.55em; width:.55em; border-radius:50%; background:var(--green) }
+.pulse .pulse-value { margin:1rem 0 1.6rem; color:var(--muted); font-size:1.1rem }
+.pulse .pulse-value strong { font-size:3.2rem; color:var(--ink); line-height:1; letter-spacing:-.06em }
+.pulse .pulse-bars {
+  display:flex; align-items:flex-end; justify-content:flex-end; gap:2px; height:8rem;
+  background:repeating-linear-gradient(to top,var(--line) 0 1px,transparent 1px 25%);
+}
+.pulse .pulse-bars span { width:calc((100% - 94px) / 48); background:var(--green); border-radius:2px 2px 0 0; min-height:1px }
+.pulse .pulse-bars span:last-child, .pulse .pulse-bars span:hover { background:var(--accent) }
+.pulse .pulse-stats { display:flex; gap:.25rem; justify-content:space-between; margin-top:1.2rem }
+.pulse .pulse-stats span { display:block; color:var(--muted); font-size:.8rem }
+.pulse .pulse-stats strong { font-size:.94rem; overflow-wrap:anywhere }
+.pulse .pulse-note { color:var(--muted); font-size:.92rem; margin-top:1.4rem; max-width:72ch }

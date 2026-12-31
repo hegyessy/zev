@@ -1,0 +1,6 @@
+-module(fieldnotes_site).
+-export([context/2]).
+
+context(Ctx, Next) ->
+    Site = #{name => <<"Fieldnotes">>, tagline => <<"Good things grow together.">>},
+    Next(zev_http:assign(site, Site, Ctx)).

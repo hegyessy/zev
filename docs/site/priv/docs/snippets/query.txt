@@ -1,0 +1,8 @@
+get(Ctx) ->
+    case zev_http:query(Ctx) of
+        {ok, Query} ->
+            Search = maps:get(<<"q">>, Query, <<>>),
+            {render, #{query => Search}};
+        {error, Status} ->
+            zev_http:text(Status, <<"Invalid query string">>)
+    end.

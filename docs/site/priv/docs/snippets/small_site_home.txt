@@ -1,0 +1,6 @@
+<h1>{{data.title}}</h1>
+{{#data.jobs}}
+  <h2>{{title}}</h2>
+  <p>{{date}} · {{description}}</p>
+{{/data.jobs}}
+<a href="/rsvp">Join us</a>

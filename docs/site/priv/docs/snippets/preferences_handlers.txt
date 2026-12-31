@@ -1,0 +1,22 @@
+routes() ->
+    zev_web:group([zev:browser()], [
+        zev:get(~"/preferences", fun preferences/1),
+        zev:post(~"/preferences", fun save_name/1)
+    ]).
+
+preferences(Ctx) ->
+    Name = zev_session:get(display_name, Ctx, <<>>),
+    zev:render(Ctx, ~"preferences", #{values => #{name => Name}}).
+
+save_name(#{state := #{form := Fields}} = Ctx) ->
+    Raw = maps:get(~"name", Fields, <<>>),
+    Name = string:trim(Raw),
+    case string:length(Name) of
+        N when N >= 1, N =< 80 ->
+            zev_session:put(display_name, Name, zev_http:redirect(~"/preferences"));
+        _ ->
+            zev:render(Ctx, 422, ~"preferences", #{
+                values => #{name => Raw},
+                field_errors => #{name => true}
+            })
+    end.

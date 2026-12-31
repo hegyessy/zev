@@ -1,0 +1,69 @@
+-module(live_members).
+-behaviour(zev_app).
+-include_lib("zev_html/include/zev_html.hrl").
+-export([config/0, children/0, routes/0, home/1, signin/1, logout/1,
+         security/2]).
+
+config() ->
+    Port = list_to_integer(os:getenv("PORT", "4000")),
+    Origin = <<"http://127.0.0.1:", (integer_to_binary(Port))/binary>>,
+    #{ip => {127, 0, 0, 1}, port => Port, views => false,
+      static => #{include => [fun zev_live:assets/0]},
+      middleware => [fun security/2],
+      sessions => #{store => memory, origin => Origin,
+          development_http => true}}.
+
+children() ->
+    [#{id => live_members_store, start => {live_members_store, start_link, []}}].
+
+routes() ->
+    Browser = [zev:browser()],
+    Protected = fun(Module) -> #{module => Module, authorize => fun authorized/1} end,
+    Components = #{~"editor" => Protected(live_members_editor),
+                   ~"summary" => Protected(live_members_summary)},
+    [{get, ~"/", Browser, fun home/1},
+     {post, ~"/signin", Browser, fun signin/1},
+     {post, ~"/logout", Browser, fun logout/1}] ++
+    zev_live:components(Components, [
+        {get, ~"/member", [zev:browser(), fun require_member/2], fun member/1}
+    ]).
+
+require_member(Ctx, Next) ->
+    case authorized(Ctx) of
+        true -> Next(Ctx);
+        false -> zev_http:text(403, ~"Access denied.")
+    end.
+
+member(Ctx) ->
+    Body = [zev_live:component(Ctx, ~"editor"), zev_live:component(Ctx, ~"summary")],
+    zev_http:html(live_members_layout:render(Body, Ctx)).
+
+home(#{state := #{csrf := Csrf}} = Ctx) ->
+    Body = ?Main([
+        ?H1(~"Live member editor"),
+        ?P(~"Choose a demo profile. This is not a password sign-in."),
+        ?Form(#{method => ~"post", action => ~"/signin"}, [
+            ?Input(#{type => ~"hidden", name => ~"csrf", value => Csrf}),
+            ?Button(#{name => ~"profile", value => ~"alice"}, ~"Continue as Alice"),
+            ?Button(#{name => ~"profile", value => ~"bob"}, ~"Continue as Bob")
+        ]),
+        ?A(#{href => ~"/member"}, ~"Return to the editor")
+    ]),
+    zev_http:html(live_members_layout:render(zev_html:render(Body), Ctx)).
+
+signin(#{state := #{form := Fields}}) ->
+    case maps:get(~"profile", Fields, ~"") of
+        Actor when Actor =:= ~"alice"; Actor =:= ~"bob" ->
+            zev_session:renew(#{actor => Actor}, zev_http:redirect(~"/member"));
+        _ -> zev_http:text(400, ~"Choose Alice or Bob.")
+    end.
+
+logout(_) -> zev_session:clear(zev_http:redirect(~"/")).
+
+authorized(Ctx) ->
+    live_members_store:allowed(zev_session:get(actor, Ctx, undefined)).
+
+security(Ctx, Next) ->
+    zev_http:header(~"content-security-policy",
+        ~"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        Next(Ctx)).

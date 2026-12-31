@@ -1,0 +1,10 @@
+%% Merge into config/0; retain the application's existing sessions and views.
+views => #{engines => #{articles => {zev_content, #{
+    prefix => ~"articles/",
+    path => ~"/journal/:entry",
+    renderer => {zev_markdown, #{frontmatter => fun zev_frontmatter:parse/1}}
+}}}}
+
+%% Append this contribution to routes/0, inside the authentication boundary.
+zev_web:group([zev:browser(), fun tasknotes_auth:require/2],
+    zev_content:routes(~"/journal/:entry", #{engine => articles}))

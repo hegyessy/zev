@@ -1,0 +1,65 @@
+-module(tasknotes_auth_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+public_home_and_private_routes_test() ->
+    {ok, Sessions} = zev_session_memory:start_link(#{}),
+    try
+        App = zev:compile(tasknotes, #{port => 0, sessions => #{
+            origin => ~"https://app.test", namespace => ~"auth_test",
+            store => {zev_session_memory, Sessions}}}),
+        ?assertMatch(#{status := 200}, zev_web:handle(App, zev_web:request(get, ~"/"))),
+        [begin
+            Response = zev_web:handle(App, zev_web:request(get, Path)),
+            ?assertMatch(#{status := 303, headers := #{~"location" := ~"/login"}}, Response)
+        end || Path <- [~"/todos", ~"/todos/new", ~"/todos/guessed", ~"/todos/guessed/edit"]]
+    after gen_server:stop(Sessions) end.
+
+invalid_fields_test() -> tasknotes_test_db:with_store(fun(Store) ->
+    Fields = #{~"title" => ~"<keep this>", ~"completed" => ~"maybe"},
+    {render, Data, #{status := 422}} = tasknotes_todo_page:create(
+        form(Store, ~"alice", #{}, Fields)),
+    ?assertEqual(~"<keep this>", maps:get(title, maps:get(values, Data))),
+    ?assertMatch(#{completed := #{invalid := true}},
+        maps:get(selected, Data)),
+    ?assertMatch(#{completed := invalid_type},
+        maps:get(field_errors, Data)),
+    {render, Unsafe, #{status := 422}} = tasknotes_todo_page:create(
+        form(Store, ~"alice", #{}, Fields#{~"title" => <<255>>})),
+    ?assertEqual(<<>>, maps:get(title, maps:get(values, Unsafe)))
+end).
+
+ownership_test() -> tasknotes_test_db:with_store(fun(Store) ->
+    ?assertMatch({error, {validation, _}}, zev_store:create(Store, tasknotes_todo,
+        #{title => ~"Unowned", completed => false})),
+    Created = tasknotes_todo_page:create(form(Store, ~"alice", #{},
+        #{~"title" => ~"Alice's todo", ~"completed" => ~"false", ~"owner_id" => ~"bob"})),
+    ?assertMatch(#{status := 303}, Created),
+    {ok, [#{id := Id, owner_id := ~"alice", '__meta__' := #{revision := Revision}} = Row]} =
+        zev_store:all(Store, tasknotes_todo, #{where => #{owner_id => ~"alice"}}),
+    ?assertMatch({error, {validation, #{owner_id := immutable}}},
+        zev_store:update(Store, Row, #{owner_id => ~"bob"})),
+    Params = #{~"id" => integer_to_binary(Id)},
+    ?assertMatch(#{status := 404}, tasknotes_todo_page:show(
+        (context(Store, ~"bob"))#{params => Params})),
+    Fields = #{~"title" => ~"Forged", ~"completed" => ~"true", ~"revision" => Revision},
+    ?assertMatch(#{status := 404}, tasknotes_todo_page:update(
+        form(Store, ~"bob", Params, Fields))),
+    ?assertMatch(#{status := 404}, tasknotes_todo_page:delete(
+        form(Store, ~"bob", Params, Fields))),
+    {render, #{members := []}} = tasknotes_todo_page:index(context(Store, ~"bob")),
+    ?assertMatch(#{status := 303}, tasknotes_todo_page:update(
+        form(Store, ~"alice", Params, Fields#{~"owner_id" => ~"bob"}))),
+    {ok, #{title := ~"Forged", owner_id := ~"alice", '__meta__' := #{revision := Current}}} =
+        zev_store:get(Store, tasknotes_todo, Id),
+    ?assertMatch({render, _, #{status := 409}}, tasknotes_todo_page:update(
+        form(Store, ~"alice", Params, Fields))),
+    ?assertMatch(#{status := 303}, tasknotes_todo_page:delete(
+        form(Store, ~"alice", Params, #{~"revision" => Current}))),
+    ?assertEqual(not_found, zev_store:get(Store, tasknotes_todo, Id))
+end).
+
+context(Store, User) ->
+    #{store => Store, request => #{query_string => <<>>}, state => #{user_id => User}}.
+
+form(Store, User, Params, Fields) ->
+    #{store => Store, params => Params, state => #{user_id => User, form => Fields}}.

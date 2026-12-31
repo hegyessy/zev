@@ -1,0 +1,2 @@
+database() ->
+    {zev_store, (teamdesk_db:options())#{seed => fun teamdesk_db:seed/1}}.

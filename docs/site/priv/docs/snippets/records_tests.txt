@@ -1,0 +1,122 @@
+-module(recordnotes_home_page_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+pagination_browser_journey_test() -> with_db(fun(Store) ->
+    App = zev:compile(recordnotes, (settings(Store))#{port => 0, request_log => false}),
+    Get = fun(Url) ->
+        {Response, _} = zev_test:get(zev_test:new(App, ~"http://127.0.0.1:4000"), Url),
+        Response
+    end,
+    Home = Get(<<"/">>),
+    ?assertEqual(200, maps:get(status, Home)),
+    Search = Get(<<"/members?q=Hopper">>),
+    ?assertNotEqual(nomatch, binary:match(iolist_to_binary(maps:get(body, Search)), <<"Grace Hopper">>)),
+    ?assertEqual(nomatch, binary:match(iolist_to_binary(maps:get(body, Search)), <<"Ada Lovelace">>)),
+    ?assertEqual(false, page_link(<<"next">>, Search)),
+    First = Get(<<"/members">>),
+    ?assertEqual(200, maps:get(status, First)),
+    ?assertEqual(false, page_link(<<"prev">>, First)),
+    ?assertNotEqual(nomatch, binary:match(iolist_to_binary(maps:get(body, First)), <<"Ada Lovelace">>)),
+    NextPath = page_link(<<"next">>, First),
+    Second = Get(NextPath),
+    ?assertEqual(200, maps:get(status, Second)),
+    ?assertNotEqual(nomatch, binary:match(iolist_to_binary(maps:get(body, Second)), <<"Katherine Johnson">>)),
+    Back = Get(page_link(<<"prev">>, Second)),
+    ?assertNotEqual(nomatch, binary:match(iolist_to_binary(maps:get(body, Back)), <<"Ada Lovelace">>)),
+    Last = Get(page_link(<<"next">>, Second)),
+    ?assertEqual(false, page_link(<<"next">>, Last)),
+    ?assert(is_binary(page_link(<<"prev">>, Last))),
+    [?assertEqual(400, maps:get(status, Get(Path))) || Path <- [
+        <<"/members?after=invalid">>, <<"/members?before=%">>,
+        <<"/members?after=x&before=y">>, <<"/members?after=x&after=y">>, <<"/members?page=2">>]],
+    %% An empty page after concurrent deletion is successful and offers restart.
+    [begin {ok, R} = zev_store:get(Store, recordnotes_members, Id),
+        ok = zev_store:delete(Store, R)
+    end || Id <- [3, 4, 5]],
+    Empty = Get(NextPath),
+    ?assertEqual(200, maps:get(status, Empty)),
+    ?assertEqual(false, page_link(<<"next">>, Empty)),
+    ?assertEqual(false, page_link(<<"prev">>, Empty)),
+    ?assertNotEqual(nomatch, binary:match(iolist_to_binary(maps:get(body, Empty)), <<"Start again">>)),
+    ok = zev_store:close(Store),
+    ?assertEqual(503, maps:get(status, Get(<<"/members">>)))
+end).
+
+page_link(Rel, #{body := Body}) ->
+    case re:run(iolist_to_binary(Body), <<"rel=\"", Rel/binary, "\" href=\"([^\"]+)\"">>,
+            [{capture, [1], binary}]) of
+        {match, [Url]} -> binary:replace(Url, <<"&amp;">>, <<"&">>, [global]);
+        nomatch -> false
+    end.
+
+model_journey_test() -> with_db(fun(Store) ->
+    {ok, #{name := ~"Ada Lovelace", team := Team, '__meta__' := #{revision := Rev}}} =
+        recordnotes_members:profile(Store, 1),
+    ?assertMatch(#{name := ~"Engineering"}, Team),
+    ?assertEqual({error, {validation, #{name => required}}},
+        recordnotes_members:rename(Store, 1, ~"   ", Rev)),
+    ?assertEqual({error, {validation, #{name => invalid_type}}},
+        recordnotes_members:rename(Store, 1, <<255>>, Rev)),
+    ?assertEqual({error, {validation, #{name => too_long}}},
+        recordnotes_members:rename(Store, 1, binary:copy(~"a", 81), Rev)),
+    {ok, #{name := ~"Ada Byron"}} = recordnotes_members:rename(Store, 1, ~" Ada Byron ", Rev),
+    ?assertEqual({error, conflict}, recordnotes_members:rename(Store, 1, ~"Old edit", Rev)),
+    ok = recordnotes_db:seed(Store),
+    ?assertMatch({ok, #{name := ~"Ada Byron"}}, recordnotes_members:profile(Store, 1)),
+    ?assertMatch({ok, #{team := null}}, recordnotes_members:profile(Store, 2)),
+    ?assertEqual({error, reference}, zev_store:delete(Store, Team))
+end).
+
+browser_form_journey_test() -> with_db(fun(Store) ->
+    zev_test:with_app(recordnotes, settings(Store), fun(Client0) ->
+        {First, Client1} = zev_test:get(Client0, ~"/members/1"),
+        ?assertEqual(200, maps:get(status, First)),
+        %% Keep this original form to exercise a genuinely stale revision later.
+        Form = zev_test:form(First, ~"/members/1"),
+        #{fields := #{~"revision" := Revision}} = Form,
+        {Forbidden, Client2} = zev_test:submit(Client1, Form,
+            #{~"csrf" => ~"bad", ~"name" => ~"Forged"}),
+        ?assertEqual(403, maps:get(status, Forbidden)),
+        {Invalid, Client3} = zev_test:submit(Client2, Form, #{~"name" => ~"   "}),
+        ?assertEqual(422, maps:get(status, Invalid)),
+        ?assertEqual(Revision, maps:get(~"revision", maps:get(fields,
+            zev_test:form(Invalid, ~"/members/1")))),
+        ?assertEqual(~"   ", input(~"name", Invalid)),
+        {Saved, Client4} = zev_test:submit(Client3, Form,
+            #{~"name" => ~"<script>alert(1)</script>", ~"email" => ~"injected@example.test"}),
+        ?assertEqual(303, maps:get(status, Saved)),
+        {ok, Current} = recordnotes_members:profile(Store, 1),
+        ?assertEqual(~"ada@example.test", maps:get(email, Current)),
+        {Read, Client5} = zev_test:follow(Client4, Saved, 1),
+        ?assertEqual(200, maps:get(status, Read)),
+        Html = zev_test:body(Read),
+        ?assertNotEqual(nomatch, binary:match(Html, ~"&lt;script&gt;")),
+        ?assertEqual(nomatch, binary:match(Html, ~"<script>")),
+        {Conflict, Client6} = zev_test:submit(Client5, Form, #{~"name" => ~"My unsaved edit"}),
+        ?assertEqual(409, maps:get(status, Conflict)),
+        ?assertEqual(~"My unsaved edit", input(~"name", Conflict)),
+        ?assertEqual(Revision, maps:get(~"revision", maps:get(fields,
+            zev_test:form(Conflict, ~"/members/1")))),
+        ?assertEqual({ok, Current}, recordnotes_members:profile(Store, 1)),
+        {Missing, Client7} = zev_test:get(Client6, ~"/members/missing"),
+        ?assertEqual(404, maps:get(status, Missing)),
+        ok = zev_store:close(Store),
+        {Unavailable, _} = zev_test:get(Client7, ~"/members/1"),
+        ?assertEqual(503, maps:get(status, Unavailable))
+    end)
+end).
+
+%% The form helper extracts hidden fields; check this visible input explicitly.
+input(Name, Response) ->
+    Pattern = <<"name=\"", Name/binary, "\" value=\"([^\"]*)\"">>,
+    {match, [Value]} = re:run(zev_test:body(Response), Pattern, [{capture, [1], binary}]), Value.
+
+settings(Store) ->
+    #{middleware => [fun(Ctx, Next) -> Next(Ctx#{store => Store}) end]}.
+
+with_db(Test) ->
+    {ok, _} = application:ensure_all_started(zev),
+    zev_store:temporary(recordnotes_db:models(), fun(Store) ->
+        ok = recordnotes_db:seed(Store),
+        Test(Store)
+    end).

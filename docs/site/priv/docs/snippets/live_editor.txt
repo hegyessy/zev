@@ -1,0 +1,57 @@
+-module(live_members_editor).
+-include_lib("zev_html/include/zev_html.hrl").
+-export([mount/1, handle_event/3, render/1]).
+
+mount(#{state := #{csrf := Csrf}} = Ctx) ->
+    Saved = live_members_store:read(),
+    {ok, #{actor => zev_session:get(actor, Ctx, undefined), csrf => Csrf,
+        draft => Saved, errors => #{}, notice => ~""}}.
+
+handle_event(~"validate", Fields, S) ->
+    {ok, draft(Fields, S)};
+handle_event(~"save", Fields, #{actor := Actor} = S) ->
+    Draft = draft(Fields, S),
+    case live_members_store:save(Actor, Fields) of
+        {ok, _Saved} -> {ok, Draft#{errors := #{}, notice := ~"Saved."}};
+        {error, forbidden} -> {ok, Draft#{notice := ~"Permission was removed."}};
+        {error, Errors} -> {ok, Draft#{errors := Errors, notice := ~"Check the fields."}}
+    end;
+handle_event(_, _, S) -> {ok, S}.
+
+draft(Fields, S) ->
+    Errors = case live_members_store:validate(Fields) of
+        {ok, _} -> #{};
+        {error, Found} -> Found
+    end,
+    %% This form accepts one text value per field. Lists and uploads are invalid;
+    %% retain only text when rendering the correction form.
+    Values = maps:map(fun(_, Value) when is_binary(Value) -> Value;
+        (_, _) -> ~"" end, maps:with([~"name", ~"team"], Fields)),
+    S#{draft := Values, errors := Errors, notice := ~""}.
+
+render(#{actor := Actor, csrf := Csrf,
+         draft := Draft, errors := Errors, notice := Notice}) ->
+    Tree = ?Main(#{id => ~"member-editor"}, [
+        ?H1(~"Edit a team member"),
+        ?P([~"Demo profile: ", Actor]),
+        ?Form(#{id => ~"member-form", method => ~"post", action => ~"/member",
+                'data-zev-change' => ~"validate", 'data-zev-submit' => ~"save"}, [
+            ?Input(#{type => ~"hidden", name => ~"csrf", value => Csrf}),
+            field(~"name", ~"Member name", Draft, Errors),
+            field(~"team", ~"Team", Draft, Errors),
+            ?Button(#{id => ~"save-member", type => ~"submit"}, ~"Save member")
+        ]),
+        ?P(#{id => ~"notice", role => ~"status"}, Notice),
+        ?P(~"Your draft belongs to this page. The saved summary is shared with other browsers."),
+        ?A(#{href => ~"/"}, ~"Leave the editor")
+    ]),
+    zev_html:render(Tree).
+
+field(Key, Label, Draft, Errors) ->
+    ErrorId = <<Key/binary, "-error">>,
+    ?Div([
+        ?Label(#{for => Key}, Label),
+        ?Input(#{id => Key, name => Key, value => maps:get(Key, Draft, ~""),
+            maxlength => ~"80", 'aria-describedby' => ErrorId}),
+        ?P(#{id => ErrorId, role => ~"status"}, maps:get(Key, Errors, ~""))
+    ]).

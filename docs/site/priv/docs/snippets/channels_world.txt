@@ -1,0 +1,3 @@
+{"id":3,"op":"leave"}
+{"id":4,"op":"join","topic":"world","token":"WRITER","z":0,"x":7,"y":0}
+{"id":5,"op":"step","dir":"east"}

@@ -1,0 +1,16 @@
+Declaration = [{~"title", title, text}, {~"age", age, integer},
+    {~"active", active, boolean}, {~"note", note, {nullable, text}}].
+Submitted = #{~"title" => ~"Ada", ~"age" => ~"002", ~"active" => ~"maybe",
+    ~"note" => <<>>, ~"owner_id" => ~"ignored"}.
+Form = zev_form:cast(Declaration, Submitted).
+#{attributes := #{age := 2, note := null},
+    errors := [#{path := [active], code := invalid_type}]} = Form.
+#{values := #{~"age" := ~"002"},
+    selected := #{~"active" := #{invalid := true}},
+    field_errors := #{~"active" := [_]}} = zev_form:data(Declaration, Form).
+Patch = zev_form:cast(Declaration, #{~"age" => ~"42"}, #{partial => true}).
+#{attributes := #{age := 42}, values := #{~"age" := ~"42"}, errors := []} = Patch.
+Stored = zev_form:values(Declaration, #{active => true}).
+Redisplay = Patch#{values => maps:merge(maps:get(values, Stored), maps:get(values, Patch))}.
+#{selected := #{~"active" := #{true := true}}} = zev_form:data(Declaration, Redisplay).
+{map_size(maps:get(attributes, Redisplay)), maps:is_key(owner_id, maps:get(attributes, Form))}.

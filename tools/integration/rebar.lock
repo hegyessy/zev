@@ -1,0 +1,15 @@
+{"1.2.0",
+[{<<"erlexec">>,
+  {git,"https://github.com/mikehostetler/erlexec.git",
+       {ref,"99c1fbf1d80daacdaba73113821bf70c7da7e1cf"}},
+  0},
+ {<<"hex_core">>,{pkg,<<"hex_core">>,<<"0.21.1">>},0},
+ {<<"htmerl">>,{pkg,<<"htmerl">>,<<"0.2.1">>},0}]}.
+[
+{pkg_hash,[
+ {<<"hex_core">>, <<"5B831EBA86EC66AFA34B2C89D5CB0D87E261239E0DF88BEF716CB282B2A782DC">>},
+ {<<"htmerl">>, <<"4E89105C14891390E2CDE68BF9558A2BCDC8DE3BDA5D0FC0B0C6B43B0DA48AD1">>}]},
+{pkg_hash_ext,[
+ {<<"hex_core">>, <<"1971D16D188C58CF0042E21F19B185EB4F3F5C89678472C735952B696A8FC888">>},
+ {<<"htmerl">>, <<"EBD3F54E6DC98594F54BB3C214F5B96CAE90D1AE2A4B7E487FBE94A929110015">>}]}
+].

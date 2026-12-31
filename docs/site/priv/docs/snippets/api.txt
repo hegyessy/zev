@@ -1,0 +1,5 @@
+-module(fieldnotes_api).
+-export([health/1]).
+
+health(_Ctx) ->
+    zev_http:json(#{status => <<"ok">>}).

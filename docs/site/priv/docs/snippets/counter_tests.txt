@@ -1,0 +1,13 @@
+-module(fieldnotes_counter_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+counter_test() ->
+    {ok, Pid} = fieldnotes_counter:start_link(),
+    try
+        ?assertEqual(1, fieldnotes_counter:next()),
+        ?assertEqual(2, fieldnotes_counter:next())
+    after gen_server:stop(Pid) end,
+    {ok, Fresh} = fieldnotes_counter:start_link(),
+    try
+        ?assertEqual(1, fieldnotes_counter:next())
+    after gen_server:stop(Fresh) end.

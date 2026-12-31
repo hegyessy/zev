@@ -1,0 +1,2 @@
+mkdir -p data/backups
+bin/zev db backup data/backups/before-change --offline

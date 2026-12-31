@@ -1,0 +1,20 @@
+-module(teamdesk_db).
+-export([options/0, seed/1]).
+
+options() ->
+    #{models => [teamdesk_team, teamdesk_member],
+      database => os:getenv("ZEV_DATABASE", "data/development.sqlite3")}.
+
+seed(Store) ->
+    maybe
+        {ok, #{id := Team}} ?= ensure(Store, teamdesk_team, ~"eng", #{name => ~"Engineering"}),
+        {ok, _} ?= ensure(Store, teamdesk_member, ~"ada", #{name => ~"Ada", team_id => Team}),
+        ok
+    end.
+
+ensure(Store, Model, Code, Values) ->
+    case zev_store:all(Store, Model, #{where => #{code => Code}}) of
+        {ok, [Row]} -> {ok, Row};
+        {ok, []} -> zev_store:create(Store, Model, Values#{code => Code});
+        Error -> Error
+    end.

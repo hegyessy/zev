@@ -1,0 +1,12 @@
+-module(garden_featured_page).
+-behaviour(zev_page).
+-export([get/1, render/1]).
+
+get(#{params := #{<<"name">> := Name}}) ->
+    {render, #{title => <<"Life in the garden">>, name => Name}}.
+
+render(#{data := Data} = Ctx) ->
+    Article = zev_view:fragment(Ctx, <<"articles/welcome">>, #{}, #{engine => markdown}),
+    Card = zev_view:fragment(Ctx, <<"components/article_card">>,
+        #{label => maps:get(name, Data), article => Article}, #{}),
+    zev_view:template(Ctx#{data => Data#{featured => Card}}, <<"featured">>).

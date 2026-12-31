@@ -1,0 +1,71 @@
+#!/usr/bin/env escript
+%% -*- erlang -*-
+-mode(compile).
+
+main(Args) ->
+    SourceRoot = filename:absname(filename:join(filename:dirname(escript:script_name()), "../../..")),
+    try
+        {Command, Options} = options(Args),
+        ok = file:set_cwd(SourceRoot),
+        {ok, Root} = file:get_cwd(),
+        case Command of
+            test -> run("rebar3", ["eunit", "--application", "zev_static,zev_docs"]);
+            export -> run("rebar3", ["compile"]);
+            _ -> ok
+        end,
+        Profile = case Command of test -> "test"; _ -> "default" end,
+        code:add_paths(filelib:wildcard("_build/" ++ Profile ++ "/lib/*/ebin")),
+        execute(Command, Options, Root)
+    catch Class:Reason:Stack ->
+        io:format(standard_error, "Static docs: ~p:~p~n~p~n", [Class, Reason, Stack]),
+        halt(1)
+    end.
+
+options([Command | Args]) ->
+    Action = case Command of
+        "export" -> export; "preview" -> preview; "check" -> check; "test" -> test;
+        _ -> error(usage)
+    end,
+    {Action, flags(Args, #{output => "_build/docs-static", prefix => <<>>, port => 8000})};
+options(_) ->
+    io:put_chars("Usage: escript docs/site/bin/static export|preview|check|test "
+        "[--output DIRECTORY] [--prefix /zev] [--port 8000]\n"),
+    error(usage).
+
+flags([], Options) -> Options;
+flags(["--output", Directory | Rest], Options) -> flags(Rest, Options#{output => Directory});
+flags(["--prefix", Prefix | Rest], Options) ->
+    flags(Rest, Options#{prefix => unicode:characters_to_binary(Prefix)});
+flags(["--port", Port | Rest], Options) -> flags(Rest, Options#{port => list_to_integer(Port)});
+flags(_, _) -> error(usage).
+
+execute(export, #{output := Directory, prefix := Prefix}, _) ->
+    #{pages := Pages, assets := Assets} = zev_docs_export:build(Directory, Prefix),
+    io:format("Exported and checked ~p guides and ~p assets: ~ts~n",
+        [length(Pages), length(Assets), filename:absname(Directory)]);
+execute(check, #{output := Directory}, _) ->
+    ok = zev_static:validate(Directory), io:put_chars("Export checks passed.\n");
+execute(preview, #{output := Directory, port := Port}, _) ->
+    case code:ensure_loaded(zev_docs_preview) of
+        {module, zev_docs_preview} -> ok;
+        _ -> error("Run the export command first to build the preview libraries")
+    end,
+    #{prefix := RootPath} = zev_static:manifest(Directory),
+    Prefix = binary:part(RootPath, 0, byte_size(RootPath) - 1),
+    {_, BoundPort} = zev_docs_preview:start(Directory, Prefix, Port),
+    io:format("Static files only: http://127.0.0.1:~p~ts (Ctrl-C to stop)~n", [BoundPort, RootPath]),
+    receive stop -> ok end;
+execute(test, _, Root) ->
+    true = code:add_patha("_build/test/lib/zev_docs/test"),
+    zev_docs_export_tests:browser(Root).
+
+run(Name, Args) ->
+    case os:find_executable(Name) of
+        false -> error({executable_not_found, Name});
+        Program ->
+            Port = open_port({spawn_executable, Program}, [exit_status, nouse_stdio, {args, Args}]),
+            receive
+                {Port, {exit_status, 0}} -> ok;
+                {Port, {exit_status, Status}} -> error({command_failed, Name, Status})
+            end
+    end.

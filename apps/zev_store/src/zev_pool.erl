@@ -1,0 +1,363 @@
+-module(zev_pool).
+-moduledoc """
+A fixed number of supervised store connections. Add a child specification to
+the application's supervisor. Prepare the database separately with a direct
+store. Connections open asynchronously and check the plan before serving work.
+
+    zev_pool:child_spec(lending, #{models => library:models(),
+                                   database => "library.sqlite3"}).
+
+    zev_pool:run(lending, fun(Store) ->
+        library:checkout(Store, BookId, MemberId, Due)
+    end).
+""".
+-compile(warn_missing_doc).
+-behaviour(gen_server).
+-export([child_spec/2, start_link/2, status/1, run/2, run/3]).
+-export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
+
+-record(pool, {open, timeout, slots = #{}, failure = unavailable, waiting = []}).
+-record(waiter, {from, until, ref, timer, offered = false}).
+
+-define(MAX_WAITERS, 128).
+
+-doc """
+`database` is the adapter's open argument. Use a file for SQLite or
+a dedicated schema for PostgreSQL. A private in-memory database cannot
+be shared or recovered. Size defaults to one. `timeout` limits a lease in
+milliseconds, default 5000. Connection setup gets five seconds per attempt.
+Retries start at 250 ms and back off to one attempt per slot every 5 seconds.
+""".
+-type options() :: #{models := [module()], database := term(), adapter => module(),
+                     size => pos_integer(), timeout => pos_integer()}.
+
+-doc "A permanent worker for an OTP supervisor.".
+-spec child_spec(atom(), options()) -> supervisor:child_spec().
+child_spec(Name, Options) ->
+    #{id => Name, start => {?MODULE, start_link, [Name, fun() -> Options end]}}.
+
+-doc "Start a named pool. The setup function runs when the pool starts.".
+-spec start_link(atom(), fun(() -> options())) -> gen_server:start_ret().
+start_link(Name, Setup) -> gen_server:start_link({local, Name}, ?MODULE, Setup, []).
+
+-doc """
+Return counts of idle and borrowed connections, or the latest startup
+error if no connection is ready. A busy pool can still be healthy.
+""".
+-spec status(atom()) -> {ok, #{idle := non_neg_integer(), borrowed := non_neg_integer()}} | {error, term()}.
+status(Name) -> request(Name, status).
+
+-doc """
+Borrow a store for one operation in this process. The handle expires on
+return. Use the supplied store for all work, including transactions and
+snapshots. Close and migrate only direct stores.
+
+At capacity return `{error, busy}` immediately. If no connection is ready,
+return the startup error. A lost or expired session returns
+`{error, unavailable}`. A write may have committed. Never replay it blindly.
+Expiry reclaims the connection but cannot interrupt application code.
+Exceptions in the callback propagate.
+""".
+-spec run(atom(), fun((zev_store:store()) -> T)) -> T | {error, term()}.
+run(Name, Fun) ->
+    run(Name, #{}, Fun).
+
+-doc """
+Wait up to `wait` milliseconds for a busy pool, in arrival order.
+Zero (the default) behaves like `run/2`. At most 128 callers can queue.
+A full queue or expired wait returns `{error, busy}`. Startup errors
+return immediately. The pool's `timeout` limits the lease separately.
+Unknown options and invalid waits return `{error, invalid_run_options}`.
+
+    zev_pool:run(catalogue, #{wait => 50}, fun(Db) ->
+        zev_store:get(Db, book, Id)
+    end).
+
+The callback runs at most once in the calling process. Its result can
+itself be `{error, busy}`. Do not use that result to retry a write.
+""".
+-spec run(atom(), #{wait => 0..16#ffffffff}, fun((zev_store:store()) -> T)) ->
+    T | {error, term()}.
+run(Name, Options, Fun) ->
+    case checkout(Name, Options) of
+        {ok, Store} -> execute(Store, Fun);
+        Error -> Error
+    end.
+
+checkout(Name, Options) when Options =:= #{}; Options =:= #{wait => 0} ->
+    request(Name, {borrow, now_ms() + 1000});
+checkout(Name, #{wait := Wait} = Options)
+        when map_size(Options) =:= 1, is_integer(Wait), Wait > 0, Wait =< 16#ffffffff ->
+    Until = now_ms() + Wait,
+    case before(Name, {wait, Until}, Until) of
+        {ok, {{Pid, Ref}, _, none}} = Offer ->
+            Accepted = before(Name, {accept, Pid, Ref}, Until),
+            case {now_ms() < Until, Accepted} of
+                {true, ok} -> Offer;
+                {true, Error} -> decline(Name, Pid, Ref, Error);
+                {false, _} -> decline(Name, Pid, Ref, {error, busy})
+            end;
+        Error -> Error
+    end;
+checkout(_, _) -> {error, invalid_run_options}.
+
+now_ms() -> erlang:monotonic_time(millisecond).
+
+before(Name, Message, Until) ->
+    case Until - now_ms() of
+        Left when Left > 0 ->
+            try gen_server:call(Name, Message, Left)
+            catch
+                exit:{timeout, _} -> {error, busy};
+                exit:_ -> {error, unavailable}
+            end;
+        _ -> {error, busy}
+    end.
+
+%% Acceptance may have crossed the caller's deadline. No user code has run.
+decline(Name, Pid, Ref, Error) ->
+    gen_server:cast(Name, {decline, Pid, Ref}),
+    Error.
+
+execute({{Pid, Ref}, _, none} = Store, Fun) ->
+    try Fun(Store) of
+        Result ->
+            case request(Pid, {release, Ref}) of
+                ok -> Result;
+                Error -> Error
+            end
+    catch Class:Reason:Stack ->
+        _ = request(Pid, {release, Ref}),
+        erlang:raise(Class, Reason, Stack)
+    end.
+
+request(Server, Message) ->
+    try gen_server:call(Server, Message, 1000)
+    catch exit:_ -> {error, unavailable}
+    end.
+
+-doc false.
+init(Setup) ->
+    process_flag(trap_exit, true),
+    %% The options may contain credentials. Never include them in a failed
+    %% match, a function_clause stack frame or a supervisor start error.
+    case try Setup() catch _:_ -> failed end of
+        failed -> {error, pool_setup_failed};
+        Options -> configure(Options)
+    end.
+
+configure(#{models := [_ | _] = Models, database := Database} = Options) ->
+    Size = maps:get(size, Options, 1),
+    Timeout = maps:get(timeout, Options, 5000),
+    Adapter = maps:get(adapter, Options, zev_sqlite),
+    maybe
+        true ?= is_integer(Size) andalso Size > 0,
+        true ?= is_integer(Timeout) andalso Timeout > 0 andalso Timeout =< 16#ffffffff,
+        true ?= is_atom(Adapter) andalso model_list(Models),
+        true ?= maps:without([adapter, models, database, size, timeout], Options) =:= #{},
+        Schemas = zev_model:schemas(Models),
+        Open = fun() -> zev_connection:worker(Adapter, Database, Schemas) end,
+        [self() ! {connect, 250} || _ <- lists:seq(1, Size)],
+        {ok, #pool{open = Open, timeout = Timeout}}
+    else
+        false -> {error, invalid_pool_options}
+    end;
+configure(_) -> {error, invalid_pool_options}.
+
+model_list([]) -> true;
+model_list([M | Rest]) when is_atom(M) -> model_list(Rest);
+model_list(_) -> false.
+
+-doc false.
+handle_call({accept, Pid, Ref}, {Caller, _}, #pool{slots = Slots} = S) ->
+    case Slots of
+        #{Pid := #waiter{ref = Ref, from = {Caller, _}, offered = true,
+                         until = Until, timer = Timer}} ->
+            case now_ms() < Until of
+                true ->
+                    erlang:cancel_timer(Timer),
+                    {reply, ok, lease(Pid, Ref, S)};
+                false -> {reply, {error, busy}, withdraw(Pid, Ref, S)}
+            end;
+        _ -> {reply, {error, unavailable}, S}
+    end;
+handle_call(Request, From, #pool{slots = Slots, failure = Reason} = S) ->
+    Idle = [P || P := idle <- Slots],
+    Active = active(Slots),
+    case {Request, Active, Idle} of
+        {_, 0, _} -> {reply, {error, Reason}, S};
+        {status, _, _} ->
+            {reply, {ok, #{idle => length(Idle), borrowed => Active - length(Idle)}}, S};
+        {{wait, Until}, _, _} -> wait_for_store(From, Until, Idle, S);
+        {{borrow, _}, _, []} -> {reply, {error, busy}, S};
+        {{borrow, Until}, _, [Pid | _]} ->
+            case now_ms() < Until of
+                false -> {reply, {error, unavailable}, S};
+                true ->
+                    Ref = monitor(process, element(1, From)),
+                    gen_server:cast(Pid, {borrow, From, Ref}),
+                    {noreply, lease(Pid, Ref, S)}
+            end
+    end.
+
+active(Slots) ->
+    map_size(Slots) - length([ok || _ := {opening, _, _} <- Slots]).
+
+lease(Pid, Ref, #pool{slots = Slots, timeout = Timeout} = S) ->
+    Timer = erlang:start_timer(Timeout, self(), Pid),
+    S#pool{slots = Slots#{Pid := {Ref, Timer}}}.
+
+%% The small fixed bound also limits the cost of removal on timeout or DOWN.
+wait_for_store(From, Until, Idle, #pool{waiting = Waiting} = S) ->
+    case now_ms() < Until andalso length(Waiting) < ?MAX_WAITERS of
+        false -> {reply, {error, busy}, S};
+        true ->
+            Ref = monitor(process, element(1, From)),
+            Timer = erlang:start_timer(Until, self(), {wait, Ref}, [{abs, true}]),
+            W = #waiter{from = From, until = Until, ref = Ref, timer = Timer},
+            case Idle of
+                [] -> {noreply, S#pool{waiting = Waiting ++ [W]}};
+                [Pid | _] -> {noreply, offer(Pid, W, S)}
+            end
+    end.
+
+available(Pid, #pool{waiting = [], slots = Slots} = S) ->
+    S#pool{slots = Slots#{Pid := idle}};
+available(Pid, #pool{waiting = [W | Rest]} = S) ->
+    offer(Pid, W, S#pool{waiting = Rest}).
+
+offer(Pid, #waiter{from = {Caller, _}, until = Until, ref = Ref} = W,
+      #pool{slots = Slots} = S) ->
+    case now_ms() < Until andalso is_process_alive(Caller) of
+        false ->
+            expire(W),
+            available(Pid, S);
+        true ->
+            gen_server:cast(Pid, {offer, Caller, Ref, Until}),
+            S#pool{slots = Slots#{Pid := W}}
+    end.
+
+expire(#waiter{from = From} = W) ->
+    cleanup(W),
+    gen_server:reply(From, {error, busy}).
+
+%% A cancelled timer message can arrive after acceptance. Only pending
+%% offers and queued requests match here, never an active lease.
+remove_waiter(Ref, #pool{slots = Slots, waiting = Waiting} = S) ->
+    case [P || P := #waiter{ref = R} <- Slots, R =:= Ref] of
+        [Pid] -> withdraw(Pid, Ref, S);
+        [] ->
+            case lists:keytake(Ref, #waiter.ref, Waiting) of
+                {value, W, Rest} ->
+                    expire(W),
+                    S#pool{waiting = Rest};
+                false -> S
+            end
+    end.
+
+%% This cast and the next offer come from the same process, in order.
+withdraw(Pid, Ref, #pool{slots = Slots} = S) ->
+    cleanup(maps:get(Pid, Slots)),
+    gen_server:cast(Pid, {withdraw, Ref}),
+    available(Pid, S).
+
+-doc false.
+handle_info({connect, Delay}, #pool{open = Open, slots = Slots} = S) ->
+    {ok, Pid} = Open(),
+    Timer = erlang:start_timer(5000, self(), Pid),
+    {noreply, S#pool{slots = Slots#{Pid => {opening, Timer, Delay}}}};
+%% Only the pool replies to a timed checkout. A worker can die between
+%% preparing its handle and the caller accepting it.
+handle_info({offered, {{Pid, Ref}, _, none} = Store}, #pool{slots = Slots} = S) ->
+    case Slots of
+        #{Pid := #waiter{ref = Ref, from = From, offered = false, until = Until} = W} ->
+            case now_ms() < Until of
+                true ->
+                    gen_server:reply(From, {ok, Store}),
+                    {noreply, S#pool{slots = Slots#{Pid := W#waiter{offered = true}}}};
+                false -> {noreply, withdraw(Pid, Ref, S)}
+            end;
+        _ -> {noreply, S}
+    end;
+handle_info({ready, Pid}, #pool{slots = Slots} = S) ->
+    case Slots of
+        #{Pid := {opening, Timer, _}} ->
+            erlang:cancel_timer(Timer),
+            {noreply, available(Pid, S#pool{failure = unavailable})};
+        _ -> {noreply, S}
+    end;
+handle_info({failed, _, Reason}, S) ->
+    {noreply, S#pool{failure = Reason}};
+handle_info({released, Pid, Ref, From}, #pool{slots = Slots} = S) ->
+    case Slots of
+        #{Pid := {Ref, Timer}} ->
+            cleanup({Ref, Timer}),
+            gen_server:reply(From, ok),
+            {noreply, available(Pid, S)};
+        _ -> {noreply, S}
+    end;
+handle_info({'DOWN', Ref, process, _, _}, #pool{slots = Slots} = S) ->
+    case [P || P := {R, _} <- Slots, R =:= Ref] of
+        [Pid] -> retire(Pid, S);
+        [] -> {noreply, remove_waiter(Ref, S)}
+    end;
+handle_info({timeout, _, {wait, Ref}}, S) ->
+    {noreply, remove_waiter(Ref, S)};
+handle_info({timeout, Timer, Pid}, #pool{slots = Slots} = S) ->
+    case Slots of
+        #{Pid := {opening, Timer, _}} -> retire(Pid, S);
+        #{Pid := {_, Timer}} -> retire(Pid, S);
+        _ -> {noreply, S}
+    end;
+handle_info({'EXIT', Pid, _}, S) ->
+    retire(Pid, S);
+handle_info(_, S) -> {noreply, S}.
+
+%% Remove first so a late release cannot lend a dying session to another
+%% caller. The eventual EXIT of an already retired worker is harmless.
+retire(Pid, #pool{slots = Slots} = S) ->
+    case maps:take(Pid, Slots) of
+        {Slot, Remaining} ->
+            case Slot of
+                #waiter{from = From, offered = false} -> gen_server:reply(From, {error, unavailable});
+                _ -> ok
+            end,
+            cleanup(Slot),
+            exit(Pid, kill),
+            Delay = case Slot of {opening, _, Ms} -> Ms; _ -> 250 end,
+            erlang:send_after(Delay, self(), {connect, min(5000, Delay * 2)}),
+            {noreply, after_loss(S#pool{slots = Remaining})};
+        error -> {noreply, S}
+    end.
+
+after_loss(#pool{slots = Slots, waiting = Waiting, failure = Reason} = S) ->
+    case active(Slots) of
+        0 ->
+            lists:foreach(fun(#waiter{from = From} = W) ->
+                cleanup(W),
+                gen_server:reply(From, {error, Reason})
+            end, Waiting),
+            S#pool{waiting = []};
+        _ -> S
+    end.
+
+cleanup(idle) -> ok;
+cleanup(#waiter{ref = Ref, timer = Timer}) -> cleanup({Ref, Timer});
+cleanup({opening, Timer, _}) -> erlang:cancel_timer(Timer);
+cleanup({Ref, Timer}) ->
+    demonitor(Ref, [flush]),
+    erlang:cancel_timer(Timer).
+
+-doc false.
+handle_cast({decline, Pid, Ref}, #pool{slots = Slots} = S) ->
+    case Slots of
+        #{Pid := #waiter{ref = Ref}} -> {noreply, withdraw(Pid, Ref, S)};
+        #{Pid := {Ref, _}} -> {noreply, withdraw(Pid, Ref, S)};
+        _ -> {noreply, S}
+    end;
+handle_cast(_, S) -> {noreply, S}.
+
+-doc false.
+terminate(_, #pool{slots = Slots}) ->
+    [exit(P, kill) || P := _ <- Slots],
+    ok.

@@ -1,0 +1,37 @@
+-module(recordnotes_db).
+-export([models/0, options/0, open/0, setup/0, seed/1, assign/2]).
+
+models() -> [recordnotes_team, recordnotes_members].
+options() -> #{database => "data/development.sqlite3", models => models()}.
+
+open() ->
+    #{database := File} = options(),
+    zev_store:open(File, models()).
+
+setup() ->
+    #{database := File} = options(),
+    ok = filelib:ensure_dir(File),
+    {ok, Store} = open(),
+    try
+        ok = zev_store:migrate(Store),
+        zev_store:transaction(Store, fun seed/1)
+    after zev_store:close(Store) end.
+
+seed(Store) ->
+    case zev_store:all(Store, recordnotes_members, #{limit => 1}) of
+        {ok, [_]} -> ok;
+        {ok, []} ->
+            {ok, #{id := Team}} = zev_store:create(Store, recordnotes_team, #{name => ~"Engineering"}),
+            {ok, _} = zev_store:create(Store, recordnotes_members,
+                #{name => ~"Ada Lovelace", email => ~"ada@example.test", team_id => Team}),
+            Changes = [zev_model:change(recordnotes_members, #{name => Name}) ||
+                Name <- [~"Grace Hopper", ~"Katherine Johnson", ~"Margaret Hamilton", ~"Mary Jackson"]],
+            {ok, _} = zev_store:save_all(Store, Changes),
+            ok
+    end.
+
+assign(Ctx, Next) ->
+    case zev_pool:run(?MODULE, fun(Store) -> Next(Ctx#{store => Store}) end) of
+        {error, _} -> zev_http:text(503, ~"The directory is unavailable.");
+        Response -> Response
+    end.

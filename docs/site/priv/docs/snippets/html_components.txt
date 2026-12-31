@@ -1,0 +1,9 @@
+-module(html_notes_components).
+-include_lib("zev_html/include/zev_html.hrl").
+-export([card/1, details/1]).
+
+card(Note) ->
+    ?Article(#{class => ~"rounded border p-4"}, details(Note)).
+
+details(#{title := Title, body := Body}) ->
+    [?H3(Title), ?P(Body)].

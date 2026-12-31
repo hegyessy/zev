@@ -1,0 +1,2 @@
+bin/zev g resource book title:text --path /books --manual-database --no-route --dry-run
+bin/zev g resource book title:text --path /books --manual-database --no-route

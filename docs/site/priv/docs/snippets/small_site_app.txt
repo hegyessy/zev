@@ -1,0 +1,16 @@
+-module(homepage).
+-behaviour(zev_app).
+-export([routes/0, config/0]).
+
+routes() ->
+    Shared = #{fonts_url => unicode:characters_to_binary(os:getenv("FONTS_URL", ""))},
+    [
+        zev:get(~"/", ~"home", Shared#{
+            title => ~"Work history",
+            jobs => zev:json_file(homepage, ~"work-history.json")
+        }),
+        zev:get(~"/rsvp", ~"rsvp", Shared#{title => ~"Join us"})
+    ].
+
+config() ->
+    #{views => #{layout => ~"layouts/site"}, error_handler => #{404 => ~"404"}}.

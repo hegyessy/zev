@@ -1,0 +1,15 @@
+<h1>todo</h1>
+<dl>
+<dt>title</dt><dd>{{data.values.title}}</dd>
+<dt>completed</dt><dd>{{data.values.completed}}</dd>
+
+</dl>
+<p><a href="{{data.edit_url}}">Edit</a></p>
+<form method="post" action="{{data.action}}/delete">
+<input type="hidden" name="csrf" value="{{state.csrf}}">
+<input type="hidden" name="revision" value="{{data.revision}}">
+<p>Deleting cannot be undone.</p>
+<button type="submit">Delete this record</button>
+</form>
+
+<p><a href="/todos">Back to records</a></p>

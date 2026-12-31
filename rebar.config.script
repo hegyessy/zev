@@ -1,0 +1,8 @@
+%% The docs site uses the same standalone compiler and staged build entry point
+%% as generated apps. Its compiler and CSS output remain Git-ignored.
+Hooks = proplists:get_value(pre_hooks, CONFIG, []),
+WithHook = case os:getenv("ZEV_TAILWIND_SKIP") of
+    "1" -> Hooks;
+    _ -> Hooks ++ [{compile, "escript docs/site/bin/tailwind"}]
+end,
+[{pre_hooks, WithHook} | proplists:delete(pre_hooks, CONFIG)].

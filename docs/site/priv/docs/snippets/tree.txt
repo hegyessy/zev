@@ -1,0 +1,15 @@
+fieldnotes/
+  src/                 Erlang code: routes, page handlers, and app logic
+  priv/
+    views/             HTML templates
+      layouts/         Shared page HTML, such as the header and footer
+    static/            CSS, browser JavaScript, images, and fonts
+  test/                Automated checks for your app
+  .agents/skills/      Optional Codex project guidance
+  .claude/skills/      Optional Claude Code project guidance
+  bin/zev              This project's copy of the Ze'ev command
+  bin/zev.escript      Erlang entry point used by bin/zev
+  rebar.config         Library versions and build settings
+  rebar.lock           Exact downloaded versions; keep this in Git
+  .zev                 Project name used by Ze'ev
+  _build/              Downloaded libraries and built files; leave these alone

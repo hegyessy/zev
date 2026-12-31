@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Live activity · Ze’ev</title>
+<style>
+  * {box-sizing:border-box}
+  body {margin:0;background:#f6f7f8;color:#172635;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+  main {max-width:940px;margin:auto;padding:7vh 28px}
+  header,footer {display:flex;align-items:center;justify-content:space-between;gap:12px}
+  header {border-bottom:1px solid #d7dde2;padding-bottom:20px}
+  strong {display:flex;align-items:center;gap:10px;font-size:17px}
+  svg {background:#163647;border-radius:8px;padding:5px}
+  h1 {margin:32px 0 5px;font-size:36px;letter-spacing:-1.3px}
+  h2 {margin:32px 0 12px;font-size:19px;letter-spacing:-.35px}
+  p,footer,dt,th,header {color:#586976}
+  p {margin:0 0 20px}
+  header strong {color:#172635}
+  small {font-size:13px}
+  #state {display:flex;align-items:center;gap:8px;border-radius:18px;background:#e3eaf2;color:#38506a;font-weight:600;padding:5px 12px;font-size:13px}
+  #state:before {content:"";background:currentColor;border-radius:50%;width:8px;height:8px}
+  [data-state=Active] #state {background:#d7f3e9;color:#126653}
+  [data-state=Overloaded] #state {background:#ffecd0;color:#894309}
+  [data-state=Disconnected] #state {background:#fae2e2;color:#912828}
+  dl,table {width:100%;margin:0;background:white;border:1px solid #d7dde2;border-radius:12px;border-spacing:0;overflow:hidden}
+  dl {display:grid;grid-template-columns:repeat(4,1fr);padding:20px 0}
+  dl div {padding:0 22px}
+  dl div+div {border-left:1px solid #dfe5ea}
+  dt,th {font-size:13px;font-weight:500}
+  dd {font-size:28px;font-weight:600;letter-spacing:-.8px;margin:4px 0 0}
+  th,td {padding:14px 20px;text-align:right;border-top:1px solid #e4e8eb}
+  thead th {border:0}
+  :is(th,td):first-child {text-align:left}
+  tbody th {font-size:inherit;font-weight:600;color:inherit}
+  tr.hot {background:#fff5e5;color:#8a4000}
+  footer {flex-wrap:wrap;font-size:13px;margin-top:16px}
+  #hint {margin-top:18px;font-size:14px}
+  @media(max-width:700px) {
+    main {padding:24px 16px} h1 {font-size:28px;margin-top:24px}
+    dl {grid-template-columns:repeat(2,1fr);row-gap:18px;padding:16px 0}
+    dl div {padding:0 16px} dl div:nth-child(3) {border:0}
+    dd {font-size:24px} th,td {padding:12px 6px} th {font-size:12px}
+    th:first-child {padding-left:12px} td:last-child,th:last-child {padding-right:12px}
+    body {font-size:14px} footer {gap:4px} h2 {margin-top:24px}
+  }
+</style>
+<main>
+  <header>
+    <strong><svg width="30" height="30" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 12H6L9 4L12 16L15 9H18" stroke="#73ead5" stroke-width="2" stroke-linejoin="round" fill="none"/></svg>Ze’ev <small>Support desk</small></strong>
+    <span id="state" role="status">Connecting</span>
+  </header>
+  <h1>Live activity</h1>
+  <p id="summary">Waiting for the first sample.</p>
+  <dl>
+    <div><dt>Active streams</dt><dd id="streams">—</dd></div>
+    <div><dt>Live regions</dt><dd id="regions">—</dd></div>
+    <div><dt>Publishes / sec</dt><dd id="rate">—</dd></div>
+    <div><dt>Mean render</dt><dd id="render">—</dd></div>
+  </dl>
+  <h2>Component processes</h2>
+  <table aria-label="Totals by component">
+    <thead><tr><th>Region</th><th>Active</th><th>Memory</th><th>Queued</th><th>Change</th></tr></thead>
+    <tbody>
+      <tr id="search"><th>Search</th><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+      <tr id="report"><th>Report</th><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+    </tbody>
+  </table>
+  <p id="hint">Memory and queue depth are sampled by region. Change compares queues with the last sample. A dash means no data.</p>
+  <footer><span>Local only · Read-only</span><span id="window">Samples every second</span></footer>
+</main>
+<script>
+  // Opening a new terminal link in this tab can change only the fragment.
+  addEventListener('hashchange', () => location.reload());
+  const key = location.hash.slice(1);
+  history.replaceState(null, '', location.pathname);
+  const el = id => document.getElementById(id);
+  const set = (id, text) => el(id).textContent = text;
+  let previous;
+  function show(s, occupied = false) {
+    const active = s?.regions.search.count + s?.regions.report.count;
+    const overloaded = s && Object.values(s.regions).some(r => r.queue >= 8);
+    const state = occupied ? 'Unavailable' : !s ? 'Disconnected' : overloaded ? 'Overloaded' : active ? 'Active' : 'Idle';
+    document.body.dataset.state = state;
+    set('state', state);
+    set('summary', {
+      Unavailable: 'Another observer owns the counters. Retrying once a second.',
+      Idle: 'No connected regions. Open the support desk in another tab.',
+      Active: 'Watching the support desk on this machine.',
+      Overloaded: 'At least eight messages are waiting in one region. Check the highlighted row.',
+      Disconnected: key ? 'The local server is unavailable. Retrying once a second.' : 'Open the dashboard link printed in the terminal.'
+    }[state]);
+    set('streams', s?.streams ?? '—');
+    set('regions', s ? active : '—');
+    set('rate', s?.window ? (s.published * 1000 / s.window).toFixed(1) : '—');
+    set('render', s?.renders ? (s.us / s.renders / 1000).toFixed(1) + ' ms' : '—');
+    const pubs = s?.published === 1 ? ' publish' : ' publishes';
+    const renders = s?.renders === 1 ? ' render' : ' renders';
+    set('window', s?.window ? 'Node totals · ' + s.published + pubs + ' and ' + s.renders +
+      renders + ' in ' + (s.window / 1000).toFixed(2) + ' s' : s ? 'Collecting the first interval' : 'No current sample');
+    for (const id of ['search', 'report']) {
+      const row = el(id), r = s?.regions[id], last = previous?.regions[id];
+      row.classList.toggle('hot', r?.queue >= 8);
+      const diff = r && last ? r.queue - last.queue : null;
+      const data = [r?.count ?? '—', r?.count ? (r.bytes / 1024).toFixed(1) + ' KiB' : '—',
+        r?.count ? r.queue : '—', r?.count && diff !== null ? (diff > 0 ? '+' : '') + diff : '—'];
+      data.forEach((value, i) => row.cells[i + 1].textContent = value);
+    }
+    previous = s;
+  }
+  async function poll() {
+    if (!key) return show(null);
+    try {
+      const r = await fetch('/dashboard/sample', {headers:{'x-dashboard-key':key},
+        credentials:'omit', mode:'same-origin', redirect:'error', signal:AbortSignal.timeout(2000)});
+      if (r.status === 403) {
+        show(null);
+        set('summary', 'This link is no longer valid. Open the new dashboard link printed in the terminal.');
+        return;
+      }
+      show(r.ok ? await r.json() : null, r.status === 409);
+    } catch { show(null); }
+    setTimeout(poll, 1000);
+  }
+  poll();
+</script>
+</html>

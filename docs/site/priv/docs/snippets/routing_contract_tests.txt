@@ -1,0 +1,26 @@
+-module(fieldnotes_routing_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+routing_contract_test() ->
+    App = zev_web:compile([
+        {get, <<"/members/new">>, fun(_) -> zev_http:text(<<"new member">>) end},
+        {post, <<"/members/:id">>, fun(Ctx) -> zev_http:text(zev_http:param(<<"id">>, Ctx)) end},
+        {get, <<"/hello/:name">>, fun(Ctx) -> zev_http:text(zev_http:param(<<"name">>, Ctx)) end},
+        {get, <<"/members/new/edit">>, fun(_) -> zev_http:text(<<"edit">>) end},
+        {get, <<"/members/:id/history">>, fun(Ctx) -> zev_http:text(zev_http:param(<<"id">>, Ctx)) end}
+    ]),
+    Request = fun(Method, Path) -> zev_web:handle(App, zev_web:request(Method, Path)) end,
+    ?assertMatch(#{status := 200, body := <<"new member">>}, Request(get, <<"/members/new">>)),
+    ?assertMatch(#{status := 405, headers := #{<<"allow">> := <<"GET, HEAD, OPTIONS">>}},
+        Request(post, <<"/members/new">>)),
+    ?assertMatch(#{status := 200, body := <<"42">>}, Request(post, <<"/members/42">>)),
+    ?assertMatch(#{status := 200, body := <<"new">>}, Request(get, <<"/members/new/history">>)),
+    ?assertMatch(#{status := 200}, Request(head, <<"/members/new">>)),
+    ?assertMatch(#{status := 204}, Request(options, <<"/members/new">>)),
+    ?assertMatch(#{status := 404}, Request(get, <<"/members/new/">>)),
+    ?assertMatch(#{status := 200, body := <<"Ada Lovelace+">>},
+        Request(get, <<"/hello/Ada%20Lovelace+">>)),
+    ?assertMatch(#{status := 200, body := <<"%2F">>}, Request(get, <<"/hello/%252F">>)),
+    ?assertMatch(#{status := 400}, Request(get, <<"/hello/%2F">>)),
+    ?assertMatch(#{status := 400}, Request(get, <<"/hello/%2e%2e">>)),
+    ?assertMatch(#{status := 400}, Request(get, <<"/hello/%GG">>)).

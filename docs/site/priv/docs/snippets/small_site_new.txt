@@ -1,0 +1,2 @@
+zev new homepage --minimal
+cd homepage

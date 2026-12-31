@@ -1,0 +1,136 @@
+#!/usr/bin/env escript
+-mode(compile).
+
+main(Args) ->
+    Live = Args =:= ["live"],
+    Paths = case Live of
+        true -> filelib:wildcard("_build/default/lib/*/ebin");
+        false -> ["_build/default/lib/" ++ Lib ++ "/ebin" ||
+            Lib <- ["zev_channels","zev_websocket","cowboy","cowlib","ranch","zev_store","zev_sqlite","esqlite"]]
+    end,
+    ok = code:add_pathsa(Paths),
+    Dir = filename:join(os:getenv("TMPDIR","/tmp"), "channel-" ++ binary_to_list(token())),
+    ok = file:make_dir(Dir),
+    try
+        Extra = case Live of
+            true -> filelib:wildcard("experiments/commons/*.erl");
+            false -> ["experiments/commons/" ++ F ++ ".erl" || F <- ["board_card","board_store","world_map"]]
+        end,
+        lists:foreach(fun(File) ->
+            {ok, M, Beam} = compile:file(File, [binary, report, warnings_as_errors]),
+            {module, M} = code:load_binary(M, File, Beam)
+        end, Extra ++ filelib:wildcard("experiments/channels/*.erl")),
+        {ok,_} = application:ensure_all_started(zev_sqlite),
+        application:set_env(zev_channels, max_subscribers, 4096),
+        {ok,_} = application:ensure_all_started(zev_websocket),
+        File = filename:join(Dir, "board.sqlite"),
+        start(Live, File),
+        try
+            case Args of
+                ["cards", Count, Window] ->
+                    application:set_env(channels_probe, window, list_to_integer(Window)),
+                    Size = list_to_integer(Count),
+                    true = Size >= 6 andalso Size =< 160,
+                    [{ok,_} = board_store:edit(board_store, editor, {create, <<"Survey plot ", (integer_to_binary(I))/binary>>})
+                        || I <- lists:seq(7,Size)];
+                [] -> ok;
+                ["live"] -> ok
+            end,
+            serve(Live, File)
+        after
+            case Live of true -> zev:stop(commons); false -> gen_server:stop(board_store) end
+        end
+    after file:del_dir_r(Dir) end.
+
+token() -> binary:encode_hex(crypto:strong_rand_bytes(16)).
+
+start(false, File) ->
+    non_existing = code:which(zev_live),
+    non_existing = code:which(zev),
+    non_existing = code:which(zev_web),
+    non_existing = code:which(zev_html),
+    {ok,_} = world_map:start_link(),
+    {ok,_} = board_store:start_link(board_store, File, token());
+start(true, File) ->
+    {ok,_} = application:ensure_all_started(zev),
+    {ok,_} = application:ensure_all_started(zev_live),
+    application:set_env(commons, demo, false),
+    application:set_env(commons, data_dir, filename:dirname(File)),
+    {ok,_} = zev:start(commons).
+
+serve(Live, File) ->
+    Writer = token(), Reader = token(),
+    ets:new(tickets, [named_table, protected, {read_concurrency,true}]),
+    ets:insert(tickets, [{Writer,editor},{Reader,reader}]),
+    ets:new(participants, [named_table, public, {write_concurrency,true}]),
+    Dispatch = cowboy_router:compile([{'_', [{"/board", socket_probe, []}, {"/v1", socket_probe, []}]}]),
+    {ok,_} = cowboy:start_clear(probe, #{max_connections => 5000,
+        socket_opts => [{ip,{127,0,0,1}},{port,0},{send_timeout,3000},{send_timeout_close,true}]},
+        #{env => #{dispatch => Dispatch}}),
+    output(#{port => ranch:get_port(probe), writer => Writer, reader => Reader, denied => token()}),
+    Sampler = spawn_link(fun() -> sample(0,0) end),
+    try loop(Live, File, Reader, Sampler) after cowboy:stop_listener(probe) end.
+
+loop(Live, File, Reader, Sampler) ->
+    case io:get_line("") of
+        eof -> ok;
+        "stop\n" -> ok;
+        Request ->
+            Result = case Request of
+                "hold\n" -> ok = sys:suspend(board_store), #{ok => true};
+                "resume\n" -> ok = sys:resume(board_store), #{ok => true};
+                "watch\n" when Live ->
+                    {ok, Id} = room_probe:authenticate(Reader),
+                    {ok, Member, View} = zev_channels:join(room_probe, Id, ~"board", #{}),
+                    put(watcher, Member),
+                    View;
+                "next\n" when Live ->
+                    Member = get(watcher),
+                    receive
+                        {zev_channel, Member, {view, Ref, View}} ->
+                            ok = zev_channels:seen(Member, Ref),
+                            View
+                    after 5000 -> error(missing_erlang_update) end;
+                "leave\n" when Live ->
+                    ok = zev_channels:leave(erase(watcher)),
+                    #{ok => true};
+                "profile\n" -> timing_probe:start(Live);
+                "renders\n" when Live -> timing_probe:renders();
+                "report\n" -> timing_probe:finish();
+                "status\n" ->
+                    Sampler ! {status,self()},
+                    receive {sample, Peak, Bytes, Count} ->
+                        {V,_} = board_store:read(),
+                        Streams = case Live of
+                            false -> 0;
+                            true -> proplists:get_value(active,supervisor:count_children(zev_live_workers))
+                        end,
+                        (world_map:stats())#{subscribers => ets:info(zev_events,size), version => V,
+                            connections => Count, streams => Streams, peak_queue => Peak,
+                            vm_bytes => erlang:memory(total), peak_vm_bytes => Bytes}
+                    end;
+                "revoke\n" -> ets:delete(tickets, Reader), #{ok => true};
+                "restart\n" when not Live ->
+                    gen_server:stop(board_store),
+                    {ok,_} = board_store:start_link(board_store, File, token()),
+                    #{ok => true}
+            end,
+            output(Result),
+            loop(Live, File, Reader, Sampler)
+    end.
+
+sample(MaxQueue, MaxMem) ->
+    Request = receive {status, From} -> From after 20 -> none end,
+    {Queue, Connections} = lists:foldl(fun({Pid, Kind}, {Peak,N} = Acc) ->
+        case process_info(Pid, message_queue_len) of
+            undefined -> ets:delete(participants, Pid), Acc;
+            {_, Len} -> {max(Peak,Len), case Kind of socket -> N+1; _ -> N end}
+        end
+    end, {MaxQueue,0}, ets:tab2list(participants) ++
+        [{P, owner} || Name <- [board_store,world_map,zev_events,zev_events_pg],
+            P <- [whereis(Name)], is_pid(P)]),
+    Bytes = max(MaxMem, erlang:memory(total)),
+    case Request of none -> ok; _ -> Request ! {sample, Queue, Bytes, Connections} end,
+    sample(Queue,Bytes).
+
+output(Map) -> io:format("RESULT ~ts~n", [json:encode(Map)]).

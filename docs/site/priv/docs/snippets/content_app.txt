@@ -1,0 +1,18 @@
+-module(garden).
+-behaviour(zev_app).
+-export([routes/0, config/0]).
+
+routes() ->
+    [{get, <<"/about">>, zev_view:page(<<"about">>,
+        #{data => #{title => <<"About this garden">>}})},
+     {get, <<"/journal">>, zev_view:page(garden_articles_page)}]
+    ++ zev_content:routes(<<"/journal/:entry">>, #{engine => articles})
+    ++ zev_content:routes(<<"/notes/:name">>, #{engine => notes}).
+
+config() ->
+    #{views => #{layout => ~"layouts/site", engines => #{
+        articles => {zev_content, #{prefix => <<"articles/">>,
+            renderer => {zev_markdown, #{frontmatter => fun zev_frontmatter:parse/1}}}},
+        notes => {zev_content, #{prefix => <<"notes/">>,
+            renderer => {zev_mustache, #{}}}}
+    }}}.

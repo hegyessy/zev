@@ -1,0 +1,11 @@
+assign(#{state := #{user_id := UserId}} = Ctx, Next) ->
+    case zev_pool:run(ledger_db, fun(Db) ->
+        Store = zev_store:scope(Db, #{
+            category => #{owner_id => UserId},
+            entry => {through, category}
+        }),
+        Next(Ctx#{store => Store})
+    end) of
+        {error, _} -> zev_http:text(503, ~"Storage unavailable.");
+        Response -> Response
+    end.

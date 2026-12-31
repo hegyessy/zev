@@ -1,0 +1,8 @@
+{application, zev_docs, [
+    {description, "Ze'ev documentation website"},
+    {vsn, "0.11.0"},
+    {modules, []},
+    {registered, []},
+    {applications, [kernel, stdlib, zev, zev_markdown, zev_static]},
+    {mod, {zev_application, zev_docs}}
+]}.

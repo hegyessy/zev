@@ -1,0 +1,123 @@
+-module(tasknotes_accounts_page).
+-behaviour(zev_page).
+-export([get/1, post/1, render/1]).
+
+get(#{request := #{path := Path}} = Ctx) ->
+    case tasknotes_config:provider_auth() of
+        false -> unavailable_accounts();
+        true -> case Path of
+            ~"/register" -> page(register, <<>>, 200);
+            ~"/forgot-password" -> page(recover, <<>>, 200);
+            ~"/auth/callback" -> callback(Ctx);
+            ~"/reset-password" ->
+                case recovery(Ctx) of
+                    true -> page(reset, <<>>, 200);
+                    false -> clean_redirect(~"/forgot-password")
+                end
+        end
+    end.
+
+post(#{request := #{path := Path}, state := #{form := Fields}} = Ctx) ->
+    case tasknotes_config:provider_auth() of
+        false -> unavailable_accounts();
+        true -> case Path of
+            ~"/register" -> signup_form(Fields, Ctx);
+            ~"/forgot-password" -> recover(Fields, Ctx);
+            ~"/reset-password" -> reset(Fields, Ctx)
+        end
+    end.
+
+signup_form(Fields, Ctx) ->
+    Email = maps:get(~"email", Fields, <<>>),
+    Password = maps:get(~"password", Fields, <<>>),
+    case email(Email) andalso password(Password, Fields) of
+        false -> page(register, ~"Enter a valid email and matching passwords of at least 15 characters and at most 72 UTF-8 bytes.", 422);
+        true -> acknowledge(register, zev_supabase_web:sign_up(Email, Password, Ctx))
+    end.
+
+recover(Fields, Ctx) ->
+    Email = maps:get(~"email", Fields, <<>>),
+    case email(Email) of
+        false -> page(recover, ~"Enter a valid email address.", 422);
+        true -> acknowledge(recover, zev_supabase_web:recover(Email, Ctx))
+    end.
+
+%% Existing accounts and provider rejections have the same public response.
+acknowledge(Kind, {ok, SessionData}) ->
+    zev_session:renew(SessionData, acknowledgement(Kind));
+acknowledge(Kind, {error, rejected}) -> zev_session:renew(#{}, acknowledgement(Kind));
+acknowledge(Kind, {error, unavailable}) ->
+    page(Kind, ~"Account service is temporarily unavailable. Try again later.", 503).
+
+acknowledgement(register) ->
+    acknowledgement_page(register, ~"If registration can proceed, check your email and open its confirmation link in this browser.");
+acknowledgement(recover) ->
+    acknowledgement_page(recover, ~"If this account can recover its password, check your email and open its recovery link in this browser.").
+
+%% Renewal commits after rendering. A new GET obtains the rotated CSRF token;
+%% never show the old form token on this acknowledgement response.
+acknowledgement_page(Kind, Message) ->
+    {render, Data, Options} = page(Kind, Message, 200),
+    {render, Data#{show_form => false}, Options}.
+
+callback(Ctx) ->
+    maybe
+        {ok, #{~"code" := Code}} ?= zev_http:query(Ctx, #{max_bytes => 4096, max_fields => 1}),
+        true ?= is_binary(Code) andalso byte_size(Code) > 0,
+        {ok, Kind, Data} ?= zev_supabase_web:confirm(Code, Ctx),
+        {ok, Path} ?= maps:find(Kind, #{signup => ~"/todos", recovery => ~"/reset-password"}),
+        zev_session:renew(Data, clean_redirect(Path))
+    else
+        _ -> clean_redirect(~"/login")
+    end.
+
+reset(Fields, Ctx) ->
+    Password = maps:get(~"password", Fields, <<>>),
+    case recovery(Ctx) of
+        false -> clean_redirect(~"/forgot-password");
+        true -> case password(Password, Fields) of
+            false -> page(reset, ~"Enter matching passwords of at least 15 characters and at most 72 UTF-8 bytes.", 422);
+            true -> case zev_supabase_web:reset_password(Password, Ctx) of
+                ok -> zev_session:clear(clean_redirect(~"/login"));
+                {error, rejected} -> page(reset, ~"Choose a different password that meets this site's password rules.", 422);
+                {error, unauthorized} -> zev_session:clear(clean_redirect(~"/forgot-password"));
+                {error, unavailable} ->
+                    zev_session:clear(zev_supabase_web:account_response(zev_http:text(503,
+                        ~"Password change could not be confirmed. Request a new recovery email before trying again.")))
+            end
+        end
+    end.
+
+recovery(Ctx) ->
+    case zev_session:get(supabase_recovery, Ctx, undefined) of
+        Handle when is_binary(Handle), byte_size(Handle) =:= 64 -> true;
+        _ -> false
+    end.
+
+email(Value) when is_binary(Value), byte_size(Value) > 0, byte_size(Value) =< 320 ->
+    case unicode:characters_to_list(Value, utf8) of
+        Chars when is_list(Chars) ->
+            re:run(Value, ~S/^[^\s@]+@[^\s@]+\.[^\s@]+\z/, [unicode, {capture, none}]) =:= match;
+        _ -> false
+    end;
+email(_) -> false.
+
+password(Value, Fields) when is_binary(Value), byte_size(Value) =< 72 ->
+    Value =:= maps:get(~"password_confirmation", Fields, undefined) andalso
+        case unicode:characters_to_list(Value, utf8) of
+            Chars when is_list(Chars) -> length(Chars) >= 15;
+            _ -> false
+        end;
+password(_, _) -> false.
+
+page(Kind, Message, Status) ->
+    Data = case Kind of
+        register -> #{title => ~"Create an account", action => ~"/register", submit => ~"Register", email => true, password => true};
+        recover -> #{title => ~"Recover your password", action => ~"/forgot-password", submit => ~"Send recovery email", email => true, password => false};
+        reset -> #{title => ~"Choose a new password", action => ~"/reset-password", submit => ~"Change password", email => false, password => true}
+    end,
+    zev_supabase_web:account_response({render, Data#{message => Message, show_form => true}, #{status => Status}}).
+
+clean_redirect(Path) -> zev_supabase_web:account_response(zev_http:redirect(Path)).
+unavailable_accounts() -> zev_supabase_web:account_response(zev_http:text(404, ~"Account forms are unavailable.")).
+render(Ctx) -> zev_view:template(Ctx, ~"account").

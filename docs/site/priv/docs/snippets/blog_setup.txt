@@ -1,0 +1,7 @@
+bin/zev add content --dry-run
+bin/zev add content
+bin/zev generate blog posts --path /journal --dry-run
+bin/zev generate blog posts --path /journal
+bin/zev build
+bin/zev test
+bin/zev server --port 4000

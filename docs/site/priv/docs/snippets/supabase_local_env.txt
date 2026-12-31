@@ -1,0 +1,12 @@
+SUPABASE_URL=https://YOUR_PROJECT.supabase.co
+SUPABASE_SECRET_KEY=sb_secret_REPLACE_WITH_YOUR_SERVER_KEY
+AUTH_MODE=local
+APP_ORIGIN=http://127.0.0.1:8080
+DEVELOPMENT_HTTP=true
+LOCAL_ACCOUNT_DIR=data/development
+
+# Optional: retain sign-in across restarts. Stop the app, then run:
+# bin/zev supabase setup --sessions --apply --offline
+SESSION_STORE=memory
+# SESSION_STORE=mnesia
+# SESSION_DATA_DIR=data/sessions

@@ -1,0 +1,3 @@
+{ok, #{id := Id} = After} = Get().
+#{'__meta__' := #{revision := NewRev}} = After.
+{maps:get(active, Before), maps:get(active, After), Rev =/= NewRev}.

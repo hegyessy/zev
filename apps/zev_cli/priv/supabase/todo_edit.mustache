@@ -1,0 +1,12 @@
+<h1>Edit todo</h1>
+<p>{{data.message}}</p>
+<form method="post" action="{{data.action}}">
+<input type="hidden" name="csrf" value="{{state.csrf}}">
+<input type="hidden" name="revision" value="{{data.revision}}">
+<label>title <input name="title" value="{{data.values.title}}"></label>
+<label>completed <select name="completed"><option value="false"{{#data.selected.completed_false}} selected{{/data.selected.completed_false}}>false</option><option value="true"{{#data.selected.completed_true}} selected{{/data.selected.completed_true}}>true</option></select></label>
+
+<button type="submit">Save</button>
+</form>
+<p><a href="{{data.action}}">Open the latest record</a></p>
+<p><a href="/todos">Back to records</a></p>

@@ -1,0 +1,4 @@
+{ok, Store} = recordnotes_db:open().
+{ok, #{'__meta__' := #{revision := Rev}}} = recordnotes_members:profile(Store, 1).
+{ok, _} = recordnotes_members:rename(Store, 1, ~"Ada Byron", Rev).
+recordnotes_members:rename(Store, 1, ~"An older edit", Rev).

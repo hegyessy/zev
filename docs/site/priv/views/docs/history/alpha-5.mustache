@@ -1,0 +1,21 @@
+<div class="callout"><strong>Historical release: v0.1.0-alpha.5</strong><p>These notes describe this release at publication. For current setup and upgrade instructions, use <a href="/docs/release-history#upgrade">Upgrade an app</a>. Features added later on main do not change this release.</p></div>
+<p>This release adds collection search and Next/Previous pagination, simplifies the writable directory example, and includes the fixes from the codebase review. Existing public calls remain compatible. Optional libraries remain optional.</p>
+<h2 id="what-changes-in-practice">What changes in practice</h2>
+<ul><li>Search for part of a name or team label across the entire member collection. Combine it with an exact team filter, then page through the matching results. Changing the search or filter starts again on the first page.</li><li>Use <code>zev_data:page/3</code> for Next and Previous. Existing <code>query/3</code> calls retain their <code>has_more</code> result. Adapters own execution and explicitly reject features they cannot support; old adapters cannot silently ignore a new search option.</li><li>The standalone directory uses the public data, session, and CSRF libraries. It retains its routes, ordinary member maps, add-member form, layouts, 1,000-member capacity, reloads, and packaged release.</li><li>Query and form parsing share strict decoding. Duplicate literal GET routes are consistently rejected. Watcher paths, registry recovery, and CORS error handling are corrected, and browser setup is reused during resource refresh.</li><li>Release preparation now checks coordinated package versions, dependency pins, generated apps, and installation documentation.</li></ul>
+<p>The <a href="/docs/records#limits">data contract</a> explains text matching, cursor behavior, adapter opt-in, and execution limits with examples.</p>
+<h2 id="update-the-command">Update the command</h2>
+<p>Outside any app folder:</p>
+<div class="code-block terminal"><div class="code-label">Terminal</div><pre tabindex="0"><code>{{data.snippets.history_5_01}}</code></pre></div>
+<p>The version should be <code>0.1.0-alpha.5</code>. Inside an existing app, <code>zev</code> uses that app&#x27;s own CLI. Updating Homebrew does not update the app&#x27;s dependencies.</p>
+<h2 id="update-an-existing-app">Update an existing app</h2>
+<p>1. Stop its development server with <code>q().</code>.</p>
+<p>2. Change every Ze&#x27;ev dependency tag in <code>rebar.config</code> to <code>v0.1.0-alpha.5</code>.</p>
+<p>3. Run <code>rebar3 upgrade zev,zev_cli,zev_dev</code>. Include any optional Ze&#x27;ev packages</p>
+<p>declared in your <code>deps</code> in the comma-separated upgrade list.</p>
+<p>4. Run <code>bin/zev test</code>, save the config and lockfile in Git, and restart the app.</p>
+<p>New apps created with the updated command select alpha.5 automatically. Existing apps can upgrade without enabling sessions, data, or pagination. Mnesia pagination is enabled explicitly with a stable scope and secret key; existing store configurations and tables require no migration for that feature.</p>
+<h2 id="standalone-directory-changes">Standalone directory changes</h2>
+<p>The example is an undeployed teaching app. Its new default database folder is <code>data/directory/</code>; earlier <code>data/mnesia/</code> files remain untouched. Selecting old example tables fails clearly, with no automatic import or conversion. New members receive generated IDs; the seed profiles retain IDs <code>1</code> and <code>2</code>. Production import tooling and sequential-ID allocation were excluded during design review.</p>
+<p>Search and team filtering happen before selecting a 12-member page. The count shown is the number on that page. The form uses public session-bound CSRF with an explicit origin. Open forms survive resource refresh; refresh them after an app or VM restart. See <a href="/docs/release-history">example changes</a>.</p>
+<h2 id="current-limits">Current limits</h2>
+<p>Pagination reads live data on each request; it does not provide a snapshot across pages. Concurrent edits may change what later pages contain. Mnesia scans the bounded table; this release adds neither a search index nor full-text ranking. Relationship edits, database migrations, persistent sessions, and cross-resource transactions remain outside this release.</p>
