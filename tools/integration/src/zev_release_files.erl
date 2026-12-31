@@ -3,6 +3,8 @@
 -include_lib("kernel/include/file.hrl").
 -export([version_key/1, next_version/2, impact/1, slug/1, read_plan/1, prepare/2, formula/3]).
 
+-define(SITE, "https://hegyessy.github.io/zev-docs").
+
 version_key(V) ->
     Pattern = "\\A(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?\\z",
     case re:run(V, Pattern, [{capture, [1,2,3,4], binary}]) of
@@ -78,19 +80,17 @@ prepare(Root, V) ->
     replace(Changelog, Section, ["## Unreleased\n\n## ", V, "\n\n", Changes, "\n\n"]),
     Slug = slug(V), OldSlug = slug(Previous),
     Upgrade = ["From the app directory, run `bin/zev upgrade ", V,
-        " --dry-run`, then `bin/zev upgrade ", V, "`. The command updates all direct ",
-        "Ze’ev pins, resolves dependencies, and runs the app's tests. Review and commit ",
-        "`rebar.config`, `rebar.config.script` when present, and `rebar.lock`.\n\n",
-        "For the first upgrade from alpha.9 or an older project CLI, manually set every ",
-        "Ze’ev tag in both configuration files to `v", V, "`, including optional ",
-        "libraries such as `zev_tailwind`. Run `rebar3 upgrade` with all directly ",
-        "declared Ze’ev packages, then `bin/zev test`. Subsequent upgrades can use ",
-        "`bin/zev upgrade`. Updating Homebrew only upgrades the global CLI.\n\n",
-        "Apply release-specific configuration or data migration steps separately; ",
-        "restart development servers and rebuild packaged releases. Review the ",
-        "compatibility notes above and the ",
+        " --dry-run`, then `bin/zev upgrade ", V, "`. The command updates every direct ",
+        "Ze’ev package, refreshes the lockfile and runs the app's tests. Review and commit ",
+        "`rebar.config`, `rebar.config.script` when present, and `rebar.lock`. ",
+        "Updating Homebrew only upgrades the global CLI.\n\n",
+        "Apply any configuration or data steps described above, then restart ",
+        "development servers and rebuild packaged releases. See the ",
         "[upgrade guide](https://github.com/hegyessy/zev/blob/v", V, "/README.md#upgrade-an-app).\n"],
-    write(path(Root, ".release/notes.md"), ["# Ze'ev ", V, "\n\n", Changes, "\n\n## Upgrade\n\n", Upgrade]),
+    %% GitHub shows these notes outside the repository, where relative links break.
+    Notes = source_links(re:replace(Changes, ~B"\]\(docs/site/priv/views/docs/([a-z0-9-]+)\.md(#[^)]*)?\)",
+        ["](", ?SITE, "/docs/\\1/\\2)"], [global, {return, binary}]), V),
+    write(path(Root, ".release/notes.md"), ["# Ze'ev ", V, "\n\n", Notes, "\n\n## Upgrade\n\n", Upgrade]),
     write(path(Root, ".release/plan.json"), [json:format(#{schema => 1, version => V,
         previous_version => Previous, notes => <<".release/notes.md">>}), "\n"]),
     Page = path(Root, ["docs/site/priv/views/docs/history/", Slug, ".md"]),
@@ -99,14 +99,12 @@ prepare(Root, V) ->
     %% page lives under /docs and needs the corresponding site routes.
     PageLinks = re:replace(Changes, ~B"\]\(docs/site/priv/views/docs/([a-z0-9-]+)\.md(?=[#)])",
         ~B"](/docs/\1", [global, {return, binary}]),
-    %% Other repository files have no page, so link to the released source.
-    SiteChanges = re:replace(PageLinks, ~B"\]\((?![a-z]+:|[/#])",
-        ["](https://github.com/hegyessy/zev/blob/v", V, "/"], [global, {return, binary}]),
+    SiteChanges = source_links(PageLinks, V),
     write(Page, ["Release ", V, ".\n\n## Changes {#changes}\n\n", SiteChanges,
         "\n\n## Upgrade {#upgrade}\n\n", Upgrade]),
     write(path(Root, ["docs/releases/v", V, ".md"]), ["# Ze'ev ", V, "\n\n",
-        "[Release notes](http://localhost:8080/docs/release-", Slug, ") and ",
-        "[upgrade instructions](http://localhost:8080/docs/release-", Slug, "#upgrade) ",
+        "[Release notes](", ?SITE, "/docs/release-", Slug, "/) and ",
+        "[upgrade instructions](", ?SITE, "/docs/release-", Slug, "/#upgrade) ",
         "live in the documentation site.\n"]),
     Entry = ["        (entry(<<\"release-", Slug, "\">>, <<\"Release ", V, "\">>, <<\"Release history\">>,\n",
         "            <<\"Release changes and coordinated upgrade instructions.\">>,\n",
@@ -129,6 +127,11 @@ prepare(Root, V) ->
     replace(Map, OldLine, [OldLine, "\n| `releases/v", V,
         ".md` | App developers reading release notes | `/docs/release-", Slug, "` |"]),
     read_plan(Root).
+
+%% Other repository files have no page, so link to the released source.
+source_links(Text, V) ->
+    re:replace(Text, ~B"\]\((?![a-z]+:|[/#])",
+        ["](https://github.com/hegyessy/zev/blob/v", V, "/"], [global, {return, binary}]).
 
 formula(Root, V, Sha) ->
     Formula = path(Root, "Formula/zev.rb"),

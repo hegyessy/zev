@@ -40,7 +40,9 @@ preparation(_) -> fixture(fun(Root) ->
     Notes = read(filename:join(Root, ".release/notes.md")),
     [?assertNotEqual(nomatch, binary:match(Notes, Text)) || Text <-
         [~"A reviewed feature.", b(["bin/zev upgrade ", V, " --dry-run"]),
-         ~"first upgrade from alpha.9", ~"rebar.config.script", ~"zev_tailwind"]],
+         ~"rebar.config.script", ~"[HTML](https://hegyessy.github.io/zev-docs/docs/html/#limits)",
+         b(["[metrics](https://github.com/hegyessy/zev/blob/v", V, "/examples/metrics/README.md)"])]],
+    [?assertEqual(nomatch, binary:match(Notes, Text)) || Text <- [~"alpha.9", ~"localhost"]],
     [?assertEqual(Bytes, read(P)) || {P, Bytes} <- Protected],
     docs(Root),
     Page = filename:join(Root, unicode:characters_to_list(["docs/site/priv/views/docs/history/", zev_release_files:slug(V), ".md"])),
