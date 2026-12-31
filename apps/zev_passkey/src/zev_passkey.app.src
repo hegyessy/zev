@@ -1,5 +1,5 @@
 {application, zev_passkey, [
     {description, "Experimental passkey sign-in for session-based Ze'ev applications"},
-    {vsn, "0.11.0"}, {modules, []}, {registered, []},
+    {vsn, "0.11.1"}, {modules, []}, {registered, []},
     {applications, [kernel, stdlib, crypto, zev_webauthn, zev_session, zev_html]}
 ]}.

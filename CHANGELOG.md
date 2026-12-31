@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.1
+
 - **Ze'ev is open source.** Every package carries the [BSD 3-Clause
   license](LICENSE).
 

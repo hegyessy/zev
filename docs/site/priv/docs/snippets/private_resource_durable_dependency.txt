@@ -1,1 +1,1 @@
-{zev_session_mnesia, "~> 0.11.0"}
+{zev_session_mnesia, "~> 0.11.1"}

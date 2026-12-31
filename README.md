@@ -232,7 +232,7 @@ See [CLI diagnostics](https://hegyessy.github.io/zev-docs/docs/cli/) for what it
 
 ## Upgrade an app
 
-Read the [0.11.0 release notes](https://hegyessy.github.io/zev-docs/docs/release-0-11-0/)
+Read the [0.11.1 release notes](https://hegyessy.github.io/zev-docs/docs/release-0-11-1/)
 before changing dependencies. Check for removed packages and any steps
 needed to preserve application data.
 
@@ -489,7 +489,7 @@ You need the [tools](#scaffold-an-application) listed above.
 
    ```erlang
    {deps, [
-       {zev_router, "~> 0.11.0"}
+       {zev_router, "~> 0.11.1"}
    ]}.
    ```
 

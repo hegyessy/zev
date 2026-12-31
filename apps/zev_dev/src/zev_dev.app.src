@@ -1,6 +1,6 @@
 {application, zev_dev, [
     {description, "Opt-in development watcher for Ze'ev applications"},
-    {vsn, "0.11.0"}, {modules, []}, {registered, [zev_dev_sup]},
+    {vsn, "0.11.1"}, {modules, []}, {registered, [zev_dev_sup]},
     {applications, [kernel, stdlib, crypto, zev, zev_files, zev_http]},
     {mod, {zev_dev_app, []}}
 ]}.
