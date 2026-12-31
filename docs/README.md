@@ -63,6 +63,7 @@ documents outside that catalog.
 | `releases/v0.9.0.md` | App developers reading release notes | `/docs/release-0-9-0` |
 | `releases/v0.10.0.md` | App developers reading release notes | `/docs/release-0-10-0` |
 | `releases/v0.11.0.md` | App developers reading release notes | `/docs/release-0-11-0` |
+| `releases/v0.11.1.md` | App developers reading release notes | `/docs/release-0-11-1` |
 | `design/server-sent-events.md` | Contributors | Experimental SSE API, user scenario, contract and deployment limits |
 | `design/framework-conventions.md` | Contributors | Option errors, configuration and transport boundaries, and deliberate deferrals |
 | `design/html.md` | Contributors | HTML composition, compiler diagnostics, tree and serializer contracts, and integration boundaries |

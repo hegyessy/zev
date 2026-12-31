@@ -1,5 +1,5 @@
 {application, zev_webauthn, [
     {description, "Experimental passkey (WebAuthn) checks with no web or storage dependencies"},
-    {vsn, "0.11.0"}, {modules, []}, {registered, []},
+    {vsn, "0.11.1"}, {modules, []}, {registered, []},
     {applications, [kernel, stdlib, crypto]}
 ]}.

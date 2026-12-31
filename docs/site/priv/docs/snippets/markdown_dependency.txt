@@ -1,1 +1,1 @@
-{zev_markdown, "~> 0.11.0"}
+{zev_markdown, "~> 0.11.1"}
