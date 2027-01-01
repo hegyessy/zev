@@ -272,6 +272,21 @@ stopped_notifier_is_not_a_callback_failure_test() ->
     ?assertEqual({error, unavailable}, Result),
     ?assertEqual([], channel_events(Events)).
 
+%% What an operator reads from a running membership and from the notifier
+%% behind it: no identity, topic, parameter or application state.
+status_shows_no_membership_test() ->
+    setup(),
+    Identity = identity(#{options => #{topics => [?TOPIC]}}),
+    {ok, Pid, _} = zev_channels:join(?FAULTY, Identity, ?TOPIC, #{param => ?PARAM}),
+    try
+        ?assertMatch({status, Pid, {module, gen_server}, _}, sys:get_status(Pid)),
+        assert_private(sys:get_status(Pid)),
+        assert_private(sys:get_status(zev_events))
+    after
+        zev_channels:leave(Pid),
+        down(Pid)
+    end.
+
 %% Each mistake in the init/3 options, with the key and reason it is logged under.
 invalid_options() ->
     [{#{topic => [board]}, options, {unknown_keys, [topic]}},

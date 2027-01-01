@@ -367,5 +367,8 @@ read(Kind, S = #{mod := Mod, flag := Flag, state := State}) ->
             {noreply, S#{state := Next, credit := {Ref, Start}, dirty := false}}
     end.
 
+%% Status and terminate reports show no field of this process. It is not also
+%% marked sensitive: that would stop call tracing of the application's
+%% callbacks, which run here.
 -doc false.
 format_status(Status) -> maps:map(fun(_, _) -> redacted end, Status).
