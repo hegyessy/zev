@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.0
+
 - Use `zev_libsql` to [store records on a libSQL server](docs/site/priv/views/docs/adapters.md)
   with Ze'ev models, migrations, transactions and revision checks. The
   optional adapter uses Hrana 3 over HTTP without a native SQLite driver.

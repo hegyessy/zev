@@ -1,9 +1,9 @@
 {deps, [
-    {zev, "~> 0.12.0"},
-    {zev_cli, "~> 0.12.0"},
-    {zev_dev, "~> 0.12.0"},
-    {zev_store, "~> 0.12.0"},
-    {zev_postgres, "~> 0.12.0"},
-    {zev_session, "~> 0.12.0"},
-    {zev_csrf, "~> 0.12.0"}
+    {zev, "~> 0.13.0"},
+    {zev_cli, "~> 0.13.0"},
+    {zev_dev, "~> 0.13.0"},
+    {zev_store, "~> 0.13.0"},
+    {zev_postgres, "~> 0.13.0"},
+    {zev_session, "~> 0.13.0"},
+    {zev_csrf, "~> 0.13.0"}
 ]}.
