@@ -62,6 +62,30 @@
   exception class. Clients still receive `forbidden` or close code 1008, and
   the log never includes the token, identity, reason or stack trace.
 
+- **A broken channel callback says so in the log.** When `authorize/3`,
+  `init/3`, `view/1` or `handle_request/2` raised or returned the wrong shape,
+  the membership ended or the join answered `unavailable` with no log line.
+  Channels now log one error naming the callback and the exception class, never
+  the reason, arguments or state. The map `init/3` returns is checked: an
+  unknown key such as `topic` for `topics`, or a wrongly shaped `topics`,
+  `window` or `signal`, used to join and never update; it now fails the join
+  with `unavailable` and logs the key.
+
+- **`zev_channels:request/3` tells a refused command from one that ran.** It
+  returned `{error, forbidden}` both when `authorize/3` refused a command and
+  when the command committed and then lost view access. The second case is now
+  `{error, revoked}`, so `forbidden` always means the command did not run. Code
+  that matched `forbidden` to detect a revoked membership must also match
+  `revoked`. WebSocket clients see no change.
+
+- **An idle Live stream asks the session store for less.** Each open stream
+  loaded its session four times a second plus once per component; it now loads
+  once a second plus once per component, and the
+  [Live guide](docs/site/priv/views/docs/live-components.md) states the cost.
+  Expiry, sign-out and renewal end a stream as quickly as before. For every
+  server-sent event stream, an `authorize` function is now called once, not
+  twice, on a heartbeat whose snapshot the client already holds.
+
 - **Malformed header bytes are the client's error.** A `content-type` or
   `access-control-request-headers` value containing bytes that are not valid
   UTF-8 used to produce a logged 500. `zev_http:form/1` now returns
