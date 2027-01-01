@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep JSON documents in SurrealDB with the optional `zev_surrealdb` package.
+  Replacing or deleting a document checks the revision you read, so a stale
+  editor can reload the latest changes before trying again.
+
 ## 0.11.1
 
 - **Ze'ev is open source.** Every package carries the [BSD 3-Clause
