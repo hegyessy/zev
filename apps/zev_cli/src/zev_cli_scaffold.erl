@@ -186,8 +186,10 @@ existing_app_name(Name) ->
         false -> fail("The .zev app name must be a snake_case Erlang identifier (max 64 characters).")
     end.
 
+%% End with \z, not $: $ also matches before a final newline, which a script
+%% passes on when it does not trim another command's output.
 valid_identifier(Name) ->
-    case re:run(Name, "^[a-z][a-z0-9_]*$", [{capture, none}]) of
+    case re:run(Name, ~S"^[a-z][a-z0-9_]*\z", [{capture, none}]) of
         match ->
             %% Reject Erlang keywords such as receive/end, without evaluating code.
             case erl_scan:string(Name ++ ".") of {ok, [{atom, _, _}, {dot, _}], _} -> true; _ -> false end;
@@ -208,7 +210,7 @@ route_path([$/ | Tail] = Path) ->
     Valid = lists:all(fun
         ([$: | P]) -> valid_identifier(P);
         (P) -> P =/= "." andalso P =/= ".." andalso
-            re:run(P, "^[a-zA-Z0-9_.-]+$", [{capture, none}]) =:= match
+            re:run(P, ~S"^[a-zA-Z0-9_.-]+\z", [{capture, none}]) =:= match
     end, Parts),
     case Valid andalso length(Path) =< 1024 andalso length(Params) =:= length(lists:usort(Params)) of
         true -> ok;

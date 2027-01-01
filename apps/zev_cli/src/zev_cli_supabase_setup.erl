@@ -55,7 +55,7 @@ plan(Root, Options, Environment) ->
 
 project_ref(URL) ->
     %% Exact hosted URL only: never send setup authority to a supplied endpoint.
-    case re:run(URL, ~S"^https://([a-z0-9]{20})\.supabase\.co/?$",
+    case re:run(URL, ~S"^https://([a-z0-9]{20})\.supabase\.co/?\z",
             [{capture, [1], list}]) of
         {match, [Ref]} -> Ref;
         _ -> fail("Set SUPABASE_URL to https://PROJECT_REF.supabase.co in .env or the host environment. Custom domains and local providers need their own SQL workflow.")

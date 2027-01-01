@@ -44,6 +44,14 @@ url_and_origin_test() -> with_schema(fun(Root) ->
         Origin <- ["https://example.com", "https://example.com:65535", "http://[::1]:8080"]]
 end).
 
+%% The project reference is read out of this URL and handed to the Supabase CLI.
+url_ending_in_a_newline_test() -> with_schema(fun(Root) ->
+    [?assertThrow({cli_error, _}, zev_cli_supabase_setup:plan(Root,
+        #{}, (environment())#{"SUPABASE_URL" => URL})) || URL <- [url() ++ "\n", url() ++ "/\n"]],
+    ?assertEqual(ref(), maps:get(project_ref,
+        zev_cli_supabase_setup:plan(Root, #{}, (environment())#{"SUPABASE_URL" => url() ++ "/"})))
+end).
+
 apply_arguments_test() -> with_schema(fun(Root) ->
     P = zev_cli_supabase_setup:plan(Root, #{}, environment()),
     erase(setup_commands),

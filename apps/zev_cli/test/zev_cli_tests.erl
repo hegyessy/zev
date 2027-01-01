@@ -206,6 +206,23 @@ names_test() ->
          "cowboy", "ranch", "lists", "erlang", "stdlib", lists:duplicate(65, $a)]),
     ?assertEqual(ok, zev_cli_scaffold:app_name("cli_example_123")).
 
+%% A script that does not trim another command's output passes a final newline
+%% on. Such a name would become part of a file name and of the app module.
+name_ending_in_a_newline_test() -> with_project(fun(Root) ->
+    ?assertThrow({cli_error, _}, zev_cli_scaffold:new(bundle(), filename:dirname(Root), "other_app\n")),
+    ?assertThrow({cli_error, _}, zev_cli_scaffold:existing_app_name("cli_example\n")),
+    Source = read(Root, "src/cli_example.erl"),
+    ?assertThrow({cli_error, _}, zev_cli_scaffold:page(bundle(), Root, "cli_example", "about\n", #{})),
+    ?assertThrow({cli_error, _}, zev_cli_scaffold:page(bundle(), Root, "cli_example", "members/show\n", #{})),
+    ?assertEqual(Source, read(Root, "src/cli_example.erl"))
+end).
+
+route_path_ending_in_a_newline_test() -> with_project(fun(Root) ->
+    [?assertThrow({cli_error, _}, zev_cli_scaffold:page(bundle(), Root, "cli_example", "about", #{path => Path})) ||
+        Path <- ["/about\n", "/members/:id\n", "/a.b-c\n"]],
+    ?assertEqual(ok, zev_cli_scaffold:route_path("/a.b-c/:id"))
+end).
+
 new_project_and_preview_test() ->
     with_dir(fun(Dir) ->
         {Root, Plan} = zev_cli_scaffold:new(bundle(), Dir, "cli_example"),
