@@ -705,3 +705,50 @@ stalled_compiler(Root, Temp) ->
     after
         os:putenv("PATH", Path)
     end.
+
+reload_failures_test_() ->
+    {timeout, 50, fun() -> watched_fixture(fun reload_failures/2) end}.
+
+reload_failures(Root, Temp) ->
+    Path = os:getenv("PATH"),
+    Source = filename:join(Root, "src/zev_dev_onload_probe.erl"),
+    Bin = filename:join(Temp, "bin"),
+    Exe = filename:join(Bin, "rebar3"),
+    ok = filelib:ensure_dir(Exe),
+    {ok, Watcher} = zev_dev:start(zev_dev_fixture, Root, #{browser_reload => false}),
+    Original = whereis(zev_dev_fixture),
+    try
+        true = os:putenv("PATH", Bin),
+        ok = file:write_file(Source, ~"first"),
+        await_status(compile_error, 300),
+        ?assertEqual(Original, whereis(zev_dev_fixture)),
+        %% Simulate a successful build followed by a bad application setting.
+        ok = file:write_file(Exe, ~"#!/bin/sh\nexit 0\n"),
+        ok = file:change_mode(Exe, 8#755),
+        ok = application:unset_env(zev_dev, fixture_directory),
+        ok = file:write_file(Source, ~"second"),
+        await_status(startup_error, 300),
+        ?assertEqual(undefined, whereis(zev_dev_fixture)),
+        ok = application:set_env(zev_dev, fixture_directory, {Root, list}),
+        ok = file:write_file(Source, ~"third"),
+        await_status(ready, 300),
+        ?assert(is_pid(whereis(zev_dev_fixture))),
+        ?assertNotEqual(Original, whereis(zev_dev_fixture)),
+        %% Modules with on_load cannot participate in code:atomic_load/1.
+        %% Finish the fake build before a poll can observe the source edit.
+        Probe = filename:join(Temp, filename:basename(Source)),
+        ok = file:write_file(Probe, ~"""
+            -module(zev_dev_onload_probe).
+            -on_load(init/0).
+            init() -> ok.
+            """),
+        {ok, zev_dev_onload_probe} = compile:file(Probe, [{outdir, filename:join(Root, "ebin")}]),
+        ok = file:rename(Probe, Source),
+        await_status(restart_required, 300),
+        ?assertEqual(false, code:is_loaded(zev_dev_onload_probe)),
+        ?assert(is_pid(whereis(zev_dev_fixture))),
+        ?assertEqual(Watcher, watcher())
+    after
+        os:putenv("PATH", Path),
+        application:set_env(zev_dev, fixture_directory, {Root, list})
+    end.
