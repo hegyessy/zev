@@ -115,7 +115,7 @@ malformed_configuration_is_value_free_test() ->
         {#{middleware => [Secret]}, config, middleware, expected_middleware_list},
         {#{views => #{directory => #{secret => Secret}}}, views, directory, expected_path},
         {#{views => #{engines => #{custom => {Secret, #{}}}}},
-            engines, custom, expected_renderer_registration},
+            views, engines, expected_renderer_registration},
         {#{static => Secret}, static, options, expected_map}],
     [try zev:config(zev_test_hello_app, Options) of _ -> error(expected_exception)
      catch error:Reason:Stack ->
@@ -129,7 +129,7 @@ invalid_configuration_test() ->
     ?assertError({invalid_option, config, port, {expected_integer_range, 0, 65535}}, zev:config(zev_test_hello_app, #{port => -1})),
     ?assertError({invalid_option, config, ip, expected_ip_tuple}, zev:config(zev_test_hello_app, #{ip => localhost})),
     ?assertError({invalid_option, config, engines, expected_map}, zev:config(zev_test_hello_app, #{views => #{engines => []}})),
-    [?assertError({invalid_option, config, static_prefix, expected_path_prefix},
+    [?assertError({invalid_option, static, prefix, expected_path_prefix},
         zev:config(zev_test_hello_app, #{static => #{prefix => Prefix}}))
         || Prefix <- [~"/", ~"/assets\n"]],
     ?assertError({invalid_option, config, cors, expected_map_or_false}, zev:config(zev_test_hello_app, #{cors => []})),

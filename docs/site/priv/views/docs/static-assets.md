@@ -1,5 +1,7 @@
 A static asset is a file the browser asks for as it is: a stylesheet, a script, an image, a font. Put it under `priv/static/` and Ze'ev serves it. There is nothing to register.
 
+File extensions are matched without regard to case. For example, `PHOTO.JPG` is served as JPEG, `.htm` as HTML, and `.csv` as CSV. Use an external file server for large media and byte ranges.
+
 ## Add it {#add}
 
 Start in `fieldnotes/` from [Your first app](/docs/getting-started) with the server stopped. The file `priv/static/site.css` is served at `/static/site.css`, and subfolders keep their names. Create `priv/static/images/` and save this notebook image there.

@@ -17,6 +17,8 @@ Both greetings use `priv/views/hello.mustache`. In `/hello/:name`, `:name` captu
 | `zev:get(Path, Template, Load)` | `/hello/Ada` says “Hello, Ada.” Ze'ev calls `Load(Ctx)` after middleware on each request. Return a map. |
 | `zev:get(Path, Handler)` | The handler returns a response. The home page uses a [page module](/docs/views#module). The health check returns JSON. |
 
+For routes that change state, use `zev:post/2`, `zev:put/2`, `zev:patch/2` or `zev:delete/2`. Each accepts a binary path and a handler that takes one request context. Use [browser middleware](/docs/sessions) for session-backed forms.
+
 A fixed map is built when `routes/0` runs, even during inspection. Put database lookups inside the callback. A template can also read `{{params.name}}` [without a callback](/docs/small-sites#another).
 
 Create the health handler in `src/fieldnotes_api.erl`.

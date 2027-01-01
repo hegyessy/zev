@@ -22,8 +22,8 @@ end}]),
 -export([compile/1, compile/2, compile/3, group/2, routes/1, handle/2, request/2, request/3]).
 -export_type([app/0, route/0]).
 
--doc "Opaque compiled handler reusable in-process or by HTTP listeners.".
--opaque app() :: zev_http:handler().
+-doc "A compiled HTTP handler. Resource middleware may wrap it before passing it to a listener.".
+-type app() :: zev_http:handler().
 -doc "Route declaration with optional route middleware.".
 -type route() :: {atom() | binary(), binary(), zev_http:handler()} |
     {atom() | binary(), binary(), [zev_http:middleware()], zev_http:handler()}.

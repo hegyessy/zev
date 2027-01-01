@@ -16,7 +16,7 @@ without starting processes. Smaller `zev_*` libraries remain independently usabl
 -compile(warn_missing_doc).
 -export([start/1, start/2, stop/1, port/1, child_spec/1, child_spec/2,
          compile/1, compile/2, export/3, routes/1, routes/2, config/1, config/2,
-         reload_resources/1, browser/0, browser/1, get/2, get/3, post/2, json_file/2,
+         reload_resources/1, browser/0, browser/1, get/2, get/3, post/2, put/2, patch/2, delete/2, json_file/2,
          render/2, render/3, render/4, html/2, html/3, fragment/1]).
 
 -doc """
@@ -36,8 +36,8 @@ Mix these forms in a route list or pass the list to
 `zev_web:compile/1`. See `get/3` for template data.
 """.
 -spec get(binary(), binary() | zev_http:handler()) -> zev_web:route().
-get(Path, Name) when is_binary(Name) -> get(Path, zev_view:page(Name));
-get(Path, Handler) when is_function(Handler, 1) -> {get, Path, Handler}.
+get(Path, Name) when is_binary(Path), is_binary(Name) -> get(Path, zev_view:page(Name));
+get(Path, Handler) when is_binary(Path), is_function(Handler, 1) -> {get, Path, Handler}.
 
 -doc """
 Declares a GET route that renders a template in the configured layout.
@@ -54,9 +54,9 @@ full context after middleware. A non-map result is a rendering error.
 For other statuses or headers use a response handler with `get/2`.
 """.
 -spec get(binary(), binary(), map() | fun((zev_http:context()) -> map())) -> zev_web:route().
-get(Path, Name, Data) when is_binary(Name), is_map(Data) ->
+get(Path, Name, Data) when is_binary(Path), is_binary(Name), is_map(Data) ->
     {get, Path, zev_view:page(Name, #{data => Data})};
-get(Path, Name, Load) when is_binary(Name), is_function(Load, 1) ->
+get(Path, Name, Load) when is_binary(Path), is_binary(Name), is_function(Load, 1) ->
     get(Path, fun(Ctx) -> render(Ctx, Name, Load(Ctx)) end).
 
 -doc """
@@ -68,6 +68,18 @@ apply session and CSRF middleware.
 """.
 -spec post(binary(), zev_http:handler()) -> zev_web:route().
 post(Path, Handler) when is_binary(Path), is_function(Handler, 1) -> {post, Path, Handler}.
+
+-doc "Declares a PUT handler with the same contract as `post/2`.".
+-spec put(binary(), zev_http:handler()) -> zev_web:route().
+put(Path, Handler) when is_binary(Path), is_function(Handler, 1) -> {put, Path, Handler}.
+
+-doc "Declares a PATCH handler with the same contract as `post/2`.".
+-spec patch(binary(), zev_http:handler()) -> zev_web:route().
+patch(Path, Handler) when is_binary(Path), is_function(Handler, 1) -> {patch, Path, Handler}.
+
+-doc "Declares a DELETE handler with the same contract as `post/2`.".
+-spec delete(binary(), zev_http:handler()) -> zev_web:route().
+delete(Path, Handler) when is_binary(Path), is_function(Handler, 1) -> {delete, Path, Handler}.
 
 -doc """
 Returns a 200 HTML response for a named template in the configured layout.
@@ -169,6 +181,7 @@ read_json(App, Name, Path) ->
 
 %% Apply to selected browser routes; settings live in config/0 under sessions.
 -doc "Returns browser middleware with text error responses; equivalent to `browser(#{})`.".
+-spec browser() -> zev_http:middleware().
 browser() -> browser(#{}).
 -doc """
 Returns session/CSRF middleware for a route's middleware list.
@@ -182,6 +195,7 @@ Set `sessions.origin => development` for local `zev server` development; the
 origin follows the actual loopback listener. See `config/2` for explicit origins
 and packaged startup.
 """.
+-spec browser(#{errors => text | json}) -> zev_http:middleware().
 browser(Options) -> zev_browser:middleware(Options).
 
 -doc "Starts a site with its configured settings; equivalent to `start(Module, #{})`.".

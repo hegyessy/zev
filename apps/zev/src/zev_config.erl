@@ -182,7 +182,7 @@ validate_views(Views) ->
             {Module, Options} -> is_atom(Alias) andalso is_atom(Module) andalso is_map(Options);
             _ -> false
         end,
-        zev_options:require(Valid, engines, Alias, expected_renderer_registration)
+        zev_options:require(Valid, views, engines, expected_renderer_registration)
     end, Engines).
 
 validate_static(false) -> ok;
@@ -196,15 +196,17 @@ validate_static(Static) ->
                 (is_binary(PublicDirectory) andalso byte_size(PublicDirectory) > 0),
                 static, public_directory, expected_path_or_false)
     end,
-    require(is_boolean(maps:get(compress, Static)), compress, expected_boolean),
+    zev_options:require(is_boolean(maps:get(compress, Static)), static, compress, expected_boolean),
     Included = maps:get(include, Static),
     zev_options:require(is_list(Included) andalso
         lists:all(fun(Fun) -> is_function(Fun, 0) end, Included),
         static, include, expected_asset_function_list),
-    integer_range(max_bytes, maps:get(max_bytes, Static), 0, infinity),
+    Max = maps:get(max_bytes, Static),
+    zev_options:require(is_integer(Max) andalso Max >= 0,
+        static, max_bytes, {expected_integer_range, 0, infinity}),
     Prefix = maps:get(prefix, Static),
-    require(is_binary(Prefix) andalso
-        re:run(Prefix, ~B"^(/[a-zA-Z0-9_-]+)+\z", [{capture, none}]) =:= match, static_prefix, expected_path_prefix).
+    zev_options:require(is_binary(Prefix) andalso
+        re:run(Prefix, ~B"^(/[a-zA-Z0-9_-]+)+\z", [{capture, none}]) =:= match, static, prefix, expected_path_prefix).
 
 directory(Scope, Path) ->
     zev_options:require((is_list(Path) andalso Path =/= []) orelse

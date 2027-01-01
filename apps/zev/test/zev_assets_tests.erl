@@ -2,6 +2,17 @@
 -include_lib("eunit/include/eunit.hrl").
 -include_lib("kernel/include/file.hrl").
 
+asset_extensions_test() -> with_files(fun(Dir, _) ->
+    Types = [{~"PHOTO.JPG", ~"image/jpeg"}, {~"page.htm", ~"text/html; charset=utf-8"},
+        {~"data.Csv", ~"text/csv; charset=utf-8"}, {~"x.xyz", ~"application/octet-stream"}],
+    [ok = file:write_file(filename:join(Dir, Name), ~"sample") || {Name, _} <- Types],
+    App = zev_web:compile(zev_assets:routes(#{directory => Dir, prefix => ~"/assets", max_bytes => 10000})),
+    [?assertMatch(#{headers := #{~"content-type" := Type}},
+        root_get(App, <<"/assets/", Name/binary>>, #{})) || {Name, Type} <- Types],
+    ?assertError({invalid_option, static, max_bytes, {expected_integer_range, 0, infinity}},
+        zev:config(zev_test_hello_app, #{static => #{max_bytes => -1}}))
+end).
+
 included_assets_test() -> with_files(fun(Dir, Css) ->
     Script = binary:copy(~"console.log('ready');\n", 100),
     Include = [fun() -> #{~"zev-live.js" => Script} end],
@@ -250,7 +261,7 @@ budget_and_opt_out_test() ->
         ok = file:write_file(filename:join(Dir, "z.txt"), <<"tail">>),
         Limited = app(Dir, #{max_bytes => RawSize + 4}),
         ?assertMatch(#{body := Body}, get(Limited, #{<<"accept-encoding">> => <<"gzip">>})),
-        ?assertError({invalid_option, config, compress, expected_boolean}, zev:config(zev_test_hello_app, #{static => #{compress => gzip}})),
+        ?assertError({invalid_option, static, compress, expected_boolean}, zev:config(zev_test_hello_app, #{static => #{compress => gzip}})),
         Disabled = zev:compile(zev_test_hello_app, #{views => false, static => false}),
         ?assertMatch(#{status := 404}, get(Disabled, #{}))
     end).

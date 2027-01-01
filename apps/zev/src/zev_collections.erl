@@ -13,7 +13,7 @@ validate(Collections, Views) ->
         zev_options:require(is_atom(Alias), content, alias, expected_atom),
         #{engine := Default, engines := Engines} = Views,
         zev_options:require(Alias =/= mustache andalso Alias =/= Default andalso
-            not maps:is_key(Alias, Engines), content, Alias, renderer_alias_conflict),
+            not maps:is_key(Alias, Engines), content, alias, renderer_alias_conflict),
         zev_options:allowed(Options, [directory, path, index, layout, layouts, max_asset_bytes], content),
         _ = relative_parts(zev_options:required(Options, directory, content)),
         Path = zev_options:required(Options, path, content),

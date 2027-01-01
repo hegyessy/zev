@@ -24,8 +24,8 @@ error_templates_test() ->
         body := ~"Internal Server Error"}, request(App, get, ~"/crash")),
     ?assertMatch(#{status := 404, headers := #{~"content-type" := ~"application/json"}},
         request(App, get, ~"/json")),
-    Broken = compile(#{error_handler => #{404 => ~"missing"}}),
-    ?assertMatch(#{status := 404, body := ~"Not Found"}, request(Broken, get, ~"/absent")).
+    ?assertError({unknown_template, ~"missing"}, compile(#{error_handler => #{404 => ~"missing"}})),
+    ?assertError({unknown_template, ~"missing"}, compile(#{views => #{layout => ~"missing"}})).
 
 invalid_error_templates_test() ->
     [?assertError({invalid_option, config, error_handler, expected_error_templates},

@@ -20,6 +20,7 @@ Returns an unescaped binary asset URL from request context. For example,
 Missing names/context raise `{unknown_asset, Name}`; no disk lookup or guessed
 fallback. Apply normal renderer escaping.
 """.
+-spec url(map(), binary()) -> binary().
 url(#{assets := #{urls := Urls}}, Name) when is_binary(Name) ->
     case maps:find(Name, Urls) of
         {ok, Url} -> Url;
@@ -48,6 +49,7 @@ use `Cache-Control: no-cache`. Invalid names, unreadable files, or budget excess
 raise loading errors. Hidden entries/symlinks are excluded, except explicitly
 allowed `.well-known` directories.
 """.
+-spec routes(false | map()) -> [zev_web:route()].
 routes(Options) -> element(1, prepare(Options, false)).
 
 -doc false.
@@ -289,7 +291,9 @@ failure(Status) ->
 mime(~"/apple-app-site-association") -> ~"application/json";
 mime(~"/.well-known/apple-app-site-association") -> ~"application/json";
 mime(Name) ->
-    case filename:extension(Name) of
+    case string:lowercase(filename:extension(Name)) of
+        ~".htm" -> ~"text/html; charset=utf-8";
+        ~".csv" -> ~"text/csv; charset=utf-8";
         <<".css">> -> <<"text/css; charset=utf-8">>;
         <<".mjs">> -> <<"text/javascript; charset=utf-8">>;
         <<".js">> -> <<"text/javascript; charset=utf-8">>;
