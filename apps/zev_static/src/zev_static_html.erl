@@ -3,7 +3,7 @@
 -moduledoc false.
 -compile(warn_missing_doc).
 -export([map_links/2, inspect/1, inspect/2, matches/2]).
--define(LINKS, [<<"href">>, <<"src">>, <<"poster">>, <<"action">>]).
+-define(LINKS, [<<"href">>, <<"src">>, <<"poster">>, <<"action">>, ~"formaction", ~"cite", ~"xlink:href"]).
 -define(TAG, ~B#<!--.*?-->|<(?:[^>"']|"[^"]*"|'[^']*')*>#).
 -define(TOKENS, ~B#<!--.*?-->|(?i:<script\b)(?:[^>"']|"[^"]*"|'[^']*')*>.*?(?i:</script\s*>)|(?i:<style\b)(?:[^>"']|"[^"]*"|'[^']*')*>.*?(?i:</style\s*>)|<(?:[^>"']|"[^"]*"|'[^']*')*>#).
 
@@ -14,8 +14,12 @@ tag(Tag, Fun) ->
     Attributes = attributes(Tag),
     Changes = [{At, Size, escape(Fun(decode(Value)))} ||
         {Name, Value, At, Size} <- Attributes,
-        lists:member(Name, ?LINKS)],
+        is_link(Tag, Name)],
     replace(Tag, Changes).
+
+is_link(Tag, ~"data") ->
+    re:run(Tag, ~B#^<object\s#, [caseless, {capture, none}]) =:= match;
+is_link(_, Name) -> lists:member(Name, ?LINKS).
 
 inspect(Html) -> inspect(Html, page).
 
@@ -43,10 +47,10 @@ inspect_tag(Tag, Kind, {Ids, Links}) ->
     lists:foldl(fun
         ({<<"id">>, Value, _, _}, {I, L}) -> {[decode(Value) | I], L};
         ({<<"style">>, _, _, _}, Acc) when Kind =:= asset -> Acc;
-        ({Name, _, _, _}, _) when Name =:= <<"srcset">>; Name =:= <<"style">> ->
+        ({Name, _, _, _}, _) when Name =:= <<"srcset">>; Name =:= ~"imagesrcset"; Name =:= <<"style">> ->
             error({unsupported_export_attribute, Name});
         ({Name, Value, _, _}, {I, L}) ->
-            case lists:member(Name, ?LINKS) of
+            case is_link(Tag, Name) of
                 true -> {I, [decode(Value) | L]};
                 false -> {I, L}
             end
