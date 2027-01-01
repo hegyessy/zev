@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Markdown option errors in `compile/2` and `prepare/2` now use `{invalid_option, markdown, Key, Reason}` for unknown settings, invalid flags and invalid front matter decoders.
+
 - Static exports rewrite and check `formaction`, `cite`, `xlink:href` and object data. Validation refuses `imagesrcset` and no longer loads every binary asset into memory.
 
 - Asset manifests accept case-insensitive localhost base URLs and distinguish malformed JSON from values of the wrong shape.
