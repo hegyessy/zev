@@ -55,6 +55,8 @@ From the checkout root run `examples/channels/verify` to test [two isolated cons
 
 Add `zev_websocket` to serve other languages. Mount its Cowboy handler at `/v1` and implement `authenticate/1`. Keep identity and access checks fast. Recheck permissions where you commit writes. The lab uses temporary role tokens on loopback. Use TLS, finite send timeouts and individual credentials in deployment. Native clients may omit Origin. Browser origins get 403 unless you explicitly allow their exact origins in the handler's `origins` list. Origin checks alone cannot identify a user.
 
+If `authenticate/1` or `authorize/3` raises an exception, for example because the identity database is down, the client gets the same answer as for a wrong credential: `forbidden` on join, or close code 1008 afterwards. The server logs one error for each failure, such as `WebSocket callback board_channel:authenticate/1 raised (error) and the client was refused.` The log names the callback and the kind of exception only. It leaves out the reason because that can hold the token. Catch and log the cause inside your own callback when you need it.
+
 To group refreshes across readers, use [mailbox grouping](/docs/live-components#shared) where the application saves changes. To group signals at one membership, return `window => mailbox` in the options from `init/3`. The default is zero, which handles each signal immediately.
 
 ## Share a snapshot with the right readers {#snapshots}

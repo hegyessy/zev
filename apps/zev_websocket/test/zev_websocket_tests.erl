@@ -4,6 +4,12 @@
 -behaviour(zev_websocket).
 -behaviour(zev_channels).
 -export([authenticate/1, authorize/3, init/3, view/1, handle_request/2]).
+-export([log/2]).
+
+%% Values a log event must never repeat.
+-define(TOKEN, ~"TOKEN-MARKER").
+-define(IDENTITY, ~"IDENTITY-MARKER").
+-define(COOKIE, ~"session=COOKIE-MARKER").
 
 origin_test() ->
     Allowed = ~"https://board.example",
@@ -141,9 +147,72 @@ invalid_output_test() ->
     end, S3, [huge, unencodable]),
     ok = zev_websocket:terminate(stop, #{}, Final).
 
-socket() ->
+authenticate_failure_is_logged_test() ->
+    Join = #{id => 1, op => join, topic => board, token => ?TOKEN},
+    S = socket(#{~"cookie" => ?COOKIE}),
+    {Refused, []} = logged(fun() -> send(Join#{token => wrong}, S) end),
+    {Failed, Events} = logged(fun() -> outage(fun() -> send(Join, S) end) end),
+    %% The client cannot tell a failed lookup from a wrong credential.
+    ?assertMatch({#{~"id" := 1, ~"ok" := false, ~"error" := ~"forbidden"}, _}, text(Failed)),
+    ?assertEqual(Refused, Failed),
+    assert_callback_report(authenticate, 1, Events).
+
+authorize_failure_is_logged_test() ->
+    Join = #{id => 1, op => join, topic => board, token => ?TOKEN},
+    {[], Joining} = send(Join, socket(#{~"cookie" => ?COOKIE})),
+    %% The channel accepted the join; the adapter's check before delivery raises.
+    {Delivery, Events} = logged(fun() -> outage(fun() -> event(Joining) end) end),
+    ?assertMatch({[{close, 1008, <<>>}], _}, Delivery),
+    assert_callback_report(authorize, 3, Events),
+    ok = zev_websocket:terminate(stop, #{}, Joining),
+    {[], Pending} = send(Join, socket(#{~"cookie" => ?COOKIE})),
+    {#{~"ok" := true}, Joined} = next(Pending),
+    {Heartbeat, Later} = logged(fun() ->
+        outage(fun() -> zev_websocket:websocket_info(heartbeat, Joined) end)
+    end),
+    ?assertMatch({[{close, 1008, <<>>}], _}, Heartbeat),
+    assert_callback_report(authorize, 3, Later),
+    ok = zev_websocket:terminate(stop, #{}, Joined).
+
+%% Exactly one event, naming the callback and carrying nothing from the request.
+assert_callback_report(Function, Arity, Events) ->
+    ?assertMatch([_], Events),
+    [#{level := error, msg := {report, Report}, meta := #{report_cb := Format}} = Event] = Events,
+    ?assertEqual(#{event => zev_websocket_callback_failed,
+        callback => {?MODULE, Function, Arity}, class => error}, Report),
+    {Text, Args} = Format(Report),
+    Line = unicode:characters_to_binary(io_lib:format(Text, Args)),
+    Name = iolist_to_binary(io_lib:format("~ts:~ts/~B", [?MODULE, Function, Arity])),
+    ?assertNotEqual(nomatch, binary:match(Line, Name)),
+    Logged = unicode:characters_to_binary(io_lib:format("~0tp ~ts", [Event, Line])),
+    ?assertEqual(nomatch, binary:match(Logged,
+        [?TOKEN, ?IDENTITY, ~"COOKIE-MARKER", ~"identity_service_down"])).
+
+%% Run Fun while the identity service is down for this socket process.
+outage(Fun) ->
+    put(outage, true),
+    try Fun() after erase(outage) end.
+
+%% Collect the log events this process emits while Fun runs.
+logged(Fun) ->
+    ok = logger:add_handler(?MODULE, ?MODULE, #{level => all, config => self()}),
+    try Fun() of
+        Result -> {Result, logged()}
+    after
+        ok = logger:remove_handler(?MODULE)
+    end.
+
+logged() -> receive {log, Event} -> [Event | logged()] after 0 -> [] end.
+
+%% Logger handlers run in the process that logs.
+log(#{meta := #{pid := Owner}} = Event, #{config := Owner}) -> Owner ! {log, Event}, ok;
+log(_, _) -> ok.
+
+socket() -> socket(#{}).
+
+socket(Headers) ->
     {cowboy_websocket, _, S, #{max_frame_size := 4096, idle_timeout := 60000}} =
-        zev_websocket:init(#{headers => #{}}, #{handler => ?MODULE}),
+        zev_websocket:init(#{headers => Headers}, #{handler => ?MODULE}),
     {[], S} = zev_websocket:websocket_init(S),
     S.
 
@@ -164,10 +233,18 @@ event(S) ->
 next(S) -> text(event(S)).
 text({[{text, Data}], S}) -> {json:decode(iolist_to_binary(Data)), S}.
 
+%% The outage flag is set only in a socket process, so channel workers never see it.
+authenticate(~"wrong") -> {error, forbidden};
+authenticate(?TOKEN = Token) ->
+    get(outage) =/= true orelse error({identity_service_down, Token}),
+    {ok, {self(), ?IDENTITY}};
 authenticate(Token) -> {ok, {self(), Token}}.
 
 authorize(_, ~"denied", join) -> false;
 authorize({Owner, _}, ~"private", view) -> Owner =/= self();
+authorize(Identity, Topic, view) ->
+    get(outage) =/= true orelse error({identity_service_down, Identity, Topic}),
+    true;
 authorize(_, _, _) -> true.
 
 init({Owner, _}, ~"slow", _) ->

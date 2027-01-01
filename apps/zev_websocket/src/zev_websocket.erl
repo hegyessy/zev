@@ -17,6 +17,13 @@ The socket process authenticates each join and rechecks view access before
 delivery and on each heartbeat. Keep these checks quick so other memberships
 on the same connection can make progress.
 
+An exception in `authenticate/1` or `authorize/3` refuses the client exactly
+like a wrong credential: `forbidden` on join, close code 1008 afterwards. Each
+one logs an error report with `event => zev_websocket_callback_failed`, the
+`callback` as `{Module, Function, Arity}` and the exception `class`. The reason
+and stack trace are left out because they can hold the token or the identity,
+so catch and log the cause inside your own callback when you need it.
+
 Send JSON objects in text messages. Here is a complete exchange from
 the client's side, assuming the board accepts a refresh command.
 
@@ -54,11 +61,13 @@ connections after 60 seconds.
 -compile(warn_missing_doc).
 -behaviour(cowboy_websocket).
 -export([init/2, websocket_init/1, websocket_handle/2, websocket_info/2, terminate/3]).
+-export([format_report/1]).
 
 -doc """
 Authenticate the token supplied on each join. Return a stable identity
 for the principal. Include enough information to recheck current access
 in `authorize/3`. Avoid retaining the raw token or returning it to clients.
+An exception counts as `{error, forbidden}` and is logged without its reason.
 """.
 -callback authenticate(Token :: binary()) -> {ok, Identity :: term()} | {error, forbidden}.
 
@@ -141,7 +150,10 @@ request(Slot, Id, #{~"op" := ~"join", ~"topic" := Topic, ~"token" := Token} = Fr
                     Params = maps:without([~"op", ~"topic", ~"token"], Frame),
                     join(Slot, Id, Identity, Topic, Params, S);
                 _ -> reject(Slot, Id, forbidden, S)
-            catch _:_ -> reject(Slot, Id, forbidden, S) end
+            catch Class:_ ->
+                raised(Mod, authenticate, 1, Class),
+                reject(Slot, Id, forbidden, S)
+            end
     end;
 request(Slot, Id, #{~"op" := ~"leave"} = Frame, #member{joining = false}, S)
         when map_size(Frame) =:= 1 ->
@@ -270,7 +282,25 @@ reply(Slot, Id, Result, M, S) ->
     deliver(Slot, Frame, M#member{requests = Rest}, S).
 
 allowed(#member{identity = Identity, topic = Topic}, #socket{handler = Mod}) ->
-    try Mod:authorize(Identity, Topic, view) =:= true catch _:_ -> false end.
+    try Mod:authorize(Identity, Topic, view) =:= true
+    catch Class:_ ->
+        raised(Mod, authorize, 3, Class),
+        false
+    end.
+
+%% The client cannot tell a failed lookup from a refused credential, so the
+%% operator must. Log fixed fields only: the reason and stack trace can carry
+%% the token or the identity.
+raised(Mod, Function, Arity, Class) ->
+    logger:error(#{event => zev_websocket_callback_failed,
+        callback => {Mod, Function, Arity}, class => Class},
+        #{zev_component => websocket, report_cb => fun ?MODULE:format_report/1}).
+
+-doc false.
+format_report(#{callback := {Mod, Function, Arity}, class := Class}) ->
+    {"WebSocket callback ~ts:~ts/~B raised (~ts) and the client was refused. "
+     "The reason is not logged because it can hold credentials.",
+        [Mod, Function, Arity, Class]}.
 
 deliver(Slot, Frame, M, S) ->
     case allowed(M, S) of
