@@ -9,6 +9,10 @@ pass its map when needed.
 
 Names are strings/binaries, at most 128 bytes: ASCII letter/underscore, then
 letters/digits/underscores. Looked-up values are UTF-8 binaries up to 65536 bytes.
+Host values are text. OTP supplies characters via `os:getenv/1`, so the
+original host bytes may already have changed before UTF-8 encoding. Use
+`secret_file/1,2` to preserve arbitrary bytes, including non-UTF-8 keys.
+Fallback map values must already be UTF-8.
 Errors omit values: invalid names raise `invalid_environment_name`; lookup/type
 errors raise `{invalid_environment, NameBinary, Reason}`; `reveal/1` of anything
 but a secret raises `invalid_secret`.
@@ -30,11 +34,13 @@ not encryption or access control.
 -doc """
 Reads a required nonempty binary without fallbacks: `required(Name, #{})`.
 """.
+-spec required(string() | binary()) -> binary().
 required(Name) -> required(Name, #{}).
 -doc """
 Reads a nonempty binary; binary-keyed `Local` supplies fallbacks only when the
 host variable is absent. Missing/empty values raise `required`/`empty` reasons.
 """.
+-spec required(string() | binary(), #{binary() => binary()}) -> binary().
 required(Name, Local) ->
     case lookup(Name, Local) of
         missing -> fail(Name, required);
@@ -44,22 +50,26 @@ required(Name, Local) ->
 -doc """
 Reads a binary or binary default, preserving empty values: `get(Name, Default, #{})`.
 """.
+-spec get(string() | binary(), binary()) -> binary().
 get(Name, Default) -> get(Name, Default, #{}).
 -doc """
 Reads a binary with binary default and fallback map. Host values, including empty, win; default applies only when both sources lack the name.
 """.
+-spec get(string() | binary(), binary(), #{binary() => binary()}) -> binary().
 get(Name, Default, Local) ->
     check(is_binary(Default), Name, expected_binary_default),
     case lookup(Name, Local) of missing -> Default; Value -> Value end.
 -doc """
 Reads an integer with integer default, without fallbacks: `integer(Name, Default, #{})`.
 """.
+-spec integer(string() | binary(), integer()) -> integer().
 integer(Name, Default) -> integer(Name, Default, #{}).
 -doc """
 Parses decimal digits with optional minus sign; whitespace, plus signs and empty
 values raise `expected_integer`. Host overrides fallback map; absence uses the
 integer default.
 """.
+-spec integer(string() | binary(), integer(), #{binary() => binary()}) -> integer().
 integer(Name, Default, Local) ->
     check(is_integer(Default), Name, expected_integer_default),
     case lookup(Name, Local) of
@@ -73,12 +83,14 @@ integer(Name, Default, Local) ->
 -doc """
 Reads a boolean with boolean default, without fallbacks: `boolean(Name, Default, #{})`.
 """.
+-spec boolean(string() | binary(), boolean()) -> boolean().
 boolean(Name, Default) -> boolean(Name, Default, #{}).
 -doc """
 Accepts exactly `<<"true">>`/`<<"false">>`; other values raise
 `expected_true_or_false`. Host overrides fallback map; absence uses the boolean
 default.
 """.
+-spec boolean(string() | binary(), boolean(), #{binary() => binary()}) -> boolean().
 boolean(Name, Default, Local) ->
     check(is_boolean(Default), Name, expected_boolean_default),
     case lookup(Name, Local) of
@@ -98,10 +110,12 @@ secret(Name) -> secret(Name, #{}).
 -doc """
 Wraps `required(Name, Local)` against accidental formatted disclosure. Reveal only at the consuming boundary.
 """.
+-spec secret(string() | binary(), #{binary() => binary()}) -> secret().
 secret(Name, Local) -> wrap(required(Name, Local)).
 -doc """
 Uses a required variable as secret-file path, without fallbacks: `secret_file(Name, #{})`.
 """.
+-spec secret_file(string() | binary()) -> secret().
 secret_file(Name) -> secret_file(Name, #{}).
 -doc """
 Wraps bytes from the nonempty regular file at `required(Name, Local)`, at most
@@ -109,6 +123,7 @@ Wraps bytes from the nonempty regular file at `required(Name, Local)`, at most
 Empty files raise `empty_secret_file`; unreadable/oversized files raise
 `{secret_file, Reason}`. Ownership/permission bits are not checked.
 """.
+-spec secret_file(string() | binary(), #{binary() => binary()}) -> secret().
 secret_file(Name, Local) ->
     Path = required(Name, Local),
     case bounded_file(Path) of
@@ -125,7 +140,7 @@ Any other argument, such as a plain binary or a value revealed twice, raises
 -spec reveal(secret()) -> binary().
 reveal({zev_secret, Read}) when is_function(Read, 0) -> Read();
 %% A missing clause would raise function_clause with the argument in the frame.
-reveal(_) -> error(invalid_secret, []).
+reveal(_) -> error(invalid_secret).
 
 lookup(Name0, Local) ->
     Name = name(Name0),
@@ -144,14 +159,14 @@ lookup(Name0, Local) ->
         _ -> fail(Name, invalid_or_too_large)
     end.
 name(Value) when is_list(Value) ->
-    try name(list_to_binary(Value)) catch error:_ -> error(invalid_environment_name, []) end;
+    try name(list_to_binary(Value)) catch error:_ -> error(invalid_environment_name) end;
 name(Value) when is_binary(Value), byte_size(Value) =< 128 ->
     case re:run(Value, ~B/^[A-Za-z_][A-Za-z0-9_]*\z/, [{capture, none}]) of
         match -> Value;
-        _ -> error(invalid_environment_name, [])
+        _ -> error(invalid_environment_name)
     end;
-name(_) -> error(invalid_environment_name, []).
-fail(Name, Reason) -> error({invalid_environment, name(Name), Reason}, []).
+name(_) -> error(invalid_environment_name).
+fail(Name, Reason) -> error({invalid_environment, name(Name), Reason}).
 check(true, _, _) -> ok;
 check(false, Name, Reason) -> fail(Name, Reason).
 
@@ -170,14 +185,15 @@ is ignored.
 File/encoding failures raise `{invalid_env_file, Reason}`; malformed/duplicate
 lines raise `{invalid_env_file, {line, LineNumber}}`.
 """.
+-spec from_file(file:filename_all()) -> #{binary() => binary()}.
 from_file(Path) ->
     case bounded_file(Path) of
         {ok, Bytes} ->
             case unicode:characters_to_binary(Bytes) of
                 Bytes -> lines(binary:split(without_mark(Bytes), <<"\n">>, [global]), 1, #{});
-                _ -> error({invalid_env_file, expected_utf8}, [])
+                _ -> error({invalid_env_file, expected_utf8})
             end;
-        {error, Reason} -> error({invalid_env_file, Reason}, [])
+        {error, Reason} -> error({invalid_env_file, Reason})
     end.
 %% Some Windows editors begin a UTF-8 file with a byte-order mark, which would
 %% otherwise become part of the first name.
@@ -195,7 +211,7 @@ lines([Line | Rest], N, Acc) ->
                 false = maps:is_key(Key, Acc),
                 Value = unquote(string:trim(Value0)),
                 Acc#{Key => Value}
-            catch _:_ -> error({invalid_env_file, {line, N}}, []) end
+            catch _:_ -> error({invalid_env_file, {line, N}}) end
     end,
     lines(Rest, N + 1, Next).
 unquote(<<Quote, Tail/binary>>) when Quote =:= $'; Quote =:= $" ->

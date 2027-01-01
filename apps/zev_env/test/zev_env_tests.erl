@@ -120,3 +120,21 @@ end) end).
 with_file(Test) ->
     Path = filename:join(os:getenv("TMPDIR", "/tmp"), "zev-env-test-" ++ integer_to_list(erlang:unique_integer([positive]))),
     try Test(Path) after file:delete(Path) end.
+
+host_text_and_fallback_bytes_test() -> with_env(false, fun(Name) ->
+    Key = list_to_binary(Name),
+    Fallback = #{Key => <<"caf", 233>>},
+    ?assertError({invalid_environment, Key, expected_utf8}, zev_env:secret(Key, Fallback)),
+    true = os:putenv(Name, "café"),
+    ?assertEqual(~"café", zev_env:reveal(zev_env:secret(Key, Fallback)))
+end).
+
+invalid_fallback_stack_test() -> with_env(false, fun(Name) ->
+    Marker = ~"invalid-secret-sentinel",
+    try zev_env:integer(Name, 0, #{list_to_binary(Name) => Marker}) of
+        _ -> ?assert(false)
+    catch error:{invalid_environment, _, expected_integer}:Stack ->
+        ?assertMatch([{zev_env, fail, 2, _} | _], Stack),
+        ?assertEqual(nomatch, binary:match(term_to_binary(Stack), Marker))
+    end
+end).
