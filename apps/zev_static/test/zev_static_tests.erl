@@ -257,10 +257,10 @@ unreadable_link_test() ->
         end,
         lists:foreach(fun(Link) ->
             ?assertError({unsupported_export_link, ~"/", Link}, Export(Link))
-        end, [~"/#top#again", ~"12:30.html", ~"/#top%zz", ~"/#%E9"]),
+        end, [~"/#top#again", ~"12:30.html", ~"/#top%zz", ~"/#%E9", ~"/%zz", <<"/latin-", 233>>]),
         lists:foreach(fun(Link) ->
             ?assertError({unexported_link, ~"/", Link}, Export(Link))
-        end, [~"/missing", ~"/my page", ~"/café", ~"missing?tags=a|b", <<"/latin-", 233>>]),
+        end, [~"/missing", ~"/my page", ~"/café", ~"missing?tags=a|b"]),
         %% A rewritten link is reported as published, with its space percent-encoded.
         lists:foreach(fun({Link, Published}) ->
             ?assertError({missing_export_anchor, ~"/", Published}, Export(Link))
@@ -270,6 +270,42 @@ unreadable_link_test() ->
             ~"body { background-image: url(images/%zz.png); }"),
         ?assertError({unsupported_export_link, ~"/assets/site.css", ~"images/%zz.png"},
             zev_static:validate(Directory))
+    end).
+
+%% A link resolves the same way when it is rewritten and when it is checked:
+%% hosts serve /icon%402x.png and /icon@2x.png as the same file.
+encoded_link_test() ->
+    with_directory(fun(Directory) ->
+        Entries = [{page, ~"/"}, {page, ~"/about"}, {asset, ~"/assets/icon@2x.png"}],
+        Render = fun(Link) -> fun
+            (~"/") -> <<"<a href=\"", Link/binary, "\">Link</a>">>;
+            (~"/about") -> ~"<h1 id=\"to p\">About</h1><p id=\"café\">Staff</p><p id=\"100%\">All</p>";
+            (~"/assets/icon@2x.png") -> <<0, 1, 2>>
+        end end,
+        lists:foreach(fun(Prefix) ->
+            lists:foreach(fun({Link, Published}) ->
+                _ = zev_static:export(Directory, Entries, Render(Link), #{prefix => Prefix}),
+                contains(read(Directory, "index.html"),
+                    <<"href=\"", Prefix/binary, Published/binary, "\"">>),
+                ?assertEqual(ok, zev_static:validate(Directory))
+            end, [{~"/assets/icon%402x.png", ~"/assets/icon%402x.png"},
+                  {~"assets/%69con@2x.png?v=1", ~"/assets/icon%402x.png?v=1"},
+                  {~"/%61bout#to%20p", ~"/about/#to%20p"},
+                  {~"/about#caf%C3%A9", ~"/about/#caf%C3%A9"},
+                  {~"/about#100%25", ~"/about/#100%25"}]),
+            %% One decoding only: %2540 names a file called icon%402x.png.
+            Unlisted = [~"/my%20page", ~"/caf%C3%A9", ~"/assets/icon%2540x.png", ~"/about%25"],
+            lists:foreach(fun(Link) ->
+                ?assertError({unexported_link, ~"/", Link},
+                    zev_static:export(Directory, Entries, Render(Link), #{prefix => Prefix})),
+                Written = <<Prefix/binary, Link/binary>>,
+                Home = <<Prefix/binary, "/">>,
+                ok = file:write_file(filename:join(Directory, "index.html"),
+                    <<"<a href=\"", Written/binary, "\">Link</a>">>),
+                ?assertError({missing_export_destination, Home, Written},
+                    zev_static:validate(Directory))
+            end, Unlisted)
+        end, [<<>>, ~"/project"])
     end).
 
 entries() -> [{page, <<"/">>}, {page, <<"/articles/first">>}, {page, <<"/articles/second">>},

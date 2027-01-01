@@ -48,7 +48,9 @@ names a scheme or starts with `//` is external and is never parsed, so an addres
 browsers accept, such as a Google Fonts URL containing `|`, passes through as
 written. Every other link is local: bytes a URI cannot contain, such as a space
 or a non-ASCII letter, are percent-encoded before lookup, and a link that still
-cannot be read raises `{unsupported_export_link, Source, Link}`. Rewrites and
+cannot be read raises `{unsupported_export_link, Source, Link}`. A percent-encoded
+link names the entry it decodes to, once: `/assets/icon%402x.png` reaches
+`{asset, ~"/assets/icon@2x.png"}`, exactly as `validate/1` reads it. Rewrites and
 inspects `href`, `src`, `poster`, `action` in pages and in assets named `.html`
 or `.htm`, such as `{asset, ~"/404.html"}`. CSS `url(...)` destinations are checked
 but not rewritten. Base/style elements and `srcset`/`style` attributes raise
@@ -194,6 +196,8 @@ public_link(Source, Value, Mapping) ->
             end
     end.
 
+%% Rewriting and checking share this one reading of a link, so a destination
+%% that passes one passes the other.
 local_link(Source, Value) ->
     %% A link naming its own scheme or host is external and need not parse:
     %% browsers accept addresses uri_string rejects, such as `|` in a query.
@@ -202,7 +206,10 @@ local_link(Source, Value) ->
         nomatch ->
             case uri_string:resolve(encoded(Value), <<"https://static.invalid", Source/binary>>) of
                 {error, _, _} -> error({unsupported_export_link, Source, Value});
-                Resolved -> uri_string:parse(Resolved)
+                Resolved ->
+                    %% Decoded once, like the published URLs validate/2 looks up.
+                    #{path := Path} = Parts = uri_string:parse(Resolved),
+                    Parts#{path := link_text(Source, Value, Path)}
             end
     end.
 
@@ -273,8 +280,7 @@ validate(Directory, #{pages := Pages, assets := Assets}) ->
 check_link(Source, Value, Files, Documents) ->
     case local_link(Source, Value) of
         external -> ok;
-        #{path := Raw} = Parts ->
-            Path = link_text(Source, Value, Raw),
+        #{path := Path} = Parts ->
             case maps:is_key(Path, Files) of
                 true -> ok;
                 false -> error({missing_export_destination, Source, Value})
