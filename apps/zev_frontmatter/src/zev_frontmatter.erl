@@ -13,6 +13,10 @@ tab indentation. `parse/1` rejects each with the source line instead of loading
 different data.
 """.
 -compile(warn_missing_doc).
+%% Valid YAML of this size decodes within the worker's heap. Measured on
+%% OTP 28 with yamerl 0.10.0, the densest valid lists first exceeded that heap
+%% at 28,160 bytes, and mappings of short keys at about 42,000.
+-define(MAX_BLOCK, 24576).
 -export([parse/1, parse/2]).
 
 -doc """
@@ -57,11 +61,20 @@ return as the errors below without sending the caller an exit signal.
 Returns bytes after the closing `---` unchanged; without an opening delimiter, returns
 `{#{}, Source}` after removing an initial UTF-8 BOM.
 
+Limits: the block may hold 24576 bytes (24 KiB) after normalization, and the
+decoder may use a 16 MiB heap. Both report front matter that is too large.
+The size limit is the one YAML front matter reaches: in measurements with the
+bundled decoder, valid YAML of that size stayed within the heap. The heap limit
+remains for custom decoders and for malformed input such as thousands of
+unclosed brackets.
+Keep long text and large data in the body or in separate files.
+
 Errors: `frontmatter_missing_delimiter` for missing closure,
-`frontmatter_size_limit` above 65536 normalized block bytes,
+`frontmatter_size_limit` above 24576 normalized block bytes,
+`frontmatter_memory_limit` when the decoder outgrows its heap,
 `frontmatter_expected_mapping` for invalid output,
 `{frontmatter_decode_failed, {Class, Reason}}` for decoder exceptions,
-`{frontmatter_decode_failed, ExitReason}` for worker exits, `frontmatter_timeout`.
+`{frontmatter_decode_failed, ExitReason}` for other worker exits, `frontmatter_timeout`.
 """.
 -spec parse(binary(), fun((binary()) -> map())) -> {map(), binary()}.
 parse(<<239,187,191, Rest/binary>>, Decode) -> parse(Rest, Decode);
@@ -83,7 +96,7 @@ block(Source, Acc, Size) ->
         {<<"---">>, Rest} -> {iolist_to_binary(lists:reverse(Acc)), Rest};
         {Line, Rest} ->
             Total = Size + byte_size(Line) + 1,
-            case Total =< 65536 of
+            case Total =< ?MAX_BLOCK of
                 true -> block(Rest, [[Line, <<"\n">>] | Acc], Total);
                 false -> error(frontmatter_size_limit)
             end
@@ -111,6 +124,8 @@ bounded(Fun) ->
     case Outcome of
         {ok, Value} -> Value;
         {error, Reason} -> error({frontmatter_decode_failed, Reason});
+        %% The runtime kills a worker that outgrows its heap.
+        {exit, killed} -> error(frontmatter_memory_limit);
         {exit, Reason} -> error({frontmatter_decode_failed, Reason});
         timeout -> error(frontmatter_timeout)
     end.

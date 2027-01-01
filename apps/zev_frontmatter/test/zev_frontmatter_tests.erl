@@ -47,8 +47,14 @@ invalid_yaml_test() ->
         zev_frontmatter:parse(<<"---\nvalue: !<tag:yaml.org,2002:erlang/atom> never_make_this_atom\n---\n">>)).
 
 bounded_input_and_custom_decoder_test() ->
-    Huge = binary:copy(<<"a">>, 65537),
+    %% The limit counts each line with its line ending: 24576 bytes.
+    Fits = binary:copy(<<"a">>, 24575),
+    ?assertEqual({#{Fits => <<>>}, <<>>}, zev_frontmatter:parse(<<"---\n", Fits/binary, "\n---\n">>,
+        fun(Yaml) -> #{string:trim(Yaml) => <<>>} end)),
+    Huge = <<Fits/binary, "a">>,
     ?assertError(frontmatter_size_limit, zev_frontmatter:parse(<<"---\n", Huge/binary, "\n---\n">>)),
+    ?assertError(frontmatter_size_limit, zev_frontmatter:parse(<<"---\n", Huge/binary, "\n---\n">>,
+        fun(_) -> #{} end)),
     Parse = fun(<<"title: mine\n">>) -> #{<<"title">> => <<"Custom">>} end,
     ?assertEqual({#{<<"title">> => <<"Custom">>}, <<"body">>},
         zev_frontmatter:parse(<<"---\ntitle: mine\n---\nbody">>, Parse)).
@@ -80,7 +86,7 @@ worker_failures_return_as_errors_test() ->
         {frontmatter_decode_failed, {error, boom}},
         {frontmatter_decode_failed, {exit, stop}},
         {frontmatter_decode_failed, {throw, stop}},
-        {frontmatter_decode_failed, killed}],
+        frontmatter_memory_limit],
     %% The caller is told in the same way whether or not it traps exits, and
     %% finds nothing else in its mailbox.
     [begin
@@ -93,6 +99,46 @@ worker_failures_return_as_errors_test() ->
             ?assertEqual({Expected, {messages, []}}, Exit)
         end
      end || Trap <- [false, true]].
+
+%% A decoder that outgrows the worker's heap is stopped. The author is told
+%% the front matter is too large, not that something was killed.
+memory_limit_is_a_named_error_test() ->
+    ?assertError(frontmatter_memory_limit, zev_frontmatter:parse(~"---\ntitle: One\n---\n",
+        fun(_) -> #{~"list" => lists:seq(1, 3000000)} end)),
+    %% Unclosed nesting costs the YAML decoder far more than its bytes.
+    Nested = iolist_to_binary([~"a: ", binary:copy(~"[", 12000), binary:copy(~"]", 12000)]),
+    ?assertError(frontmatter_memory_limit, zev_frontmatter:parse(<<"---\n", Nested/binary, "\n---\n">>)).
+
+%% The documented size limit is the one valid YAML reaches: the densest
+%% shapes, filled to that limit, load within the worker's heap.
+valid_yaml_at_the_size_limit_loads_test_() ->
+    Limit = 24576,
+    Fill = fun(Head, Item, Tail) ->
+        Count = (Limit - byte_size(Head) - byte_size(Tail)) div byte_size(Item),
+        {Count, <<Head/binary, (binary:copy(Item, Count))/binary, Tail/binary>>}
+    end,
+    Keys = fun Keys(I, Size, Acc) ->
+        Line = <<"key", (integer_to_binary(I))/binary, ": v\n">>,
+        case Size + byte_size(Line) > Limit of
+            true -> {I - 1, iolist_to_binary(lists:reverse(Acc))};
+            false -> Keys(I + 1, Size + byte_size(Line), [Line | Acc])
+        end
+    end,
+    Loads = fun({Count, Yaml}, Size) ->
+        ?assert(byte_size(Yaml) > Limit - 64 andalso byte_size(Yaml) =< Limit),
+        {Meta, <<>>} = zev_frontmatter:parse(<<"---\n", Yaml/binary, "---\n">>),
+        ?assertEqual(Count, Size(Meta))
+    end,
+    Items = fun(#{~"list" := List}) -> length(List) - 1 end,
+    {timeout, 60, [
+        ?_test(Loads(Keys(1, 0, []), fun map_size/1)),
+        ?_test(Loads(Fill(~"list: [", ~"a,", ~"b]\n"), Items)),
+        ?_test(Loads(Fill(~"list: [", ~"1,", ~"2]\n"), Items)),
+        ?_test(Loads(Fill(~"list: [", ~"[a],", ~"b]\n"), Items)),
+        ?_test(Loads(Fill(~"list: [", ~"[[[[1]]]],", ~"b]\n"), Items)),
+        ?_test(Loads(Fill(~"list:\n- last\n", ~"-\n", <<>>), Items)),
+        ?_test(Loads(Fill(~"summary: |\n", ~"  Prose.\n", <<>>),
+            fun(#{~"summary" := Summary}) -> byte_size(Summary) div 7 end))]}.
 
 metadata_names_and_depth_test() ->
     Key = <<"custom-key-", (integer_to_binary(erlang:unique_integer([positive])))/binary>>,
