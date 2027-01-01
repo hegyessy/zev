@@ -30,7 +30,10 @@ Listener limits may reject requests before dispatch.
 }.
 -doc """
 Request, decoded binary captures in `params`, and request-local `state` set by
-`assign/3`. Middleware may add top-level fields.
+`assign/3`. Middleware may add top-level fields. When using `zev_view`,
+reserve `view` for renderer settings, `data` for page data, `content` and
+`head` for layout slots and `'$zev_render_stack'` for the render cycle check.
+Keep application-specific values in `state`.
 """.
 -type context() :: #{request := request(), params := #{binary() => binary()},
     state := map(), atom() => term()}.

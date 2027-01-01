@@ -191,7 +191,9 @@ malformed_options_are_value_free_test() ->
     Secret = <<"secret-view-option">>,
     Cases = [{fun() -> zev_view:middleware(Secret) end, view, options, expected_map},
         {fun() -> zev_view:middleware((config())#{engines => #{first => Secret}}) end,
-            engines, first, expected_renderer_registration},
+            view, engines, expected_renderer_registration},
+        {fun() -> zev_view:middleware(#{engines => #{Secret => {zev_view_fixture, #{}}}}) end,
+            view, engines, expected_renderer_registration},
         {fun() -> zev_view:middleware((config())#{engine => Secret}) end,
             view, engine, expected_atom},
         {fun() -> zev_view:page(<<"main">>, #{data => Secret}) end, view, data, expected_map}],
@@ -200,6 +202,17 @@ malformed_options_are_value_free_test() ->
         ?assertEqual({invalid_option, Scope, Key, Expected}, Reason),
         ?assertEqual(nomatch, binary:match(term_to_binary({Reason, Stack}), Secret))
      end || {Call, Scope, Key, Expected} <- Cases].
+
+invalid_renderer_metadata_test() ->
+    Secret = ~"private-metadata",
+    {module, zev_view_fixture} = code:ensure_loaded(zev_view_fixture),
+    Options = #{metadata => Secret},
+    Ctx = #{view => #{engine => first, engines => #{first => {zev_view_fixture, Options}}}},
+    try zev_view:template(Ctx, ~"main") of
+        _ -> ?assert(false)
+    catch error:{invalid_renderer_metadata, zev_view_fixture}:Stack ->
+        ?assertEqual(nomatch, binary:match(term_to_binary(Stack), Secret))
+    end.
 
 response_options_validation_test() ->
     Handler = zev_view:page(zev_view_fixture),

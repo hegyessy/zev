@@ -323,6 +323,9 @@ explain_error(body_not_allowed) ->
     {body_not_allowed, <<"This response status does not allow a body.">>, <<"Return an empty body for status 204, 205, or 304.">>};
 explain_error(expected_rendered_content) ->
     {untrusted_content, <<"An HTML content slot received an untagged value.">>, <<"Use zev_view:fragment to create rendered content. Escape ordinary dynamic text with zev_view:escape/1.">>};
+explain_error({invalid_renderer_metadata, _}) ->
+    {invalid_renderer_metadata, ~"The renderer returned invalid metadata.",
+        ~"Return a map from metadata/2. Use an empty map when there are no defaults."};
 explain_error(nested_layouts_not_supported) ->
     {nested_layout, <<"A layout tried to select another layout.">>, <<"Layouts apply once. Remove the layout override from the layout's own result.">>};
 explain_error(invalid_layout) ->
