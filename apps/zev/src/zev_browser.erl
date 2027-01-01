@@ -38,7 +38,7 @@ prepare(Module, Options) -> prepare(Module, Options, compile).
 prepare(_, false, _) -> #{children => [], context => fun(Ctx, Next) -> Next(Ctx) end};
 prepare(Module, Options, Mode) ->
     zev_options:allowed(Options,
-        [store, memory, namespace, origin, development_http, same_site, origins], sessions),
+        [store, memory, namespace, origin, development_http, same_site, origins, form], sessions),
     lists:foreach(fun available/1, [zev_session, zev_csrf]),
     {Store, Children} = case maps:get(store, Options, memory) of
         memory ->
@@ -55,7 +55,7 @@ prepare(Module, Options, Mode) ->
     end,
     Session = (maps:with([origin, development_http, same_site], Options))#{
         namespace => maps:get(namespace, Options, atom_to_binary(Module)), store => Store},
-    Csrf = maps:with([origins], Options),
+    Csrf = maps:with([origins, form], Options),
     #{children => Children, context => prepare_context(Module, Session, Csrf, Mode)}.
 
 prepare_context(Module, #{origin := development} = Session, Csrf, Mode) ->

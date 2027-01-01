@@ -68,7 +68,9 @@ On submit, pass the fresh fields and the server session's identity to [ledger_tr
 
 ## Limits {#limits}
 
-`zev_http:form/1` parses URL-encoded forms. It returns 400 for malformed input, duplicate names or more than 128 fields, 413 for bodies over 64 KiB and 415 for missing or unsupported content types. To lower the limits for a small form, use `zev_http:form(Ctx, #{max_bytes => 4096, max_fields => 8})`. The listener and CSRF middleware run first. Raising these limits in a handler cannot raise the listener limit or the 64 KiB and 128-field limits in `zev_csrf`. For uploads, see [live components](/docs/live-components).
+`zev_http:form/1` parses URL-encoded forms. It returns 400 for malformed input, duplicate names or more than 128 fields, 413 for bodies over 64 KiB and 415 for missing or unsupported content types. To lower the limits for a small form, use `zev_http:form(Ctx, #{max_bytes => 4096, max_fields => 8})`. The listener and CSRF middleware run first. Configure the middleware through `sessions => #{form => #{max_bytes => 98304, max_fields => 160, list_fields => [~"tags"]}}` in your browser configuration, or pass the same `form` option directly to `zev_csrf:middleware/1`. The listener body limit still applies.
+
+Read the parsed map from `state.form` on protected routes. With these options, one or more `tags` values produce a list in wire order. An absent field stays absent. Other names must be unique. The middleware removes the reserved `csrf` field and rejects a form token combined with a header token. The same parser options work with `zev_http:form/2` outside the middleware. For uploads, see [live components](/docs/live-components).
 
 Casting saves nothing and grants no permission. Validate your application rules and check access before writing. Never persist a form with non-empty `errors`.
 
