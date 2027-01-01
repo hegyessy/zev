@@ -3,6 +3,7 @@
 -export([check/1]).
 
 check(Root) -> zev_tool_files:temporary(fun(Work) ->
+    ct:pal("~ts", [zev_tool_browser:run(Root, "passkey_client_test.ts", ["-A"], Root, [], 180000)]),
     Local = zev_tool_release:environment(zev_tool_guide:fixture(Root, Work, "Authentication Guide Test")),
     Env = [{"PATH", zev_tool_registry:source(Root, Local, "bin") ++ ":" ++ os:getenv("PATH")} | passwords(Local)],
     Generate = filename:join(Work, "generate.sh"),

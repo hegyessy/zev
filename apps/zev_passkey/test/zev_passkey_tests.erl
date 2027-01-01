@@ -126,8 +126,16 @@ availability_test() ->
         ?assertMatch({{error, unavailable}, {'EXIT', {{passkeys_unavailable, ~"http://127.0.0.1:4000"}, _}}}, Refused)
     end),
     ?assertError(session_middleware_required, zev_passkey:available(#{})),
-    ?assertError(function_clause, zev_passkey:start(<<>>)),
-    ?assertError(function_clause, zev_passkey:start(binary:copy(~"x", 65))).
+    ?assertError({invalid_option, passkey, user_id, expected_1_to_64_bytes}, zev_passkey:start(<<>>)),
+    ?assertError({invalid_option, passkey, user_id, expected_1_to_64_bytes}, zev_passkey:start(binary:copy(~"x", 65))).
+
+invalid_creation_test() ->
+    Registration = zev_passkey:start(~"id"),
+    ?assertError({invalid_option, passkey, ceremony, expected_registration},
+        zev_passkey:create(zev_passkey:start(), #{}, #{}, [])),
+    ?assertError({invalid_option, passkey, site, required}, zev_passkey:create(Registration, #{}, #{}, [])),
+    ?assertError({invalid_option, passkey, name, required},
+        zev_passkey:create(Registration, #{}, #{site => ~"Site"}, [])).
 
 assets_test() ->
     #{~"pass-key.js" := Script} = zev_passkey:assets(),

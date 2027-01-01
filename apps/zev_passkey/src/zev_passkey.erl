@@ -120,11 +120,16 @@ start() -> ceremony(authenticate, undefined).
 A new registration ceremony. `UserId` is the account a created passkey will belong to: a
 fresh ID on a sign-up page, the signed-in account's ID when adding a passkey.
 It must be 1 to 64 bytes and hold no personal information; `register/2` hands
-it back.
+it back. Invalid IDs raise `{invalid_option, passkey, user_id, expected_1_to_64_bytes}`.
+The ten-minute deadline uses wall time so it survives worker changes. A clock
+step outside the allowed window requires a fresh ceremony.
 """.
 -spec start(binary()) -> ceremony().
 start(UserId) when is_binary(UserId), byte_size(UserId) >= 1, byte_size(UserId) =< 64 ->
-    ceremony(register, UserId).
+    ceremony(register, UserId);
+start(_) -> invalid(user_id, expected_1_to_64_bytes).
+
+invalid(Key, Reason) -> error({invalid_option, passkey, Key, Reason}, []).
 
 ceremony(Purpose, UserId) ->
     #{purpose => Purpose, challenge => zev_webauthn:challenge(),
@@ -141,6 +146,10 @@ application, and `name`, the account name it shows; a filled
 `input[name="name"]` in the form replaces `name` in the browser. `exclude` lists
 passkey IDs the account already has, so one device is not registered twice.
 `attributes` adds attributes such as `id` or `class` to the element.
+Invalid registration arguments raise `{invalid_option, passkey, Key, Reason}`.
+WebAuthn validates the creation data before rendering the form. A restored
+credential field is replaced on submit. The completed form goes through
+`requestSubmit` with the original submitter and normal submit listeners.
 
 Raises `{passkeys_unavailable, Origin}` when `available/1` is false.
 """.
@@ -150,7 +159,14 @@ Raises `{passkeys_unavailable, Origin}` when `available/1` is false.
 create(#{purpose := register, challenge := Challenge, user_id := UserId}, Ctx, #{site := Site, name := Name} = Options, Children) ->
     element(~"create", zev_webauthn:creation_options(#{origin => usable(Ctx), challenge => Challenge,
         site => Site, user => #{id => UserId, name => Name}, exclude => maps:get(exclude, Options, [])}),
-        maps:get(attributes, Options, #{}), Children).
+        maps:get(attributes, Options, #{}), Children);
+create(#{purpose := register, challenge := _, user_id := _}, _, Options, _) when is_map(Options) ->
+    case maps:is_key(site, Options) of
+        true -> invalid(name, required);
+        false -> invalid(site, required)
+    end;
+create(#{purpose := register, challenge := _, user_id := _}, _, _, _) -> invalid(options, expected_map);
+create(_, _, _, _) -> invalid(ceremony, expected_registration).
 
 -doc """
 Wraps `Children` (a form) in `<pass-key mode="get">` carrying the sign-in

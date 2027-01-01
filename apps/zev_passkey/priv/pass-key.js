@@ -71,23 +71,34 @@ const answer = (credential) => {
 };
 
 class PassKey extends HTMLElement {
-  #submit = (event) => this.#run(event);
+  #ready = null;
+  #submit = (event) => {
+    // Only the synchronous requestSubmit below can release an answer.
+    if (this.#ready === event.target) {
+      this.#ready = null;
+      return;
+    }
+    this.#run(event);
+  };
 
   connectedCallback() {
-    this.addEventListener("submit", this.#submit);
+    this.addEventListener("submit", this.#submit, true);
     this.#say(window.PublicKeyCredential ? "" : "This browser does not support passkeys.");
   }
 
   disconnectedCallback() {
-    this.removeEventListener("submit", this.#submit);
+    this.removeEventListener("submit", this.#submit, true);
   }
 
   async #run(event) {
     const form = event.target;
     const field = form.elements.credential;
-    if (!field || field.value) return; // Already answered: let the form go.
+    if (!field) return;
     event.preventDefault();
+    event.stopImmediatePropagation();
     if (this.hasAttribute("busy")) return;
+    // History restoration may have filled this field with an old answer.
+    field.value = "";
     if (!window.PublicKeyCredential) return this.#fail({ name: "NotSupportedError", message: "" });
 
     this.#say("");
@@ -102,11 +113,16 @@ class PassKey extends HTMLElement {
       } else {
         credential = await navigator.credentials.get({ publicKey: request(json) });
       }
+      // A credential promise may resolve before the initial submit unwinds.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!this.contains(form) || !this.isConnected || field.form !== form) return;
       field.value = JSON.stringify(answer(credential));
-      form.submit();
+      this.#ready = form;
+      HTMLFormElement.prototype.requestSubmit.call(form, event.submitter ?? undefined);
     } catch (error) {
       this.#fail(error);
     } finally {
+      this.#ready = null;
       this.toggleAttribute("busy", false);
     }
   }
