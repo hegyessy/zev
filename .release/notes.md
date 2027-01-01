@@ -1,203 +1,254 @@
-# Ze'ev 0.13.0
+# Ze'ev 0.14.0
 
-Ze'ev 0.13.0 requires Erlang/OTP 28 or newer. It adds optional packages for
-libSQL, Firestore, SurrealDB and Redis or Valkey sessions. Existing apps can
-keep their current stores.
+Ze'ev 0.14.0 requires Erlang/OTP 28 or newer. An HTTP client and a
+WebSocket subscriber can now work with the same record on one listener.
+The [board walkthrough](https://hegyessy.github.io/zev-docs/docs/channels/#tutorial)
+shows how to recover a committed move after losing the reply.
 
-**Upgrading from 0.12**
+**Before upgrading from 0.13**
 
-Before changing dependencies, review the following in your app.
+- Review front matter over 24 KiB and summaries with more than 1,664
+  columns. Check code that matches template, static export or tracker
+  errors. Custom stores must handle an empty `in` filter.
+- If logout returns 409, reload the current session before offering
+  sign-out again. A concurrent renewal may have signed in another user.
+- Check custom session stores against the shared contract tests. As in
+  0.13, `revoke` must return `{error, conflict}` for a missing or expired
+  key and `ok` only when it removes a live key. Logout relies on this.
+- Check `SESSION_DATA_DIR` if you use durable Supabase web sessions. For
+  non-ASCII names on a UTF-8 runtime, stop the node, confirm the mount and
+  back up the entire Mnesia directory and the token key separately. The
+  old version treated UTF-8 bytes as individual characters. If the old
+  directory exists, move the verified database offline to the intended
+  unused path and update any shared local account settings. If both paths
+  exist, reconcile them offline first. Keep the runtime filename encoding
+  unchanged. ASCII paths and Latin-1 filename mode keep their byte paths.
+- If you match exact replies, handle `{error, forbidden}` for channel
+  requests from a process other than the owner and `{error, timeout}`
+  when the development watcher cannot answer `zev_dev:status/1` in time.
+- Handle `{error, unavailable}` when subscribing and refresh state after
+  an uncertain write. Use a durable operation key to retry the same
+  command. The example board assumes one application node.
+- For Git-based upgrades, check repository access without interactive
+  prompts. Update the CLI and app packages together to use the generators.
 
-- Check model names and scope rules. Undeclared models raise
-  `{unknown_model, Model}`. Update startup error handling for
-  `adapter_unavailable`, `driver_unavailable` and `adapter_failed`.
-  A missing adapter now stops the pool from starting.
-- If you catch template errors, match `{template_lambdas_not_supported, Path}`.
-- Remove unknown channel and WebSocket options. Check that WebSocket
-  handlers export all five callbacks and that `origins` is a list of binaries.
-- A `revoked` reply means the command may have committed. Recheck access
-  and read fresh state before deciding whether to retry.
-- Handle `{error, busy}` when a SQLite reader blocks a commit. The write
-  has rolled back and can be retried after the reader finishes.
+**Changes in 0.14.0**
 
-After upgrading locally, run these checks before deploying.
+- **Template mistakes name the file and the value.** A missing template file,
+  a syntax mistake or a missing partial used to surface as a bare `badmatch`
+  or as the Mustache library's own terms, reported against whichever template
+  included the broken file. `zev_mustache:load/2` now raises
+  `{template_file, Name, FileReason}` or `{invalid_template, Name, Reason}`
+  for the file that holds the mistake, and the startup message explains both.
+  A value that is not UTF-8 raises `{template_value_not_utf8, Path}` with the
+  path to the value. The atom `undefined` is now falsy and prints nothing,
+  like `null`, where it used to print the word `undefined`. If you catch
+  template load errors, match the new shapes; if a template relied on
+  `undefined` being truthy, pass `true`.
 
-- If you maintain a session store, run the shared contract tests for concurrent
-  reads and saves.
-- Run a local export to check for conflicting paths and invalid HTML assets.
-  Replace YAML anchors, aliases and merge keys. Indent with spaces.
+- **Requests that differ only in spelling are treated alike.** An origin
+  written with its default port, such as `https://app.example:443`, now
+  matches `https://app.example` in session, CSRF and CORS settings and in the
+  Supabase callback origin, where it used to be rejected as a different
+  origin. A query string or form body with an empty pair, such as `?a=1&`, no
+  longer produces an empty key. An empty `PORT` environment variable counts
+  as not set. `zev_test:origin/1` returns the origin without a default port.
 
-**What changed in 0.13.0**
+- **Logout returns 409 if a live session changes identity or disappears.**
+  If sign-in, sign-out or expiry retires the ID after logout loads it,
+  the response leaves the cookie alone. If the ID was already missing
+  at load time, logout clears the stale cookie and succeeds. This cannot
+  revoke a session created by a separate sign-in.
 
-- Use `zev_libsql` to [store records on a libSQL server](https://hegyessy.github.io/zev-docs/docs/adapters/)
-  with Ze'ev models, migrations, transactions and revision checks. The
-  optional adapter uses Hrana 3 over HTTP without a native SQLite driver.
+- **A failing `early_error_headers` callback keeps the original answer.** When
+  that callback raised, a 413 or 408 turned into a 500. The response now keeps
+  its status without the extra headers, and a log report names the callback
+  and the exception class, not the request.
 
-- **Share browser sessions across app servers.** The optional
-  [zev_session_redis](https://hegyessy.github.io/zev-docs/docs/sessions/) store uses
-  one Redis or Valkey primary for expiry, version checks and atomic session
-  renewal. Existing stores and the default bundle are unchanged.
+- **An empty list in a filter matches no rows.** `{Field, in, []}` returned
+  `{error, invalid_query}`, so every caller had to test for an empty list
+  first. It now returns no rows from `all`, `page` and `summarize` on every
+  adapter. Code that relied on the error to detect an empty list gets
+  `{ok, []}`. A custom adapter that interprets filters itself now receives
+  the empty list.
 
-- Keep JSON documents in SurrealDB with the optional `zev_surrealdb` package.
-  Replacing or deleting a document checks the revision you read, so a stale
-  editor can reload the latest changes before trying again.
+- **A stray message no longer ends a connection pool.** An unknown call to a
+  `zev_pool` process returns `{error, invalid_request}`, where it used to end
+  the pool and its connections. A summary wider than 1,664 columns returns
+  `{error, invalid_query}` on every adapter; SQLite used to accept up to
+  1,999 `select` entries and answer `{error, unavailable}` beyond that.
 
-- Save a [Firestore document](https://hegyessy.github.io/zev-docs/docs/adapters/)
-  only if nobody else has edited it. The optional `zev_firestore` client
-  returns a conflict when the saved revision has changed.
+- **A backup of a database in use says so.** `zev db backup` and
+  `zev db restore` print `Database busy. Stop other database users before
+  retrying.` when another connection holds the source, where they used to
+  report failed integrity checks.
 
-- **A static export no longer reports success for a broken site.** Three
-  cases used to export and validate as `ok`. A comment or inline script too
-  large to scan (about 10 MB) now raises `{export_scan_limit, Source, Reason}`
-  instead of leaving the links after it unchecked. Two paths that differ only
-  in letter case, such as `/About` and `/about`, raise
-  `{export_path_case_collision, First, Second}` on every operating system.
-  Assets named `.html` or `.htm` have their local links rewritten for the
-  prefix and checked like pages. Exports that used to succeed can now fail:
-  rename one of two case-colliding paths, and fix broken local links in `.html`
-  assets. HTML assets also fail validation for duplicate IDs, a `base`
-  element or a `srcset` attribute. A self-contained `404.html` keeps its own
-  `<style>` element and `style` attributes; addresses inside them are not
-  rewritten or checked.
+- **Crash reports no longer print secrets, presence data or routes.** Three
+  calls raised `function_clause` with their arguments in the stack trace.
+  `zev_env:reveal/1` with anything but a secret now raises `invalid_secret`.
+  `zev_tracker:next/2` with a tracker epoch below the stream's raises
+  `stale_epoch`. `zev_router:match/3` with a method that is not a binary
+  answers `not_found`, `{method_not_allowed, Methods}` or
+  `{error, bad_path}`. The `zev_events` notifier redacts every field of its
+  status, stops with `{shutdown, membership_unavailable}` when its process
+  group is lost, and is marked sensitive, so its queued requests cannot be
+  read or traced. Update code that caught `function_clause` from these calls
+  or matched the notifier's exit reason.
 
-- **A static export accepts the links browsers accept.** A Google Fonts URL
-  containing `|`, a `mailto:` subject with a space and similar external links
-  used to abort the export with a bare `function_clause`; they now pass through
-  as written. Local links containing spaces or non-ASCII characters are
-  percent-encoded and still checked. A local link that cannot be read raises
-  `{unsupported_export_link, Source, Link}`, and an out-of-range character
-  reference such as `&#x110000;` no longer stops the export.
+- `zev_env:from_file/1` loads a `.env` file that begins with a UTF-8
+  byte-order mark, as some Windows editors write.
 
-- **Front matter that would load as different data is rejected.** YAML anchors
-  (`&name`), aliases (`*name`), merge keys (`<<`) and tab indentation loaded
-  without error as values the author did not write. `zev_frontmatter:parse/1`
-  now raises `{unsupported_frontmatter_yaml, Feature, SourceLine}`, and content
-  preparation reports the file and line. In content that used them, repeat the
-  value where you need it, indent with spaces, and quote text that starts with
-  `&` or `*`. A quoted `"<<"` key still loads as an ordinary key.
+- **A static export accepts an empty output directory and names the page in
+  its errors.** Exporting into an existing empty directory used to fail with
+  a `badmatch`; it now works. A directory that holds anything other than a
+  previous export is refused with `{not_a_previous_export, Path}` and left
+  untouched. A percent-encoded link to an exported file, such as
+  `/assets/icon%402x.png`, passes at render time as it already did in
+  `validate/1`. Validation errors carry the page's URL:
+  `{unsupported_export_element, Url, Tag}`,
+  `{unsupported_export_attribute, Url, Name}` and
+  `{duplicate_html_id, Url, Id}` replace the two-element and bare-atom forms.
+  A malformed entry raises `{invalid_export_path, Path}` or
+  `{invalid_export_entry, Position, Expected}`. Update code that matches the
+  old shapes.
 
-- **WebSocket route mistakes fail at startup and keep request headers out of
-  logs.** Wrap a route's options in the new `zev_websocket:options/1`, as in
-  `{"/v1", zev_websocket, zev_websocket:options(#{handler => board_channel})}`,
-  and a mistake stops the application with
-  `{invalid_option, websocket, Key, Reason}`. Routes mounted without it get the
-  same check on each WebSocket upgrade request and answer 500; the crash report no longer
-  contains `Cookie` or `Authorization`. A route now fails if `handler` is
-  missing or is not a loadable module exporting `authenticate/1`,
-  `authorize/3`, `init/3`, `view/1` and `handle_request/2`, if `origins` is not
-  a list of binaries, or if the options hold an unknown key. Unknown keys used
-  to be ignored: remove them.
+- **Asset verification names the stray file.** `zev_asset_manifest:verify/2`
+  reports a file the manifest does not list, including hidden files such as
+  `.DS_Store`, as `{unexpected_file, Path}` and stops at the first one. An
+  extra file used to give `inventory_mismatch` or `{invalid_path, Path}`.
 
-- **Logs distinguish identity-service failures from bad credentials.** The socket or channel worker logs an error when your
-  `authenticate/1` or `authorize/3` raises, naming the callback and the
-  exception class. An authentication exception returns `forbidden`. An
-  authorization exception in the channel worker during a join returns
-  `unavailable`. A failed access check on the socket closes it with code 1008.
-  The log omits the token, identity, reason and stack trace.
+- **Live reload recovers from a stuck build and reports its own problems.**
+  Under `zev server`, a `rebar3` compile that runs longer than three minutes
+  is stopped and reported as timed out; edit a watched file to retry. An app whose
+  clean compile takes longer than that will meet this deadline. Stopping the
+  watcher also stops a running `rebar3`. `zev_dev:start/3` names an option
+  mistake with `{invalid_option, dev, Key, Reason}` and returns
+  `{error, {not_started, App}}` when the application is not running.
+  `zev_dev:status/1` returns `{error, timeout}` when the watcher is busy,
+  where it used to exit its caller. A file that stays unreadable is logged
+  once, not twice a second.
 
-- **Reading a session no longer fails because another tab saved it.** A
-  request that only read the session was answered 409 when another request
-  saved the same session before it finished. It now returns its own response.
-  A write or renewal from a stale session, any request against a cleared,
-  renewed or expired session, and a stream overlapped by a save still get 409;
-  the [session guide](https://hegyessy.github.io/zev-docs/docs/sessions/) lists the cases.
-  The memory, Mnesia and Redis stores are updated. A custom store should
-  return the current snapshot, unchanged, for a `touch` with an old version of
-  a live key; the shared store contract now checks this, and until a store is
-  updated its readers keep getting 409.
+- **Live reload looks only at the project's own files.** The reload script is
+  inserted before the page's real closing `</body>` tag, not inside an inline
+  script or comment that mentions one. A file named `rebar.config`,
+  `rebar.lock`, `tailwind.config` or `*.app.src` elsewhere under `src`,
+  `include` or `priv` is an ordinary file and no longer pauses reloading. In
+  an umbrella project, editing the application's own `rebar.config` now asks
+  for a restart.
 
-- **A broken channel callback says so in the log.** When `authorize/3`,
-  `init/3`, `view/1` or `handle_request/2` raised or returned the wrong shape,
-  the membership ended or the join answered `unavailable` with no log line.
-  Channels now log one error naming the callback and the exception class, never
-  the reason, arguments or state. The map `init/3` returns is checked: an
-  unknown key such as `topic` for `topics`, or a wrongly shaped `topics`,
-  `window` or `signal`, used to join and never update; it now fails the join
-  with `unavailable` and logs the key.
+- **The CLI refuses unsafe input and explains its failures.** `zev registry`
+  refuses an app whose `bin` folder or launcher is a symbolic link, where it
+  used to write through the link. Names, route paths, versions, hashes and
+  the Supabase URL are refused when they end in a newline; trim command
+  output before passing it. `zev upgrade` gives the Git tag listing 15
+  seconds, never prompts on the terminal, and says whether Git timed out or
+  needs credentials. `zev upgrade` and `zev registry` say whether
+  `repo_public_key` is malformed, the registry answered with something that
+  is not an index, or the signature does not match. A failed upgrade says why
+  in plain words; if a file cannot be restored it restores the rest, names
+  the ones it could not, and saves their original content with the command to
+  put each back.
 
-- **Channel replies distinguish refusal from lost access.** Previously,
-  `zev_channels:request/3`
-  returned `{error, forbidden}` both when `authorize/3` refused a command and
-  when the caller lost view access before the reply. The latter case is now
-  `{error, revoked}`, so `forbidden` always means the command did not run. Code
-  that matched `forbidden` to detect a revoked membership must also match
-  `revoked`. WebSocket clients see no change.
+- A folder named `.zev` above your working directory no longer stops `zev`
+  from working; only a `.zev` file marks an app. `zev add sessions`,
+  `zev add live` and content setup edit a config map written with a space or
+  comment between `#` and `{` correctly.
 
-- **An idle Live stream asks the session store for less.** Each open stream
-  loaded its session four times a second plus once per component; it now loads
-  once a second plus once per component, and the
-  [Live guide](https://hegyessy.github.io/zev-docs/docs/live-components/) states the cost.
-  Expiry, sign-out and renewal end a stream as quickly as before. For every
-  server-sent event stream, an `authorize` function is now called once, not
-  twice, on a heartbeat whose snapshot the client already holds.
+- **A percent sign in a Markdown link no longer fails the load.** A link or
+  image address with a `%` that is not part of an escape, such as
+  `/sale?label=50%off`, raised an uncaught throw that failed the whole
+  collection. The link is now kept and the `%` is written as `%25`. An escape
+  that is not UTF-8, such as `/caf%E9`, raises
+  `{invalid_markdown_url, Start}`.
 
-- **A Mustache page renders whatever else request state holds.** A function,
-  or a map with integer, tuple or string keys, anywhere in `state`, `data` or
-  `params` failed every page, including pages that never read it, and render
-  time grew with unread state. Rendering now skips map entries whose
-  keys appear nowhere in the template or its partials. Templates can name integer and string keys, as in
-  `{{state.cart.1}}`. A tag that selects a function as its value raises
-  `{template_lambdas_not_supported, Path}`, where `Path` is for example
-  `[state, clock]`; code that matched the bare atom
-  `template_lambdas_not_supported` must match the tuple.
+- **Front matter limits and errors say what is wrong.** The front matter size
+  limit is now 24 KiB (24,576 bytes). The documented 64 KiB was not
+  reachable: the decoder's memory limit stopped ordinary YAML from about
+  28 KiB and reported `{frontmatter_decode_failed, killed}`. Files with 24 to
+  64 KiB of front matter that loaded before, mostly long text blocks, now
+  fail with `frontmatter_size_limit`; move long text into the body. A decoder
+  that exceeds its memory limit raises `frontmatter_memory_limit`. Invalid
+  UTF-8 raises `{invalid_frontmatter_utf8, Line}`, a control character
+  `{invalid_frontmatter_character, Line}`, and text after a `...` or `--- `
+  marker `{unsupported_frontmatter_yaml, multiple_documents, Line}`. The
+  Markdown and front matter workers stop when the process that started a load
+  is killed.
 
-- **A misspelled database adapter no longer leaks the password.** A wrong
-  adapter name, or a driver missing from the build, put the connection
-  settings into the error from `zev_store:open/3` and into a crash report on
-  every pool reconnect. Opening now returns `{error, Reason}` with
-  `{adapter_unavailable, Adapter}`, `{driver_unavailable, Module}` or
-  `{adapter_failed, Adapter}` as the reason. These errors omit the settings. A pool whose adapter cannot be loaded now refuses to
-  start and names it, instead of retrying; an adapter that raises in `open/1`
-  returns an error instead of crashing the caller.
+- Channel workers and WebSocket processes suppress tracing and mailbox
+  inspection to protect private topics, identities and client messages.
+- Invalid UTF-8 chunks in compiler output no longer interrupt development
+  or Tailwind builds. The console shows a placeholder for those chunks.
 
-- **A misspelled model name gets one clear error.** Depending on the function,
-  an undeclared model crashed with `{badkey, Model}` and every schema in the
-  report, returned `invalid_query` or `invalid_change`, or raised `forbidden`.
-  Every `zev_store` function now raises `{unknown_model, Model}` before
-  writing anything. Calls that used to return a tuple for this mistake now
-  raise: `page`, `save_all`, and any call on a scoped store for a model the
-  scope has no rule for, which returned `{error, forbidden}`.
-  `zev_store:scope/2` raises it for a rule naming an undeclared model.
+- Upgrade and doctor cap subprocess output at 8 MiB per check.
+  The watcher waits for compiler exit before retrying. Tailwind
+  cancellation also waits for exit. A superseded CSS build no longer
+  reports a failure.
 
-- **A busy SQLite database says it is busy.** `plan/1`, `migrate/1` and drift
-  checks on a database locked by another connection crashed the store and its
-  caller, so `zev db setup` ended in a crash report; they now return
-  `{error, busy}` and the command prints its "Database busy" message. A
-  transaction whose commit is blocked by a reader is rolled back and returns
-  `{error, busy}` with nothing saved; the store stays open, where it used to
-  close for good and a pool answered `unavailable`.
+- Supabase web sessions refuse ambiguous legacy paths at startup with
+  `directory_conflict`. See `zev_supabase_web:start_storage/1` for migration steps.
 
-- **Malformed header bytes are the client's error.** A `content-type` or
-  `access-control-request-headers` value containing bytes that are not valid
-  UTF-8 used to produce a logged 500. `zev_http:form/1` now returns
-  `{error, 415}`, a CORS preflight gets the usual 403, and the CSRF middleware
-  treats the request as not being a form. Only spaces and tabs are trimmed
-  around a form media type or a requested header name.
+- A channel request from another process now receives `forbidden` instead
+  of waiting for a timeout. Invalid non-atom join errors become `unavailable`.
 
-- **Live reload survives a file it cannot read.** When a watched file could not
-  be read at the moment a compile or Tailwind build finished, the development
-  watcher stopped for the rest of the session without saying so. It now
-  reports the problem, keeps the running app unchanged and repeats the build
-  once the files can be read. The same holds while the watcher starts.
+- PostgreSQL schema operations preserve the first error and close the
+  connection when a rollback also fails.
 
-- **Tests that start your app pass under `rebar3 eunit --cover`.** They used to
-  fail with `{cannot_locate_priv_directory, App}`.
+- The board returns JSON `capacity` for HTTP 429 during a full socket handshake.
 
-- **Generators work in an app module that uses macros or `-ifdef`.** A
-  `?MODULE`, `-define`, `?LOG_INFO(...)` or `-ifdef(TEST)` block anywhere in
-  `src/APP.erl` stopped `zev g page`, the other route generators,
-  `zev add sessions` and `zev add live` with a message blaming the route list.
-  Generators now read only the functions they edit. A macro inside `routes/0`
-  or `config/0`, or either function defined under conditional compilation, is
-  still refused, with a message naming the macro or block and its line. No app
-  that worked before is newly refused.
+- Channel startup reports the name of an invalid subscriber limit without
+  its value. A timed-out subscription now returns `{error, unavailable}`
+  and cancels only that attempt, so the caller can retry.
 
-- **`zev registry` refuses an existing `hex` entry without a network call.**
-  The refusal is immediate and is no longer reported as a network failure when
-  offline.
+- The board shares a per-editor move limit across HTTP and WebSockets.
+  Operators can inspect aggregate pool and admission counts locally.
+
+- Board readiness now checks access to the receipt table as well as the
+  card.
+
+- The channels guide and bundled app skill cover HTTP moves, browser
+  subscriptions and receipt recovery with the durable board.
+
+- `zev add channels` wires the channel runtime. `zev g channel NAME` and
+  `zev g api NAME` generate routes, handlers and EUnit coverage.
+
+- `zev_api` adds opt-in JSON errors, session and bearer guards. Supabase
+  routes can select `errors => json`, and listeners accept `early_errors => json`.
+  The board accepts bearer reads and idempotent moves over HTTP.
+
+- `zev_websocket:assets/0` supplies a dependency-free JavaScript client
+  with named subscriptions, bounded reconnects and explicit unknown
+  outcomes for unanswered commands. TypeScript declarations ship in `priv`.
+
+- WebSocket routes can select `close_codes => actions` for separate
+  protocol, access, deadline and rate-limit failures. Existing routes
+  keep the original 1008 policy code.
+
+- The [durable board](https://github.com/hegyessy/zev/blob/v0.14.0/examples/board/README.md) recovers committed moves
+  across restarts with SQLite or PostgreSQL and server-side sessions.
+
+- An experimental WebSocket route can share a Cowboy listener with HTTP
+  and reuse a signed-in browser session. Standalone clients still join
+  with a token. Plain requests to the upgrade helper receive 426 with
+  the WebSocket Upgrade header. See the [one-port board](https://github.com/hegyessy/zev/blob/v0.14.0/experiments/one_port/README.md).
+
+- A pool releases an unclaimed connection when an immediate checkout times
+  out.
+
+- Live keeps serving connected pages when its registry receives an
+  unexpected call. The notifier declines subscriptions from other nodes.
+- Channels reject windows beyond the timer limit at join. A WebSocket
+  response with duplicate JSON keys ends the affected membership, just
+  like other responses that cannot be encoded.
+
+- Upgrade checks for linked configuration and lock files even in a dry run.
+  Rollback checks each destination again before writing.
+- Asset verification checks file sizes before reading and hashes large files
+  in chunks.
+
+- Invalid Tailwind versions now report a configuration error.
 
 ## Upgrade
 
-From the app directory, run `bin/zev upgrade 0.13.0 --dry-run`, then `bin/zev upgrade 0.13.0`. The command updates every direct Ze’ev package, refreshes the lockfile and runs the app's tests. Review and commit `rebar.config`, `rebar.config.script` when present, and `rebar.lock`. Updating Homebrew only upgrades the global CLI.
+From the app directory, run `bin/zev upgrade 0.14.0 --dry-run`, then `bin/zev upgrade 0.14.0`. The command updates every direct Ze’ev package, refreshes the lockfile and runs the app's tests. Review and commit `rebar.config`, `rebar.config.script` when present, and `rebar.lock`. Updating Homebrew only upgrades the global CLI.
 
-Apply any configuration or data steps described above, then restart development servers and rebuild packaged releases. See the [upgrade guide](https://github.com/hegyessy/zev/blob/v0.13.0/README.md#upgrade-an-app).
+Apply any configuration or data steps described above, then restart development servers and rebuild packaged releases. See the [upgrade guide](https://github.com/hegyessy/zev/blob/v0.14.0/README.md#upgrade-an-app).

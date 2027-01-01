@@ -1,6 +1,6 @@
 {application, zev_channels, [
     {description, "Local channel memberships, change notifications, batching and presence"},
-    {vsn, "0.13.0"},
+    {vsn, "0.14.0"},
     {modules, []},
     {registered, [zev_channels_sup, zev_events, zev_events_pg]},
     {mod, {zev_channels_app, []}},

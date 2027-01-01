@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.14.0
+
 Ze'ev 0.14.0 requires Erlang/OTP 28 or newer. An HTTP client and a
 WebSocket subscriber can now work with the same record on one listener.
 The [board walkthrough](docs/site/priv/views/docs/channels.md#tutorial)

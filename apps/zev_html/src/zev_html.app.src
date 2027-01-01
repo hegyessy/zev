@@ -1,5 +1,5 @@
 {application, zev_html, [
     {description, "HTML trees, rendering and compiler diagnostics"},
-    {vsn, "0.13.0"}, {modules, []}, {registered, []},
+    {vsn, "0.14.0"}, {modules, []}, {registered, []},
     {applications, [kernel, stdlib]}
 ]}.

@@ -4,7 +4,7 @@
 -compile(warn_missing_doc).
 -export([run/2, parse/1, project/1, print_routes/1, version/0]).
 
-version() -> "0.13.0".
+version() -> "0.14.0".
 
 run(Args, Bundle) ->
     try execute(parse(Args), Bundle)
