@@ -158,7 +158,7 @@ all_variable_syntaxes_escape_text_test_() ->
         {<<"<b>&\"'">>, <<"&lt;b&gt;&amp;&quot;&#39;|&lt;b&gt;&amp;&quot;&#39;|&lt;b&gt;&amp;&quot;&#39;">>},
         {"<b>", <<"&lt;b&gt;|&lt;b&gt;|&lt;b&gt;">>},
         {false, <<"false|false|false">>}, {42, <<"42|42|42">>},
-        {1.25, <<"1.25|1.25|1.25">>}, {null, <<"||">>}, {nil, <<"||">>},
+        {1.25, <<"1.25|1.25|1.25">>}, {null, <<"||">>}, {nil, <<"||">>}, {undefined, <<"||">>},
         {fragment(), <<"<b>safe</b>|<b>safe</b>|<b>safe</b>">>}
     ]].
 
@@ -170,6 +170,21 @@ sections_keep_original_types_test() ->
         <<"{{#data.items}}{{name}} {{/data.items}}{{#data.absent}}wrong{{/data.absent}}"
           "{{^data.absent}}empty{{/data.absent}}">>,
         #{items => [#{name => <<"<Ada>">>}, #{name => <<"&Bob">>}], absent => false})).
+
+%% `undefined` is absent like `null` and `nil`: what maps:get(Key, Map, undefined)
+%% returns for a missing value hides a section and shows its inverted one.
+absent_and_present_values_test_() ->
+    Source = ~"{{#data.value}}shown{{/data.value}}{{^data.value}}hidden{{/data.value}}",
+    Absent = [undefined, null, nil, false, [], "", <<>>],
+    Present = [true, 0, 0.0, ~"text", 'Undefined', #{}, [undefined], {2027, 1, 1}],
+    [?_assertEqual(~"hidden", render_source(Source, #{value => Value})) || Value <- Absent] ++
+    [?_assertEqual(~"shown", render_source(Source, #{value => Value})) || Value <- Present] ++
+    [?_assertEqual(~"hidden", render_source(Source, #{})),
+        ?_assertEqual(~"hidden", render_source(Source, [{~"value", undefined}])),
+        %% Fields of an absent value are missing, and an absent list item shows nothing.
+        ?_assertEqual(~"none|[a][]", render_source(
+            ~"{{^data.user.name}}none{{/data.user.name}}|{{#data.rows}}[{{.}}]{{/data.rows}}",
+            #{user => undefined, rows => [~"a", undefined]}))].
 
 lambdas_rejected_test() ->
     ?assertError({template_lambdas_not_supported, [data, value]}, render_source(
@@ -354,7 +369,8 @@ unread_state_adds_no_work_test() ->
         Calls(~"Welcome, {{state.visitor}}.", Large)),
     ?assertMatch({~"widget", Count} when Count < 20, Calls(~"{{state.cart.7.name}}", Large)).
 
-%% Supported data renders byte for byte as it did before unread values were skipped.
+%% Supported data renders byte for byte as it did before unread values were skipped,
+%% except that `undefined` now inserts nothing, as `null` and `nil` do.
 supported_data_is_unchanged_test() ->
     Page = <<"<h1>{{data.title}}</h1>\n"
         "{{#data.items}}\n  {{> row}}\n{{/data.items}}\n"
@@ -379,7 +395,7 @@ supported_data_is_unchanged_test() ->
         state => #{site => #{~"name" => ~"Fieldnotes"}}, params => #{id => 7}},
     ?assertEqual(<<"<h1>Team &lt;1&gt;</h1>\n  <li>Ada (lead)\n  </li>\n"
         "  <li>Bob &amp; co (guest)\n    inactive\n</li>\n<p>missing</p>\nonoff\n"
-        "42 1.5 |undefined|chars|Fieldnotes|7\npaired [a][b]\n">>,
+        "42 1.5 ||chars|Fieldnotes|7\npaired [a][b]\n">>,
         zev_mustache:render(~"page", Ctx, Options)).
 
 render_state(Source, State) ->

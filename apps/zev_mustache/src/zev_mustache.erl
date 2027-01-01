@@ -101,6 +101,11 @@ written in decimal, so `{{state.cart.1}}` reads key `1`. When several keys
 share a name the binary wins, then the string, the atom, and the integer. Keys
 of other types, such as tuples, cannot be named. Input text never creates atoms.
 
+A `#` section is skipped, and a `^` section shown, when its value is missing,
+`false`, `undefined`, `null`, `nil`, an empty list, or an empty binary. Every
+other value opens the `#` section, including `0` and an empty map. As a
+variable `undefined`, `null`, and `nil` insert nothing; `false` inserts `false`.
+
 With component middleware, `{{{live}}}` renders the only declared component.
 Use `{{{live.date}}}` for a component named `date`. Only slots used in the
 template render. Each inserts trusted HTML and should appear once. Load the
@@ -285,6 +290,9 @@ normalize({Key, Value}, Names, Path) when is_binary(Key) ->
     {Key, normalize(Value, Names, [Key | Path])};
 normalize(Fun, _, Path) when is_function(Fun) -> reject(template_lambdas_not_supported, Path);
 normalize(Improper, _, Path) when is_list(Improper) -> reject(unsupported_template_value, Path);
+%% Erlang code says `undefined` for a value that is absent, as maps:get/3 and
+%% proplists:get_value/2 callers do. bbmustache knows only `null` and `nil`.
+normalize(undefined, _, _) -> null;
 normalize(Value, _, _) -> Value.
 
 fields(Entries, Names, Path) ->
