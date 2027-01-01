@@ -15,13 +15,15 @@ config() ->
 
 assets() ->
     {ok, Script} = file:read_file("experiments/cards/upload.js"),
-    #{~"upload.js" => Script}.
+    {ok, History} = file:read_file("experiments/cards/history.js"),
+    #{~"upload.js" => Script, ~"history.js" => History}.
 
-children() -> [#{id => card_room, start => {card_room, start_link, []}}].
+children() ->
+    [#{id => M, start => {M, start_link, []}} || M <- [card_room, trail_data]].
 
 routes() ->
     Browser = [zev:browser()],
-    [{post, ~"/upload", Browser, fun upload/1},
+    trail_board:routes() ++ [{post, ~"/upload", Browser, fun upload/1},
      {get, ~"/note", Browser, fun download/1} | zev_live:components(?MODULE, [{get, ~"/", Browser, fun page/1}])].
 
 private(Response) -> zev_http:header(~"cache-control", ~"no-store", Response).
