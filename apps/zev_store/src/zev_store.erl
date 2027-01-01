@@ -46,6 +46,12 @@ inner filters. `none` requires that no such row exists. With empty filters
 these test whether the relationship has any rows at all.
 Relationship filters may nest up to 16 levels. Deeper queries return
 `{error, invalid_query}` before reaching the adapter.
+
+`{Field, in, Values}` matches rows whose field equals one of the values.
+An empty list matches no row, so a list the application computed needs no
+special case. `all/3` then returns `{ok, []}`, `page/3` an empty page with
+`next => done` and `summarize/3` `{ok, []}`. Inside `none`, an empty list
+excludes nothing.
 """.
 -type filters() :: map() | [{atom(), eq | ne | lt | lte | gt | gte | in, term()}
                            | {atom(), any | none, filters()}].

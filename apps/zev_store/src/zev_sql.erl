@@ -276,6 +276,9 @@ predicate({K, Op, V}, Depth) -> compare([scope(Depth), K], Op, V).
 
 compare(Name, eq, null) -> [Name, ~" IS NULL"];
 compare(Name, ne, null) -> [Name, ~" IS NOT NULL"];
+%% `IN ()` is not standard SQL. State the outcome instead: no row is a
+%% member of an empty list. Nothing is bound.
+compare(_, in, []) -> ~"1 = 0";
 compare(Name, in, Values) -> [Name, {in, Values}];
 compare(Name, Op, Value) -> [Name, comparison(Op), {bind, Value}].
 

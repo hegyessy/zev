@@ -217,7 +217,8 @@ predicate(Types, {K, Op, Value}) when is_map_key(K, Types) ->
     case {Op, Value} of
         {eq, null} -> true;
         {ne, null} -> true;
-        {in, [_|_] = Vs} -> valid_list(fun(V) -> zev_model:valid(Type, V) end, Vs);
+        %% An application can compute an empty list. It matches no row.
+        {in, Vs} -> valid_list(fun(V) -> zev_model:valid(Type, V) end, Vs);
         _ -> lists:member(Op, [eq, ne, lt, lte, gt, gte]) andalso zev_model:valid(Type, Value)
     end;
 predicate(_, _) -> false.

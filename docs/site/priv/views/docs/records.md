@@ -48,6 +48,8 @@ Suppose Alice opens an entry and loses access to its category before she saves. 
 
 Declare every model the handler needs. The scope applies only through that handle and blocks native SQL and administration. Keep the unrestricted store private. Enforce rules shared with other writers in the database. A unique field stays unique across all owners.
 
+A filter on an empty list, such as `{id, in, []}`, matches no rows. `zev_store:all/3` returns `{ok, []}`, so a list of IDs you collected needs no special case when it is empty.
+
 Omitting a field on update preserves it. Use `null` to clear an optional field. Always fetch the original row on the server and check the submitted revision.
 
 If several operations must succeed together, use `zev_store:transaction/2` and pass its handle to each call. Return `ok` or `{ok, Value}` to commit. Other results roll back the transaction. If the connection fails during commit, check the saved state before retrying. The write may have succeeded.

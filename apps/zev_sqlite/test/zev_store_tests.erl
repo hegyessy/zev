@@ -11,7 +11,8 @@ portable_test_() ->
                            {book_form, fun book_form/1},
                            {save_all, fun save_all/1}, {batch_errors, fun batch_errors/1},
                            {loan_dates, fun loan_dates/1}, {timestamps, fun timestamps/1},
-                           {queries, fun queries/1}, {search, fun search/1}, {transactions, fun transactions/1},
+                           {queries, fun queries/1}, {empty_in, fun empty_in/1},
+                           {search, fun search/1}, {transactions, fun transactions/1},
                            {snapshot, fun snapshot/1}, {read_only, fun read_only/1},
                            {snapshot_lifetime, fun snapshot_lifetime/1},
                            {snapshot_owner_exit, fun snapshot_owner_exit/1},
@@ -448,9 +449,41 @@ queries(S) ->
         {published, gte, {1980,1,1}}], order_by => [{title, asc}], limit => 1})),
     ?assertEqual([Odd,~"b"], Titles(#{where => [{published, ne, null}, {published, lte, {1999,1,1}}]})),
     [?assertEqual({error, invalid_query}, zev_store:all(S, library_book, Invalid))
-        || Invalid <- [#{where => #{other => 1}}, #{where => [{id,in,[]}]},
+        || Invalid <- [#{where => #{other => 1}}, #{where => [{id,in,1}]},
+            #{where => [{id,not_in,[]}]},
             #{where => #{available => 1}}, #{include => [invalid]}, #{order_by => [{title, bad}]},
             #{order_by => [{title, asc}, {title, desc}]}, #{limit => 0}, #{wher => []}]].
+
+%% A list built by the application can be empty. No row is in it.
+empty_in(S) ->
+    {_, #{id := M} = Ada} = seed(S),
+    {ok, Kim} = zev_store:create(S, library_member, #{name => ~"Kim"}),
+    lend(S, ~"Emma", M, {2024,1,10}),
+    None = [{id, in, []}],
+    ?assertEqual({ok, []}, zev_store:all(S, library_book, #{where => None})),
+    ?assertEqual({ok, []}, zev_store:all(S, library_book,
+        #{where => [{available, eq, true}, {title, in, []}], include => [loans], limit => 1})),
+    ?assertEqual({ok, #{rows => [], next => done}}, zev_store:page(S, library_book,
+        #{where => None, order_by => [{title, asc}], limit => 1})),
+    ?assertEqual({ok, []}, zev_store:summarize(S, library_loan,
+        #{where => [{book_id, in, []}], group_by => member_id, select => #{books => count}})),
+    Members = fun(Where) -> zev_store:all(S, library_member, #{where => Where}) end,
+    ?assertEqual({ok, []}, Members([{loans, any, None}])),
+    ?assertEqual({ok, [Ada, Kim]}, Members([{loans, none, None}])),
+    ?assertEqual({ok, []}, zev_store:transaction(S, fun(Tx) ->
+        zev_store:all(Tx, library_loan, #{where => [{due, in, []}]})
+    end)).
+
+%% The same rule has to reach each database as valid SQL without a value.
+empty_in_sql_test() ->
+    Spec = #{table => books, fields => #{title => #{type => text}}},
+    Op = {select, [{title, in, []}, {id, in, [1]}], [{id, asc}], infinity},
+    [begin
+        {ok, {SQL, Args}} = zev_sql:execute(Dialect, Spec, Op,
+            fun(_, SQL, Args) -> {ok, {iolist_to_binary(SQL), Args}} end),
+        ?assertNotEqual(nomatch, binary:match(SQL, ~"WHERE 1 = 0 AND ")),
+        ?assertEqual(Expected, Args)
+    end || {Dialect, Expected} <- [{sqlite, [1]}, {libsql, [1]}, {postgres, [[1]]}]].
 
 predicate_budget_test() ->
     with_store(fun(M) -> zev_store:open(":memory:", M) end, fun(S) ->
