@@ -264,7 +264,7 @@ diagnostic(Summary, Location, Fix, Docs) ->
 manifest_location({Kind, Path}) when Kind =:= invalid_path; Kind =:= invalid_hash;
         Kind =:= invalid_bytes; Kind =:= size_mismatch; Kind =:= hash_mismatch;
         Kind =:= missing_loaded_file; Kind =:= loaded_file_mismatch;
-        Kind =:= unsupported_file; Kind =:= not_directory;
+        Kind =:= unsupported_file; Kind =:= unexpected_file; Kind =:= not_directory;
         Kind =:= invalid_static_directory ->
     io_lib:format("  asset_manifest file: ~ts\n  Validation: ~p", [display(Path), Kind]);
 manifest_location({Kind, Alias}) when Kind =:= invalid_alias; Kind =:= missing_entry_target ->

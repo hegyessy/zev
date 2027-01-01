@@ -146,7 +146,8 @@ manifest_diagnostics_test() ->
         Message = zev_errors:format({invalid_asset_manifest, Cause}),
         assert_contains(Message, ["styles/site.css", "Rebuild the manifest", "hashes and byte counts"])
     end, [{hash_mismatch, <<"styles/site.css">>},
-        {loaded_file_mismatch, <<"styles/site.css">>}, {invalid_path, <<"styles/site.css">>}]),
+        {loaded_file_mismatch, <<"styles/site.css">>}, {invalid_path, <<"styles/site.css">>},
+        {unexpected_file, <<"styles/site.css">>}]),
     Entry = zev_errors:format({invalid_asset_manifest, {missing_entry_target, <<"main">>}}),
     assert_contains(Entry, ["entry: main", "missing_entry_target", "Rebuild"]),
     Base = zev_errors:format({invalid_asset_manifest, invalid_base}),
