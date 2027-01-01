@@ -79,9 +79,17 @@ listing_options_test() ->
     ?assertEqual(25, length(Rows)),
     {ok, #{data := More, meta := #{has_more := true}}} = zev_content:list(Loaded, #{limit => 100}),
     ?assertEqual(100, length(More)),
+    ?assertMatch({ok, #{data := [_], meta := #{has_more := false}}},
+        zev_content:list(Loaded, #{offset => 100})),
+    ?assertMatch({ok, #{data := [], meta := #{has_more := false}}},
+        zev_content:list(Loaded, #{offset => 500})),
     [?assertError({invalid_option, content, Key, Reason}, zev_content:list(Loaded, Options)) ||
         {Options, Key, Reason} <- [
             {#{limit => 101}, limit, expected_1_to_100},
+            {#{offset => -1}, offset, expected_nonnegative_integer},
+            {#{tag => 7}, tag, expected_text},
+            {#{filter => #{titel => ~"Tea"}}, filter, unknown_field},
+            {#{sort => [{titel, desc}]}, sort, unknown_field},
             {#{filter => #{~"title" => ~"Tea"}}, filter, expected_atom_keys},
             {#{sort => [{date, asc}, {date, desc}]}, sort, duplicate_field},
             {#{sort => [{title, wrong}]}, sort, invalid},
@@ -105,6 +113,16 @@ bundle_assets_and_snapshots_test() ->
         ?assertMatch(#{status := 200, body := <<"first image">>, headers := #{
             <<"content-type">> := <<"image/jpeg">>, <<"cache-control">> := <<"no-cache">>}},
             Get(Old, <<"my-trip">>, <<"photo-1.jpg">>)),
+        #{headers := #{~"etag" := Tag}} = Get(Old, ~"my-trip", ~"photo-1.jpg"),
+        Conditional = fun(Method, Value) ->
+            Handler((ctx(Old, ~"my-trip"))#{
+                params => #{~"entry" => ~"my-trip", ~"image" => ~"photo-1.jpg"},
+                request => #{method => Method, headers => #{~"if-none-match" => Value}}})
+        end,
+        ?assertMatch(#{status := 304, body := <<>>, headers := #{~"etag" := Tag}},
+            Conditional(~"GET", <<"W/", Tag/binary>>)),
+        ?assertMatch(#{status := 304}, Conditional(~"HEAD", ~"*")),
+        ?assertMatch(#{status := 200}, Conditional(~"GET", ~"old")),
         [ ?assertMatch(#{status := 404}, Get(Old, <<"my-trip">>, Name)) ||
             Name <- [<<"trip.md">>, <<"notes.txt">>, <<"script.svg">>, <<"link.jpg">>,
                      <<".hidden.png">>, <<"../photo-1.jpg">>]],
@@ -334,3 +352,17 @@ listing_sort_order_test() ->
     ?assertEqual([~"a2", ~"b", ~"a1", ~"missing", ~"null"], Slugs(#{sort => [{tags, asc}]})),
     ?assertEqual([~"null"], Slugs(#{filter => #{title => null}})),
     ?assertEqual([~"a2"], Slugs(#{filter => #{title => ~"A", tags => []}})).
+
+renderer_contract_test() ->
+    ?assertError({invalid_option, content, renderer, module_unavailable},
+        zev_content:load("unused", #{renderer => {missing_content_renderer, #{}}})),
+    ?assertError({invalid_option, content, renderer, expected_binary_templates}, load(#{foo => #{}})),
+    ?assertError({invalid_content_metadata, ~"a", title}, load(#{~"a" => #{title => 42}})),
+    ?assertError({invalid_content_metadata, ~"a", tags}, load(#{~"a" => #{tags => [42]}})),
+    ?assertError({invalid_content_slug, ~"a", _}, load(#{~"a" => #{slug => <<"a", 160/utf8, "b">>}})),
+    ?assertError({invalid_option, content, prefix, _},
+        zev_content:load("unused", #{prefix => ~"posts/\n", renderer => {zev_content_fixture, #{}}})),
+    Loaded = load(#{~"a" => #{url => ~"javascript:x", tags => [~"a", ~"b"]}, ~"b" => #{}}),
+    {ok, #{data := [Row]}} = zev_content:list(Loaded, #{tag => ~"b"}),
+    ?assertNot(maps:is_key(url, Row)),
+    ?assertNot(maps:is_key(url, maps:get(metadata, Row))).
