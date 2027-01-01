@@ -143,3 +143,59 @@ full_replacement_test() ->
     {ok,Key,B} = zev_tracker:track(self(), two, 3, A),
     ?assertMatch({{snapshot,1,2,[{Key,two,3}]},_}, zev_tracker:next(B,Stream)),
     _ = zev_tracker:untrack(self(), B).
+
+%% Compare deliveries to immutable views captured at send time. A delayed
+%% snapshot may still be accepted after its origin has moved on.
+seeded_replication_test() ->
+    rand:seed(exsss, {57, 40, 2027}),
+    Pids = [subscriber() || _ <- lists:seq(1, 4)],
+    R = zev_replica:new(4, 5, fun is_integer_pair/2),
+    try
+        Seen = simulate(5000, Pids, 1, zev_tracker:new(1, 4), zev_tracker:stream(), R, 0, none, #{}),
+        ?assertEqual([delta, ignored, ok, renew, resync, snapshot], lists:sort(maps:keys(Seen)))
+    after [P ! stop || P <- Pids] end.
+
+is_integer_pair(A, B) -> is_integer(A) andalso is_integer(B).
+
+simulate(0, _, _, Tracker, _, _, _, _, Seen) ->
+    clear_monitors(Tracker),
+    Seen;
+simulate(N, Pids, E, T, S, R, Time, Late, Seen) ->
+    Pid = lists:nth(rand:uniform(length(Pids)), Pids),
+    {Epoch, Next} = case rand:uniform(12) of
+        1 -> clear_monitors(T), {E + 1, zev_tracker:new(E + 1, 4)};
+        2 -> {E, zev_tracker:untrack(Pid, T)};
+        K when K =< 5 -> {E, T};
+        _ ->
+            {ok, _, Updated} = zev_tracker:track(Pid, rand:uniform(2), N, T),
+            {E, Updated}
+    end,
+    Now = Time + case rand:uniform(10) of 1 -> 6; _ -> 1 end,
+    {Packet, Stream} = zev_tracker:next(Next, S),
+    Sent = {Packet, {Epoch, zev_tracker:entries(Next)}},
+    {Deliver, Pending} = case rand:uniform(5) of
+        1 -> {none, Sent};
+        2 -> {Late, Sent};
+        3 -> {Sent, Sent};
+        _ -> {Sent, Late}
+    end,
+    Expired = zev_replica:expire(Now, R),
+    case Now - Time >= 5 of
+        true -> ?assertEqual(#{}, element(2, zev_replica:view(Now, Expired)));
+        false -> ok
+    end,
+    {Out, Replica, Counts} = deliver(Deliver, Now, Stream, Expired, Seen),
+    simulate(N - 1, Pids, Epoch, Next, Out, Replica, Now, Pending, Counts).
+
+deliver(none, _, S, R, Seen) -> {S, R, Seen};
+deliver({Packet, Expected}, Now, S, R, Seen) ->
+    {Status, Replica} = zev_replica:accept(Packet, Now, R),
+    Next = case Status of
+        ok -> ?assertEqual(Expected, zev_replica:view(Now, Replica)), S;
+        ignored -> ?assertEqual(R, Replica), S;
+        resync -> ?assertEqual(R, Replica), zev_tracker:resync(S)
+    end,
+    {Next, Replica, Seen#{Status => true, element(1, Packet) => true}}.
+
+clear_monitors(T) ->
+    lists:foldl(fun zev_tracker:untrack/2, T, zev_tracker:pids(T)).
