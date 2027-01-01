@@ -1,6 +1,21 @@
 -module(zev_cli_move_tests).
 -include_lib("eunit/include/eunit.hrl").
 
+linked_launcher_test() -> with_app(fun(Root) ->
+    put(Root, "rebar.config", ["{deps, [", git(zev, "{tag, \"v0.7.0\"}"), "]}.\n"]),
+    {ok, #{deps := Deps}} = zev_cli_deps:inspect_setup(Root, #{}),
+    put(Root, "tools/tailwind", "original"),
+    Bin = filename:join(Root, "bin"),
+    ok = file:make_symlink("tools", Bin),
+    Plan = fun() -> zev_cli_move:plan(Root, bundle(), Deps, "v0.11.0", []) end,
+    ?assertThrow({cli_error, _}, Plan()),
+    ok = file:delete(Bin),
+    ok = file:make_dir(Bin),
+    ok = file:make_symlink("../tools/tailwind", filename:join(Bin, "tailwind")),
+    ?assertThrow({cli_error, _}, Plan()),
+    ?assertEqual(~"original", zev_cli_files:read(filename:join(Root, "tools/tailwind")))
+end).
+
 git_app_moves_to_versions_test() -> with_app(fun(Root) ->
     put(Root, "rebar.config", ["%% Keep café.\n{deps, [", git(zev, "{tag, \"v0.7.0\"}"), ", cowboy, ",
         git(zev_passkey, "{ref, \"250cb324c57503ba3d6b454519d3d26c8529112c\"}"), "]}.\n"]),

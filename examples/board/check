@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../.."
+BOARD_TMP=$(mktemp -d)
+export BOARD_TMP
+trap 'rm -rf "$BOARD_TMP"' EXIT
+ERL_LIBS="$PWD/_build/default/lib" erlc -Werror -DTEST -o "$BOARD_TMP" examples/board/src/*.erl examples/board/test/*.erl
+erl -noshell -pa _build/default/lib/*/ebin "$BOARD_TMP" -eval '
+    ok = eunit:test([board_store_tests, board_sync_tests, board_gate_tests], [verbose]), halt().'

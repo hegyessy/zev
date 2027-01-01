@@ -275,9 +275,6 @@ handle_cast({offer, Caller, Ref, Until},
     end;
 handle_cast({withdraw, Ref}, #state{borrower = {_, Ref}, owner = none} = S) ->
     {noreply, S#state{borrower = none}};
-handle_cast({borrow, {Pid, _} = From, Ref}, #state{borrower = none, schemas = Schemas} = S) ->
-    gen_server:reply(From, {ok, {{self(), Ref}, Schemas, none}}),
-    {noreply, S#state{borrower = {Pid, Ref}}};
 handle_cast(_, S) -> {noreply, S}.
 
 -doc false.

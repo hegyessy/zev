@@ -24,6 +24,9 @@ check(Root) -> zev_tool_files:temporary(fun(Work) ->
     ok = zev_tool_files:write(filename:join(App, "config/development.config"), ~"[].\n"),
     generate(Root, App, Cli, Env),
     development_release_config(App),
+    run([Cli, "add", "channels"], App, Env),
+    run([Cli, "g", "channel", "updates"], App, Env),
+    run([Cli, "g", "api", "messages"], App, Env),
     second_resource(App, Cli, Env),
     grouped_resource(Root, App, Cli, Env),
     model_rules(App),
@@ -56,7 +59,7 @@ check(Root) -> zev_tool_files:temporary(fun(Work) ->
     run([Cli, "build"], App, Env),
     Packages = zev_tool_distribution:packages(),
     Expected = lists:usort(["generator_app" | lists:append([maps:get(Name, Packages) ||
-        Name <- ["zev", "zev_cli", "zev_dev", "zev_sqlite", "zev_session", "zev_csrf"]])]),
+        Name <- ["zev", "zev_cli", "zev_dev", "zev_sqlite", "zev_session", "zev_csrf", "zev_channels", "zev_websocket"]])]),
     zev_tool_distribution:closure(App, Expected),
     html_setup(Root, App, Cli, Env),
     zev_tool_distribution:closure(App, lists:usort(Expected ++ maps:get("zev_html", Packages))),

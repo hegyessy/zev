@@ -1,6 +1,25 @@
 -module(zev_cli_optional_tests).
 -include_lib("eunit/include/eunit.hrl").
 
+reject_trailing_newline_test() ->
+    ?assertThrow({cli_error, _}, zev_cli_scaffold:app_name("demo_space\n")),
+    ?assertThrow({cli_error, _}, zev_cli_scaffold:page_name("posts/show\n")),
+    ?assertThrow({cli_error, _}, zev_cli_scaffold:route_path("/posts/show\n")).
+
+spaced_map_test() ->
+    [with_project(fun(Root) ->
+        Path = "src/cli_example.erl",
+        Before = read(Root, Path),
+        Source = binary:replace(Before, ~"#{", Opener, [global]),
+        ?assertNotEqual(Before, Source),
+        ok = write(Root, Path, Source),
+        ok = zev_cli_files:apply(Root, plan(Root, [sessions]), existing, false),
+        ?assertMatch(#{views := #{layout := ~"layouts/site"},
+                       sessions := #{store := memory}}, app_config(Root)),
+        ?assertNotEqual(nomatch, binary:match(read(Root, Path), Opener)),
+        ?assertEqual([], plan(Root, [sessions]))
+    end) || Opener <- [~"# {", ~"# % café {\n  {"]].
+
 optional_commands_test() ->
     [?assertEqual({add_optional, Feature, #{dry_run => true}},
         zev_cli:parse(["add", atom_to_list(Feature), "--dry-run"])) ||
@@ -833,3 +852,30 @@ with_project(Fun) ->
         ok = zev_cli_files:apply(Root, Plan, new, false),
         Fun(Root)
     after file:del_dir_r(Dir) end.
+
+channels_and_api_test() -> with_project(fun(Root) ->
+    {add_optional, channels, _} = zev_cli:parse(["add", "channels"]),
+    Generate = fun(Args) ->
+        {generate, Kind, Name, Options} = zev_cli:parse(["g" | Args]),
+        zev_cli_generate:plan(Kind, bundle(), Root, "cli_example", Name, Options)
+    end,
+    Before = snapshot(Root),
+    {Channel, _} = Generate(["channel", "updates", "--dry-run"]),
+    ok = zev_cli_files:apply(Root, Channel, existing, true),
+    ?assertEqual(Before, snapshot(Root)),
+    ok = zev_cli_files:apply(Root, Channel, existing, false),
+    ?assertEqual([], plan(Root, [channels])),
+    {Api, _} = Generate(["api", "messages"]),
+    ok = zev_cli_files:apply(Root, Api, existing, false),
+    Source = read(Root, "src/cli_example.erl"),
+    [?assertNotEqual(nomatch, binary:match(Source, Text)) ||
+        Text <- [~"/socket/updates", ~"/api/messages", ~"cli_example_messages_api:post/1"]],
+    ?assertThrow({cli_error, _}, Generate(["api", "other", "--path", "/socket/updates"])),
+    ?assertThrow({cli_error, _}, Generate(["channel", "other", "--path", "/../bad"])),
+    ?assertThrow({cli_error, _}, Generate(["api", "other", "--manual-setup"])),
+    {Detached, _} = Generate(["api", "admin/updates", "--no-route"]),
+    ?assertEqual(2, length(Detached)),
+    ?assertMatch({create, _, _, _}, lists:keyfind("src/cli_example_admin_updates_api.erl", 2, Detached)),
+    {Files, _} = Generate(["channel", "other", "--manual-setup", "--no-route"]),
+    ?assertEqual(2, length(Files))
+end).

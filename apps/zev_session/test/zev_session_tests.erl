@@ -141,9 +141,7 @@ late_response(Action, Transition) -> with_store(fun(Pid) ->
     after 1000 -> error(timeout) end
 end).
 
-%% A logout asks only that the session it loaded be gone. When another request
-%% removed that session first, or it expired, the logout keeps its response and
-%% removes the cookie: a double-clicked logout must not end on a conflict page.
+%% A retiring key cannot prove which operation won the race.
 late_clear_test_() ->
     [?_test(late_clear(Transition)) || Transition <- [clear, renew, expire]].
 late_clear(Transition) ->
@@ -159,15 +157,35 @@ late_clear(Transition) ->
             end,
             zev_session:clear(zev_http:redirect(~"/signed-out"))
         end),
-        ?assertMatch(#{status := 303, headers := #{~"location" := ~"/signed-out",
-            ~"cache-control" := ~"no-store"},
-            cookies := #{~"__Host-zev_test" := {<<>>, #{max_age := 0}}}}, Response),
+        ?assertMatch(#{status := 409, headers := #{~"cache-control" := ~"no-store"}}, Response),
+        ?assertNot(maps:is_key(cookies, Response)),
+        ?assertNot(maps:is_key(~"location", maps:get(headers, Response))),
         run(Pid, Cookie, fun(Ctx) ->
             ?assertEqual(undefined, zev_session:get(color, Ctx)), zev_http:text(<<>>)
         end)
     after gen_server:stop(Pid) end.
 
-%% Only a missing session counts as cleared. A store that cannot answer has
+stale_cookie_after_renewal_test() -> with_store(fun(Pid) ->
+    Old = cookie(run(Pid, <<>>, set())),
+    New = cookie(run(Pid, Old, fun(_) ->
+        zev_session:renew(#{user => ada}, zev_http:text(~"renewed"))
+    end)),
+    Reply = run(Pid, Old, fun(_) -> zev_session:clear(zev_http:text(~"done")) end),
+    ?assertMatch(#{status := 200, cookies := #{~"__Host-zev_test" := {<<>>, #{max_age := 0}}}}, Reply),
+    run(Pid, New, fun(Ctx) ->
+        ?assertEqual(ada, zev_session:get(user, Ctx)), zev_http:text(<<>>)
+    end)
+end).
+
+sequential_clear_test() -> with_store(fun(Pid) ->
+    Cookie = cookie(run(Pid, <<>>, set())),
+    [begin
+        Reply = run(Pid, Cookie, fun(_) -> zev_session:clear(zev_http:text(~"done")) end),
+        ?assertMatch(#{status := 200, cookies := #{~"__Host-zev_test" := {<<>>, #{max_age := 0}}}}, Reply)
+    end || _ <- [first, second]]
+end).
+
+%% A store that cannot answer has
 %% not confirmed the logout, so the cookie stays and the response says so.
 failed_clear_does_not_report_success_test() ->
     {ok, Pid} = zev_session_memory:start_link(#{}),
@@ -330,3 +348,64 @@ guard_outage_test() ->
         gen_server:stop(Pid),
         ?assertNot(Guard())
     after case is_process_alive(Pid) of true -> gen_server:stop(Pid); false -> ok end end.
+
+header_boundary_test() -> with_store(fun(Pid) ->
+    Cookie = cookie(run(Pid, <<>>, set())),
+    Padding = binary:copy(~"x", 8192 - byte_size(Cookie) - 4),
+    AtLimit = <<Cookie/binary, "; a=", Padding/binary>>,
+    ?assertMatch(#{status := 200}, run(Pid, AtLimit, fun(Ctx) ->
+        ?assertEqual(blue, zev_session:get(color, Ctx)),
+        zev_http:text(~"ok")
+    end)),
+    ?assertMatch(#{status := 400}, run(Pid, <<AtLimit/binary, "x">>, fun(_) -> error(unexpected) end))
+end).
+
+store_limit_test() ->
+    {ok, Pid} = zev_session_memory:start_link(#{max_sessions => 1, max_data_bytes => 128}),
+    try
+        TooLarge = run(Pid, <<>>, fun(_) ->
+            zev_session:put(note, binary:copy(~"z", 512), zev_http:text(~"ok"))
+        end),
+        ?assertMatch(#{status := 500}, TooLarge),
+        Cookie = cookie(run(Pid, <<>>, set())),
+        Full = run(Pid, <<>>, set()),
+        ?assertMatch(#{status := 503}, Full),
+        [?assertNot(maps:is_key(cookies, Failed)) || Failed <- [TooLarge, Full]],
+        ?assertMatch(#{status := 200}, run(Pid, Cookie, set()))
+    after gen_server:stop(Pid) end.
+
+middleware_contract_test() -> with_store(fun(Pid) ->
+    C = config(Pid),
+    Secure = zev_session:middleware(C#{same_site => none}),
+    ?assertMatch(#{cookies := #{~"__Host-zev_test" := {_, #{same_site := none, secure := true}}}},
+        Secure(#{request => #{headers => #{}}}, set())),
+    ?assertError({invalid_option, sessions, same_site, none_requires_https},
+        zev_session:middleware(C#{same_site => none, development_http => true, origin => ~"http://localhost"})),
+    ?assertError(nested_session_middleware, run(Pid, <<>>, fun(Ctx) -> Secure(Ctx, set()) end)),
+    ?assertError(session_change_after_clear, run(Pid, <<>>, fun(_) ->
+        zev_session:put(color, blue, zev_session:clear(zev_http:text(~"ok")))
+    end))
+end).
+
+late_json_logout_test() -> with_store(fun(Pid) ->
+    Cookie = cookie(run(Pid, <<>>, set())),
+    Session = zev_session:middleware((config(Pid))#{errors => json}),
+    Request = #{request => #{method => ~"POST", headers => #{~"cookie" => Cookie}}, state => #{}},
+    Reply = Session(Request, fun(Ctx) ->
+        ?assertEqual(blue, zev_session:get(color, Ctx)),
+        SignIn = run(Pid, Cookie, fun(_) -> zev_session:renew(#{user => ada}, zev_http:text(~"ok")) end),
+        self() ! {renewed_cookie, cookie(SignIn)},
+        zev_session:clear(zev_http:json(#{signed_out => true}))
+    end),
+    ?assertMatch(#{status := 409, headers := #{~"cache-control" := ~"no-store"}}, Reply),
+    ?assertEqual(#{~"error" => ~"session_conflict"}, json:decode(iolist_to_binary(maps:get(body, Reply)))),
+    ?assertNot(maps:is_key(cookies, Reply)),
+    receive
+        {renewed_cookie, Current} ->
+            run(Pid, Current, fun(Ctx) ->
+                ?assertEqual(ada, zev_session:get(user, Ctx)),
+                zev_http:text(~"ok")
+            end)
+    after 1000 -> error(missing_renewal)
+    end
+end).

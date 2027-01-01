@@ -1,4 +1,5 @@
 -module(zev_cowboy_tests).
+-export([init/2, websocket_handle/2, websocket_info/2]).
 -include_lib("eunit/include/eunit.hrl").
 -export([log/2]).
 
@@ -7,6 +8,7 @@ http_test_() ->
         ?_test(get_and_head(Port)),
         ?_test(methods(Port)),
         ?_test(authentication(Port)),
+        ?_test(websocket(Port)),
         ?_test(path_security(Port)),
         ?_test(body_limits(Port)),
         ?_test(crash_isolation(Port))
@@ -16,6 +18,16 @@ body_deadline_test_() ->
     %% Only the deliberately incomplete request needs a short body deadline.
     {setup, fun() -> setup(zev_http_deadline_test, #{body_timeout_ms => 150}) end,
         fun cleanup/1, fun({_, Port}) -> ?_test(body_deadline(Port)) end}.
+
+early_error_headers_test_() ->
+    [{setup, fun() -> setup(zev_early_test, #{body_timeout_ms => 150,
+                                             early_error_headers => Callback}) end,
+      fun cleanup/1, fun({_, Port}) -> ?_test(begin
+          body_limits(Port),
+          body_deadline(Port)
+      end) end}
+     || Callback <- [fun(_) -> error(callback_failed) end, fun(_) -> invalid end,
+                     fun(_) -> #{~"content-length" => ~"1234"} end]].
 
 handler_idle_deadline_test_() ->
     [begin
@@ -130,7 +142,17 @@ setup(Listener, Options) ->
             _ -> zev_http:text(401, <<"Unauthorized">>)
         end
     end,
+    Decorate = fun(Ctx, Next) ->
+        R = zev_http:header(~"x-upgrade", ~"ready", Next(Ctx)),
+        zev_http:cookie(~"board", ~"ready", #{}, R)
+    end,
     App = zev_web:compile([
+        {get, ~"/forced", fun(_) ->
+            #{status => 101, headers => #{}, body => <<>>, websocket => {?MODULE, authorized}}
+        end},
+        {get, ~"/socket", [Auth, Decorate], fun(Ctx) ->
+            zev_cowboy:websocket(Ctx, ?MODULE, authorized)
+        end},
         {get, <<"/health">>, fun(_) -> zev_http:text(<<"ok">>) end},
         {get, <<"/hello/:name">>, fun(R) -> zev_http:text(zev_http:param(<<"name">>, R)) end},
         {get, <<"/private">>, [Auth], fun(_) -> zev_http:text(<<"private">>) end},
@@ -217,3 +239,47 @@ parse_response(Data) ->
         [Name, Value] = binary:split(Line, <<": ">>), {Name, Value}
     end || Line <- Lines]),
     {binary_to_integer(Code), Headers, Body}.
+
+init(Req, authorized) -> {cowboy_websocket, Req, ready}.
+websocket_handle(_, State) -> {[], State}.
+websocket_info(_, State) -> {[], State}.
+
+websocket(Port) ->
+    ?assertMatch({426, #{~"upgrade" := ~"websocket"}, _},
+        request(Port, ~"GET", ~"/forced", [], <<>>)),
+    Auth = ~"authorization: Bearer test\r\n",
+    Key = ~"dGhlIHNhbXBsZSBub25jZQ==",
+    ?assertMatch({401, _, _}, handshake(Port, <<>>, Key)),
+    ?assertMatch({426, #{~"upgrade" := ~"websocket", ~"connection" := ~"upgrade",
+                        ~"x-upgrade" := ~"ready", ~"set-cookie" := <<"board=ready", _/binary>>}, _},
+        handshake(Port, Auth, ~"bad")),
+    ?assertMatch({426, _, _}, handshake(Port, Auth, ~"!!!!!!!!!!!!!!!!!!!!!!!!")),
+    {101, Headers, _} = handshake(Port, Auth, Key),
+    ?assertEqual(~"ready", maps:get(~"x-upgrade", Headers)),
+    ?assertMatch(<<"board=ready", _/binary>>, maps:get(~"set-cookie", Headers)),
+    ?assertEqual(~"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", maps:get(~"sec-websocket-accept", Headers)).
+
+handshake(Port, Auth, Key) ->
+    {ok, Socket} = gen_tcp:connect({127,0,0,1}, Port, [binary, {active, false}], 2000),
+    try
+        ok = gen_tcp:send(Socket, [
+            ~"GET /socket HTTP/1.1\r\nhost: localhost\r\nconnection: Upgrade\r\n",
+            ~"upgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: ",
+            Key, ~"\r\n", Auth, ~"\r\n"]),
+        receive_head(Socket, <<>>)
+    after gen_tcp:close(Socket) end.
+
+receive_head(Socket, Acc) ->
+    {ok, Data} = gen_tcp:recv(Socket, 0, 2000),
+    Bin = <<Acc/binary, Data/binary>>,
+    case binary:match(Bin, ~"\r\n\r\n") of
+        nomatch -> receive_head(Socket, Bin);
+        _ -> parse_response(Bin)
+    end.
+
+json_deadline_test_() ->
+    {setup, fun() -> setup(zev_json_deadline, #{body_timeout_ms => 150, early_errors => json}) end,
+        fun cleanup/1, fun({_, Port}) -> ?_test(begin
+            {408, _, Body} = request(Port, ~"POST", ~"/echo", [~"content-length: 8\r\n"], ~"1"),
+            ?assertEqual(#{~"error" => ~"request_timeout"}, json:decode(Body))
+        end) end}.

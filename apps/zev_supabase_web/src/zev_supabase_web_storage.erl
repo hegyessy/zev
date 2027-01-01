@@ -14,8 +14,14 @@ from_env(Settings, Table, Env) ->
             Directory = zev_env:required("SESSION_DATA_DIR", Env),
             require(binary:match(Directory, <<0>>) =:= nomatch, ~"SESSION_DATA_DIR", invalid_directory),
             Durable = provider_store(Settings, Table, Env),
-            Durable#{browser_storage => #{table => Table, directory => binary_to_list(Directory)}};
+            Durable#{browser_storage => #{table => Table, directory => native_path(Directory)}};
         _ -> error({invalid_environment, ~"SESSION_STORE", expected_memory_or_mnesia}, [])
+    end.
+
+native_path(Bytes) ->
+    case file:native_name_encoding() of
+        utf8 -> unicode:characters_to_list(Bytes);
+        latin1 -> binary_to_list(Bytes)
     end.
 
 provider_store(#{mode := local} = Settings, _, _) -> Settings;
@@ -60,6 +66,7 @@ children(_) -> [].
 
 start(#{browser_storage := #{directory := Directory}}) ->
     try
+        ok = check_legacy_path(Directory),
         case application:load(mnesia) of
             ok -> ok;
             {error, {already_loaded, mnesia}} -> ok
@@ -80,6 +87,25 @@ start(#{browser_storage := #{directory := Directory}}) ->
         _:_ -> error({supabase_web_storage, startup_failed}, [])
     end;
 start(_) -> ok.
+
+%% Prior releases treated UTF-8 bytes as code points. Refuse to select a
+%% different database if that path exists or cannot be inspected. Check
+%% at startup, when mounts and the working directory have been selected.
+check_legacy_path(Directory) ->
+    case file:native_name_encoding() of
+        latin1 -> ok;
+        utf8 -> check_utf8_path(Directory)
+    end.
+
+check_utf8_path(Directory) ->
+    case binary_to_list(unicode:characters_to_binary(Directory)) of
+        Directory -> ok;
+        Legacy ->
+            case file:read_link_info(Legacy) of
+                {error, enoent} -> ok;
+                _ -> error({supabase_web_storage, directory_conflict}, [])
+            end
+    end.
 
 install(#{browser_storage := #{table := Table}, mode := Mode} = Settings) ->
     ok = start(Settings),

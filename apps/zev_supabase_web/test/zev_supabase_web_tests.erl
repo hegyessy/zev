@@ -349,3 +349,17 @@ assert_safe_error(Run, Expected, Secret) ->
             erl_error:format_exception(error, Reason, Stack)]),
         ?assertEqual(nomatch, binary:match(Printed, Secret))
     end.
+
+json_guard_test() ->
+    Web = zev_supabase_web:middleware(provider()),
+    Guard = fun(Mode, Headers) ->
+        Run = zev_http:pipeline([Web, zev_supabase_web:require(#{auth => Mode, errors => json})],
+            fun no_handler/1),
+        Run(ctx(Headers))
+    end,
+    #{status := 401, headers := #{~"www-authenticate" := ~"Bearer"}, body := Body} =
+        Guard(bearer, #{}),
+    ?assertEqual(#{~"error" => ~"unauthorized"}, json:decode(iolist_to_binary(Body))),
+    #{status := 503, body := Failure} = Guard(bearer, #{~"authorization" => ~"Bearer test"}),
+    ?assertEqual(#{~"error" => ~"unavailable"}, json:decode(iolist_to_binary(Failure))),
+    ?assertError(invalid_supabase_require_options, zev_supabase_web:require(#{errors => xml})).

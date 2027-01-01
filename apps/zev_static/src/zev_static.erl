@@ -88,7 +88,7 @@ Requires a trusted writable filesystem.
 Errors: `{invalid_export_entry, Position, Expected}`,
 `{invalid_export_path, Path}`, `{reserved_export_path, Path}`,
 `duplicate_export_destination`, `{export_path_case_collision, First, Second}`,
-`{invalid_path_prefix, Prefix}`, `{unexported_link, Source, Link}`,
+`{invalid_path_prefix, Detail}`, `{unexported_link, Source, Link}`,
 `{unsupported_export_link, Source, Link}`, `{export_scan_limit, Source, Reason}`,
 `{unsupported_export_element, Source, Tag}`,
 `{unsupported_export_attribute, Source, Name}`, `{duplicate_html_id, Source, Id}`,
@@ -234,6 +234,7 @@ public_link(Source, Value, Mapping) ->
     case local_link(Source, Value) of
         external -> Value;
         #{path := Path} = Parts ->
+            %% local_link/2 already decoded the path once.
             case maps:find(Path, Mapping) of
                 {ok, Public} -> uri_string:recompose((maps:with([query, fragment], Parts))#{path => Public});
                 error -> error({unexported_link, Source, Value})
@@ -271,6 +272,7 @@ Reads `zev-static.json` into atom-named manifest fields; entries have binary
 directory. Missing/non-regular manifests, read failures, invalid JSON, and
 malformed shapes raise exceptions.
 """.
+-spec manifest(file:filename_all()) -> map().
 manifest(Directory) ->
     Raw = json:decode(read(filename:join(Directory, "zev-static.json"))),
     #{<<"format">> := Format, <<"prefix">> := Prefix, <<"pages">> := Pages,
@@ -297,6 +299,7 @@ for a local link that cannot be read, such as one with a malformed `%` escape,
 `{export_scan_limit, SourceUrl, Reason}`; missing/non-regular files and malformed
 manifests also raise exceptions. Checks links, not byte integrity or unrelated files.
 """.
+-spec validate(file:filename_all()) -> ok.
 validate(Directory) -> validate(Directory, manifest(Directory)).
 
 validate(Directory, #{pages := Pages, assets := Assets}) ->

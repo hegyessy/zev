@@ -21,6 +21,10 @@ Use a dedicated VM and take snapshots either side of a single action after
 clients settle. Subtract counts and totals, or start a fresh observation
 for a new maximum. Concurrent activity on the VM contributes to the same
 numbers. No names, topics, payloads, process IDs or credentials are collected.
+
+Applications use `attach/0`, `snapshot/0`, `read/1` and `detach/0`.
+Other exports are internal instrumentation shared by matching Zev packages.
+Only built-in metric keys are recorded.
 """.
 -compile(warn_missing_doc).
 -export([attach/0, detach/0, snapshot/0, read/1]).
@@ -107,6 +111,7 @@ read(Fun) -> time(read_us, Fun).
 clock() -> erlang:monotonic_time() - erlang:system_info(start_time) + 2.
 
 -doc false.
+-spec stamp() -> pos_integer().
 stamp() ->
     case ets:whereis(?MODULE) of
         undefined -> 1;
@@ -114,6 +119,7 @@ stamp() ->
     end.
 
 -doc false.
+-spec time(atom(), fun(() -> T)) -> T.
 time(Key, Fun) ->
     Start = stamp(),
     Value = Fun(),
@@ -121,11 +127,13 @@ time(Key, Fun) ->
     Value.
 
 -doc false.
+-spec finish(atom(), pos_integer()) -> ok.
 finish(_, 1) -> ok;
 finish(Key, Start) ->
     sample(Key, Start, erlang:convert_time_unit(clock() - Start, native, microsecond)).
 
 -doc false.
+-spec acknowledged(non_neg_integer()) -> ok.
 acknowledged(Start) when Start > 1 ->
     finish(wakeup_us, Start),
     {message_queue_len, Length} = process_info(self(), message_queue_len),
@@ -133,6 +141,7 @@ acknowledged(Start) when Start > 1 ->
 acknowledged(_) -> ok.
 
 -doc false.
+-spec add(atom(), non_neg_integer()) -> ok.
 add(Key, N) ->
     case ets:whereis(?MODULE) of
         undefined -> ok;
@@ -140,6 +149,7 @@ add(Key, N) ->
     end.
 
 -doc false.
+-spec published(pos_integer(), non_neg_integer(), non_neg_integer()) -> ok.
 published(1, _, _) -> ok;
 published(Start, Sent, Combined) ->
     finish(publish_us, Start),

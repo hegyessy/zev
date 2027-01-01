@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../.."
+examples/board/run build
+exec deno test --config tools/browser/deno.json --frozen -A examples/board/test/*_test.ts

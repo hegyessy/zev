@@ -5,11 +5,13 @@ Serve compiled `zev_web` apps over cleartext Cowboy HTTP; default loopback:8080.
 
 Start `zev_web`, then `start/3`, or supervise `child_spec/3`. Deployment supplies
 TLS termination. Bounds request bodies before application middleware; translates
-responses, cookies and experimental SSE to Cowboy.
+responses, cookies, experimental SSE and WebSocket upgrades to Cowboy.
+Upgraded connections leave Ranch's active connection count. Limit their
+number separately, including connections awaiting the first join.
 """.
 -compile(warn_missing_doc).
 -behaviour(cowboy_middleware).
--export([start/3, stop/1, addr/1, child_spec/3, execute/2, format_report/1]).
+-export([websocket/3, start/3, stop/1, addr/1, child_spec/3, execute/2, format_report/1]).
 
 -doc """
 Starts a named cleartext listener: `{ok, Pid}` or `{error, Reason}`.
@@ -22,8 +24,10 @@ headers and returns response headers; default empty. Unknown options raise
 `{unknown_options, Keys}`; invalid values fail validation or listener startup.
 
 Total body-read deadline returns 408; byte overflow returns 413, before the
-pipeline. `early_error_headers` decorates those responses, not failures of
-Cowboy's separate fixed header-parser limits. Start `zev_web` and dependencies
+pipeline. Set `early_errors => json` for JSON instead of text.
+`early_error_headers` decorates those responses, not failures of
+Cowboy's separate fixed header-parser limits. A callback failure or invalid
+headers leave the original 408 or 413 intact. Start `zev_web` and dependencies
 before listeners.
 
 `early_error_headers` cannot change that status. If it raises, or returns
@@ -65,7 +69,7 @@ child_spec(Name, App, Options) ->
     ranch:child_spec(Name, ranch_tcp, Transport, cowboy_clear, Protocol).
 
 options(App, Options) when is_function(App, 1) ->
-    Allowed = [port, ip, max_body_bytes, body_timeout_ms, idle_timeout_ms, max_connections, early_error_headers],
+    Allowed = [port, ip, max_body_bytes, body_timeout_ms, idle_timeout_ms, max_connections, early_errors, early_error_headers],
     case maps:keys(maps:without(Allowed, Options)) of
         [] -> ok;
         Unknown -> error({unknown_options, Unknown})
@@ -74,6 +78,8 @@ options(App, Options) when is_function(App, 1) ->
     Timeout = maps:get(body_timeout_ms, Options, 5000),
     IdleTimeout = maps:get(idle_timeout_ms, Options, 15000),
     MaxConnections = maps:get(max_connections, Options, 1024),
+    Format = maps:get(early_errors, Options, text),
+    true = lists:member(Format, [text, json]),
     EarlyErrorHeaders = maps:get(early_error_headers, Options, fun(_) -> #{} end),
     true = is_integer(MaxBody) andalso MaxBody >= 0,
     true = is_integer(Timeout) andalso Timeout > 0,
@@ -87,7 +93,7 @@ options(App, Options) when is_function(App, 1) ->
     Protocol = #{connection_type => supervisor, protocols => [http],
         middlewares => [?MODULE],
         env => #{app => App, max_body_bytes => MaxBody, body_timeout_ms => Timeout,
-                 early_error_headers => EarlyErrorHeaders},
+                 early_errors => Format, early_error_headers => EarlyErrorHeaders},
         max_request_line_length => 8192, max_headers => 64,
         max_header_name_length => 128, max_header_value_length => 8192,
         max_skip_body_length => 0, request_timeout => 5000, idle_timeout => IdleTimeout},
@@ -101,14 +107,20 @@ execute(Req0, #{app := App, max_body_bytes := Limit, body_timeout_ms := Timeout}
             Request = zev_web:request(cowboy_req:method(Req1), cowboy_req:path(Req1),
                 #{headers => cowboy_req:headers(Req1), body => Body,
                   query_string => cowboy_req:qs(Req1)}),
-            reply(zev_web:handle(App, Request), Req1, Env);
+            Classified = case upgrade_request(Req1) of
+                true -> Request#{websocket_connection => maps:get(pid, Req1)};
+                false -> Request
+            end,
+            reply(zev_web:handle(App, Classified), Req1, Env);
         {error, Status, Req1} ->
-            Body = case Status of
-                413 -> <<"Payload Too Large">>;
-                408 -> <<"Request Timeout">>
+            Base = case {maps:get(early_errors, Env, text), Status} of
+                {json, 413} -> zev_api:failure(413, payload_too_large);
+                {json, 408} -> zev_api:failure(408, request_timeout);
+                {text, 413} -> zev_http:text(413, ~"Payload Too Large");
+                {text, 408} -> zev_http:text(408, ~"Request Timeout")
             end,
             Response = zev_http:header(<<"x-content-type-options">>, <<"nosniff">>,
-                zev_http:text(Status, Body)),
+                Base),
             reply(decorate(maps:get(early_error_headers, Env), Req1, Response), Req1, Env)
     end.
 
@@ -140,6 +152,31 @@ format_report(#{callback := Callback, class := Class}) ->
      "The reason is not logged because it can hold request data.",
         [Callback, Class]}.
 
+-doc """
+Hand an HTTP/1.1 GET to a Cowboy WebSocket handler after route middleware
+has authorized it. Use trusted handler options and check Origin before
+accepting browser credentials. A plain request receives 426. The handler
+still runs its own `init/2`. Middleware may return a different response
+to deny the upgrade.
+""".
+-spec websocket(zev_http:context(), module(), term()) -> zev_http:response().
+websocket(#{request := #{websocket_connection := Pid}}, Handler, Options)
+        when is_pid(Pid), is_atom(Handler) ->
+    #{status => 101, body => <<>>, headers => #{}, websocket => {Handler, Options}};
+websocket(_, _, _) ->
+    (zev_http:text(426, ~"WebSocket upgrade required"))#{'$websocket_required' => true}.
+
+upgrade_request(#{method := ~"GET", version := 'HTTP/1.1', has_body := false,
+                  headers := #{~"sec-websocket-key" := Key, ~"sec-websocket-version" := ~"13"}} = Req)
+        when byte_size(Key) =:= 24 ->
+    try
+        true = cowboy_websocket:is_upgrade_request(Req),
+        <<_:128>> = base64:decode(Key),
+        _ = cowboy_req:parse_header(~"sec-websocket-extensions", Req),
+        true
+    catch _:_ -> false end;
+upgrade_request(_) -> false.
+
 read_body(Req, Limit, Deadline) ->
     case cowboy_req:body_length(Req) of
         Length when is_integer(Length), Length > Limit -> {error, 413, Req};
@@ -164,12 +201,29 @@ read_chunks(Req, Remaining, Deadline, Chunks) ->
             end
     end.
 
-reply(#{status := Status, headers := Headers, body := Body} = Response, Req0, Env) ->
+reply(Response, Req0, Env) ->
     Req = maps:fold(fun(Name, {Value, Options}, Acc) ->
         cowboy_req:set_resp_cookie(Name, Value, Acc, Options)
     end, Req0, maps:get(cookies, Response, #{})),
+    dispatch(Response, Req, Env).
+
+dispatch(#{status := 101, websocket := {Handler, Options}, headers := Headers}, Req, Env) ->
+    case upgrade_request(Req) of
+        true ->
+            Ready = cowboy_req:set_resp_headers(Headers, Req),
+            cowboy_handler:execute(Ready, Env#{handler => Handler, handler_opts => Options});
+        false -> upgrade_required(Headers, <<>>, Req)
+    end;
+dispatch(#{status := 426, '$websocket_required' := true, headers := Headers, body := Body}, Req, _) ->
+    upgrade_required(Headers, Body, Req);
+dispatch(#{status := Status, headers := Headers, body := Body} = Response, Req, Env) ->
     %% Cowboy suppresses the body of HEAD responses while retaining its length.
     case maps:is_key(stream, Response) andalso cowboy_req:method(Req) =/= <<"HEAD">> of
         true -> zev_cowboy_sse:start(Response, Req, Env);
         false -> {stop, cowboy_req:reply(Status, Headers, Body, Req)}
     end.
+
+%% Only the transport sets connection headers. Leave unrelated 426s alone.
+upgrade_required(Headers, Body, Req) ->
+    H = Headers#{~"connection" => ~"upgrade", ~"upgrade" => ~"websocket"},
+    {stop, cowboy_req:reply(426, H, Body, Req)}.

@@ -28,6 +28,7 @@ init(Identity, Topic, Params) ->
     fail(init, Identity, {Topic, Params}),
     State = {?STATE, Identity},
     case Identity of
+        #{fail := {returns, init_error}} -> {error, ?REASON};
         #{fail := {returns, init}} -> {ok, State};
         #{options := Options} -> {ok, State, Options};
         _ -> {ok, State, #{signal => change}}

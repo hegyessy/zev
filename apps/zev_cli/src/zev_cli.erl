@@ -25,7 +25,7 @@ parse(["new", Name | Flags]) ->
         _ -> {new, Name, Options}
     end;
 parse(["add", "tailwind" | Flags]) -> {add_tailwind, options(Flags, [dry_run, preflight], #{})};
-parse(["add", Library | Flags]) when Library =:= "sessions"; Library =:= "data"; Library =:= "html"; Library =:= "live"; Library =:= "content"; Library =:= "export" ->
+parse(["add", Library | Flags]) when Library =:= "sessions"; Library =:= "data"; Library =:= "html"; Library =:= "live"; Library =:= "channels"; Library =:= "content"; Library =:= "export" ->
     {add_optional, list_to_existing_atom(Library), options(Flags, [dry_run], #{})};
 parse(["skills", Action | Flags]) when Action =:= "install"; Action =:= "update"; Action =:= "remove" ->
     Options = options(Flags, [dry_run, skills], #{}),
@@ -41,7 +41,7 @@ parse(["generate", "page", Name | Flags]) ->
         _ -> {page, Name, Options}
     end;
 parse(["generate", Kind, Name | Rest]) when Kind =:= "route"; Kind =:= "template";
-        Kind =:= "model"; Kind =:= "resource"; Kind =:= "live"; Kind =:= "blog" ->
+        Kind =:= "model"; Kind =:= "resource"; Kind =:= "api"; Kind =:= "channel"; Kind =:= "live"; Kind =:= "blog" ->
     {generate, Kind, Name, generate_options(Kind, Rest)};
 parse(["server" | Flags]) ->
     Options = options(Flags, [port, no_reload, no_browser_reload, no_shell], #{}),
@@ -95,7 +95,8 @@ generate_options(Kind, Rest) when Kind =:= "model"; Kind =:= "resource" ->
     end,
     options(Flags, Allowed, #{fields => Fields});
 generate_options("blog", Flags) -> options(Flags, [dry_run, path], #{});
-generate_options("live", Flags) -> options(Flags, [dry_run, path, no_route, manual_setup], #{});
+generate_options("api", Flags) -> options(Flags, [dry_run, path, no_route], #{});
+generate_options(Kind, Flags) when Kind =:= "channel"; Kind =:= "live" -> options(Flags, [dry_run, path, no_route, manual_setup], #{});
 generate_options("route", Flags) -> options(Flags, [dry_run, path, no_route, method], #{});
 generate_options("template", Flags) -> options(Flags, [dry_run], #{}).
 
@@ -170,8 +171,11 @@ execute(help, _) ->
         "                                           Install defaults to both; update/remove to installed tools\n"
         "  zev add tailwind [--dry-run]               Add optional standalone Tailwind CSS\n"
         "      [--preflight|--no-preflight]          Choose the browser reset without prompting\n"
-        "  zev add sessions|data|html|live|content|export [--dry-run]    Wire optional libraries into this app\n"
+        "  zev add sessions|data|html|live|channels|content|export [--dry-run]    Wire optional libraries into this app\n"
         "  zev generate blog NAME --path /PATH      Markdown collection, listing, and layouts\n"
+        "  zev generate api NAME [--path /PATH]     JSON GET and POST handlers and tests\n"
+        "  zev generate channel NAME [--path /PATH] Native WebSocket handler and tests\n"
+        "      [--no-route] [--dry-run]             Both generators. Channel supports --manual-setup\n"
         "  zev generate live NAME [--path /PATH]   Live component, test, and optional GET route\n"
         "      [--dry-run] [--no-route] [--manual-setup]\n"
         "  zev generate page NAME [--path /PATH]     Page, template, EUnit test, GET route\n"
@@ -295,10 +299,10 @@ execute({generate, Kind, Name, Options}, Bundle) ->
     #{root := Root, build_root := BuildRoot, app := App} = project(),
     load_cli_module(Bundle, zev_cli_generate),
     case Kind of
-        K when K =:= "resource"; K =:= "model"; K =:= "live"; K =:= "blog" ->
+        K when K =:= "resource"; K =:= "model"; K =:= "live"; K =:= "channel"; K =:= "blog" ->
             case Root =:= BuildRoot orelse maps:get(manual_setup, Options, false) of
                 true -> ok;
-                false -> fail("Automatic generator setup needs an independent app build root. Model, resource and live generators support --manual-setup for shared builds.")
+                false -> fail("Automatic generator setup needs an independent app build root. Model, resource, channel and live generators support --manual-setup for shared builds.")
             end,
             load_cli_module(Bundle, zev_cli_deps),
             load_cli_module(Bundle, zev_cli_optional);
@@ -352,6 +356,8 @@ optional_instructions(data) ->
     io:put_chars("SQLite is installed. Run bin/zev build, then generate a resource or declare database/0.\n"
         "Stop the app. Preview changes with bin/zev db status --offline.\n"
         "Apply them with bin/zev db setup --offline. Set ZEV_DATABASE to the same absolute file path for release setup and startup.\n");
+optional_instructions(channels) ->
+    io:put_chars("Run bin/zev build, then bin/zev g channel updates. Configure verification before allowing joins.\n");
 optional_instructions(live) ->
     io:put_chars("Generate a component with bin/zev g live greeting. Add --path /greeting to try it on its own route.\n"
         "Review sessions.origin in config/0. Production needs your explicit HTTPS origin.\n"

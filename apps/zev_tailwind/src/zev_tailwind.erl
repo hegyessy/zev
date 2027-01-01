@@ -36,13 +36,18 @@ config(Root) ->
     case file:consult(filename:join(Root, "tailwind.config")) of
         {error, enoent} -> none;
         {ok, [#{version := Version, checksums := Checksums, input := Input, output := Output} = Config]} ->
-            true_or_fail(re:run(Version, ~S/^[0-9]+\.[0-9]+\.[0-9]+$/, [{capture, none}]) =:= match,
+            true_or_fail(valid_version(Version),
                 "tailwind.config needs an exact Tailwind release version."),
             true_or_fail(is_map(Checksums), "tailwind.config needs release checksums."),
             relative(Input, "assets"), relative(Output, "priv/static/built"),
             Config;
         _ -> fail("Cannot read tailwind.config; expected one map with version, checksums, input, and output.")
     end.
+
+valid_version(Value) when is_binary(Value); is_list(Value) ->
+    try re:run(Value, ~S/^[0-9]+\.[0-9]+\.[0-9]+\z/, [{capture, none}]) =:= match
+    catch error:badarg -> false end;
+valid_version(_) -> false.
 
 relative(Path, Parent) when is_list(Path) ->
     Parts = filename:split(Path),
@@ -117,7 +122,9 @@ start(Root0) ->
             catch C:R:S -> file:delete(Stage), erlang:raise(C, R, S) end
     end.
 
-compiler(Root, #{version := Version, checksums := Checksums}) ->
+compiler(Root, #{version := VersionText, checksums := Checksums}) ->
+    %% Both the cache path and download URL need the same flat ASCII string.
+    Version = binary_to_list(iolist_to_binary(VersionText)),
     Asset = platform(),
     SHA = maps:get(Asset, Checksums, undefined),
     true_or_fail(is_binary(SHA) andalso byte_size(SHA) =:= 64 andalso
@@ -273,33 +280,51 @@ Does not stop the compiler; use `cancel/1` if it may still run.
 discard(#{stage := Stage}) -> file:delete(Stage), ok.
 
 -doc """
-Stops any remaining build process, closes its port, discards staged CSS;
+Stops the compiler group, waits for port termination and discards staged CSS.
+Throws `{tailwind_error, Message}` if exit cannot be confirmed. Otherwise
 returns `ok`. Accepts a `start/1` handle. Normally called in `after`, including
 after successful publication. Uses platform commands to terminate processes.
 """.
 cancel(#{port := Port} = Build) ->
+    try
+        case stop_compiler(Port) of
+            ok -> ok;
+            timeout -> fail("Compiler exit unconfirmed. Check for remaining processes before retrying.")
+        end
+    after discard(Build) end.
+
+%% These packages also ship independently. OTP starts a Unix executable
+%% port in a new process group. Signal that group (including build helpers),
+%% then require port termination before allowing another build.
+stop_compiler(Port) ->
     case erlang:port_info(Port, os_pid) of
-        {os_pid, Pid} -> kill(Pid);
-        undefined -> ok
-    end,
-    try port_close(Port) catch error:badarg -> ok end,
-    discard(Build).
-kill(Pid) ->
-    {Exe, Args} = case os:type() of
-        {win32, _} -> {os:find_executable("taskkill"), ["/PID", integer_to_list(Pid), "/T", "/F"]};
-        _ -> {"/bin/kill", ["-TERM", integer_to_list(Pid)]}
-    end,
-    case Exe of
-        false -> ok;
-        _ ->
-            Killer = open_port({spawn_executable, Exe}, [binary, exit_status, stderr_to_stdout, {args, Args}]),
-            killed(Killer)
+        undefined -> ok;
+        {os_pid, Pid} when Pid > 1 ->
+            Ref = monitor(port, Port),
+            try
+                case erlang:port_info(Port, os_pid) of
+                    {os_pid, Pid} -> stop_group(Pid);
+                    _ -> ok
+                end,
+                receive {'DOWN', Ref, port, Port, _} -> ok
+                after 2000 -> timeout
+                end
+            after demonitor(Ref, [flush]) end
     end.
-killed(Port) -> receive
-    {Port, {data, _}} -> killed(Port);
-    {Port, {exit_status, _}} -> ok
-    after 2000 -> try port_close(Port) catch error:badarg -> ok end
-end.
+
+stop_group(Pid) ->
+    Id = integer_to_list(Pid),
+    {Exe, Args} = case os:type() of
+        {win32, _} -> {os:find_executable("taskkill"), ["/PID", Id, "/T", "/F"]};
+        _ -> {os:find_executable("kill"), ["-KILL", "-" ++ Id]}
+    end,
+    try open_port({spawn_executable, Exe}, [binary, exit_status, stderr_to_stdout, {args, Args}]) of
+        Killer ->
+            receive {Killer, {exit_status, _}} -> ok
+            after 1000 -> catch port_close(Killer)
+            end,
+            receive {Killer, {data, _}} -> ok after 0 -> ok end
+    catch error:_ -> ok end.
 
 -doc """
 Synchronously builds/publishes CSS; returns `ok`, including without `tailwind.config`.
@@ -316,8 +341,10 @@ build(Root) ->
             after cancel(Build) end
     end.
 wait(Port) -> wait(Port, erlang:monotonic_time(millisecond) + 180000).
-wait(Port, Deadline) -> receive
-    {Port, {data, Data}} -> io:put_chars(Data), wait(Port, Deadline);
+wait(Port, Deadline) ->
+    true_or_fail(erlang:monotonic_time(millisecond) < Deadline, "Tailwind compilation timed out."),
+    receive
+    {Port, {data, Data}} -> compiler_output(Data), wait(Port, Deadline);
     {Port, {exit_status, 0}} -> ok;
     {Port, {exit_status, Status}} -> fail(io_lib:format("Tailwind compilation failed (exit ~p). Fix the CSS and retry.", [Status]))
     after max(0, Deadline - erlang:monotonic_time(millisecond)) -> fail("Tailwind compilation timed out.")
@@ -328,3 +355,11 @@ check({error, Reason}, Path) -> fail(io_lib:format("Cannot write ~ts: ~p", [Path
 true_or_fail(true, _) -> ok;
 true_or_fail(false, Message) -> fail(Message).
 fail(Message) -> throw({tailwind_error, Message}).
+
+%% A compiler can emit arbitrary bytes or split a Unicode character across
+%% two port messages. Never replace its exit status with an I/O exception.
+compiler_output(Data) ->
+    case unicode:characters_to_binary(Data) of
+        Data -> io:put_chars(Data);
+        _ -> io:put_chars("[non-UTF-8 compiler output omitted]\n")
+    end.

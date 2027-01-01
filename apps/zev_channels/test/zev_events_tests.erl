@@ -5,6 +5,16 @@
 %% Applications often build topics and identities from account identifiers.
 -define(MARKER, ~"SUBSCRIPTION-MARKER").
 
+nonlocal_subscription_test() -> with_fresh_channels(fun() ->
+    %% Decode a pid on a different node without starting distribution.
+    Node = ~"peer@localhost",
+    Remote = binary_to_term(<<131, 88, 119, (byte_size(Node)), Node/binary,
+                              1:32, 0:32, 1:32>>),
+    State = #{limit => 1, subscribers => #{}},
+    ?assertEqual({reply, {error, unavailable}, State},
+        zev_events:handle_call({subscribe, make_ref(), [news], direct}, {Remote, make_ref()}, State))
+end).
+
 replace_keeps_one_wakeup_across_topics_test() -> with_fresh_channels(fun() ->
     {Pid, Monitor} = subscriber(),
     try
@@ -98,7 +108,8 @@ invalid_capacity_rejected_before_startup_test() ->
     try
         lists:foreach(fun(Value) ->
             ok = application:set_env(zev_channels, max_subscribers, Value),
-            ?assertError({badmatch, false}, zev_events:init([]))
+            ?assertError({invalid_option, channels, max_subscribers, expected_positive_integer},
+                zev_events:init([]))
         end, [0, -1, 1.5, ~"1024"])
     after
         set_capacity(zev_channels, Previous)
@@ -357,3 +368,49 @@ wait_for_capacity(Attempts) ->
         {error, unavailable} -> receive after 5 -> wait_for_capacity(Attempts - 1) end;
         Result -> Result
     end.
+
+late_subscription_test_() ->
+    {timeout, 15, fun() -> with_fresh_channels(fun() ->
+        Hub = whereis(zev_events),
+        ok = sys:suspend(Hub),
+        try
+            ?assertEqual({error, unavailable}, zev_events:subscribe_channel([abandoned], actor))
+        after ok = sys:resume(Hub) end,
+        {ok, Signal, Hub} = zev_events:subscribe([current]),
+        ?assertEqual([], pg:get_local_members(zev_events_pg, abandoned)),
+        ?assertEqual([self()], pg:get_local_members(zev_events_pg, current)),
+        ?assertMatch(#{channel_count := 0, counts := Counts} when map_size(Counts) =:= 0,
+            sys:get_state(Hub)),
+        ?assertEqual([{self(), Signal}], ets:lookup(zev_events, self())),
+        ok = zev_events:replace(Signal, [replacement]),
+        ok = zev_events:publish(replacement),
+        receive zev_events_changed -> ok after 1000 -> error(missing_wakeup) end,
+        ok = zev_events:acknowledge(Signal)
+    end) end}.
+
+stale_cancellation_test() -> with_fresh_channels(fun() ->
+    Old = make_ref(),
+    Hub = whereis(zev_events),
+    {ok, _, Hub} = gen_server:call(Hub, {subscribe, Old, [old], direct}),
+    gen_server:cast(Hub, {cancel, self(), Old}),
+    {ok, Current, Hub} = zev_events:subscribe_channel([current], actor),
+    gen_server:cast(Hub, {cancel, self(), Old}),
+    ?assertEqual({error, already_subscribed}, zev_events:subscribe([again])),
+    ?assertEqual(ok, zev_events:replace(Current, [fresh])),
+    ?assertMatch(#{channel_count := 1, counts := #{actor := 1}}, sys:get_state(Hub)),
+    ?assertEqual([self()], pg:get_local_members(zev_events_pg, fresh))
+end).
+
+diagnostic_status_test() -> with_fresh_channels(fun() ->
+    Hub = whereis(zev_events),
+    ok = sys:log(Hub, true),
+    try
+        Topic = ~"private-topic-for-status-test",
+        {ok, _, Hub} = zev_events:subscribe([Topic]),
+        %% sys includes raw, operator-enabled debug data outside the
+        %% gen_server report. Only the latter goes through format_status.
+        {status, Hub, _, [_, _, _, Debug, Report]} = sys:get_status(Hub),
+        ?assertNotEqual(nomatch, binary:match(term_to_binary(Debug), Topic)),
+        ?assertEqual(nomatch, binary:match(term_to_binary(Report), Topic))
+    after sys:log(Hub, false) end
+end).

@@ -182,24 +182,42 @@ command(Exe, Args, Cwd, Env, Timeout) ->
     try
         Port = open_port({spawn_executable, Exe}, [binary, exit_status, stderr_to_stdout,
             {args, Args}, {cd, Cwd}, {env, Env}]),
-        collect(Port, [], erlang:monotonic_time(millisecond) + Timeout)
+        collect(Port, [], erlang:monotonic_time(millisecond) + Timeout, 8 * 1024 * 1024)
     catch _:_ -> {error, <<>>} end.
-collect(Port, Acc, Deadline) ->
-    receive
-        {Port, {data, Data}} -> collect(Port, [Data | Acc], Deadline);
-        {Port, {exit_status, Status}} -> {Status, iolist_to_binary(lists:reverse(Acc))}
-    after max(0, Deadline - erlang:monotonic_time(millisecond)) ->
-        %% Closing a pipe alone can leave a blocked SSH child; terminate its owner.
-        case erlang:port_info(Port, os_pid) of
-            {os_pid, Pid} -> terminate(Pid);
-            _ -> ok
-        end,
-        try port_close(Port) catch error:badarg -> ok end, {timeout, <<>>}
+collect(Port, Acc, Deadline, Remaining) ->
+    %% A busy sender can always win a receive with an expired after clause.
+    case Deadline - erlang:monotonic_time(millisecond) of
+        Left when Left > 0 ->
+            receive
+                {Port, {data, Data}} when byte_size(Data) =< Remaining ->
+                    collect(Port, [Data | Acc], Deadline, Remaining - byte_size(Data));
+                {Port, {data, _}} -> abort(Port, error);
+                {Port, {exit_status, Status}} -> {Status, iolist_to_binary(lists:reverse(Acc))}
+            after Left -> abort(Port, timeout)
+            end;
+        _ -> abort(Port, timeout)
     end.
+
+abort(Port, Reason) ->
+    %% The executable port starts a separate Unix process group. A blocked
+    %% SSH helper may keep the pipe open even when Git itself is killed.
+    case erlang:port_info(Port, os_pid) of
+        {os_pid, Pid} when Pid > 1 -> terminate(Pid);
+        _ -> ok
+    end,
+    try port_close(Port) catch error:badarg -> ok end,
+    {Reason, <<>>}.
+
 terminate(Pid) ->
-    case os:find_executable("kill") of
-        false -> ok;
-        Exe ->
-            P = open_port({spawn_executable, Exe}, [exit_status, {args, ["-TERM", integer_to_list(Pid)]}]),
-            receive {P, {exit_status, _}} -> ok after 1000 -> try port_close(P) catch error:badarg -> ok end, ok end
-    end.
+    Id = integer_to_list(Pid),
+    {Exe, Args} = case os:type() of
+        {win32, _} -> {os:find_executable("taskkill"), ["/PID", Id, "/T", "/F"]};
+        _ -> {os:find_executable("kill"), ["-KILL", "-" ++ Id]}
+    end,
+    try open_port({spawn_executable, Exe}, [binary, exit_status, stderr_to_stdout, {args, Args}]) of
+        P ->
+            receive {P, {exit_status, _}} -> ok
+            after 1000 -> catch port_close(P)
+            end,
+            receive {P, {data, _}} -> ok after 0 -> ok end
+    catch error:_ -> ok end.

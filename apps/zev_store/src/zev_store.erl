@@ -86,6 +86,12 @@ open(File, Models) -> open(zev_sqlite, File, Models).
 -doc """
 Open a connection using an explicit adapter. Invalid model definitions raise an error.
 
+The process that opens a direct store owns its lifetime. Keep that process
+alive until you close the store. A connection failure can terminate the
+owner, and an owner trapping exits receives an exit message even on normal
+close. Direct calls wait for the adapter to finish. Use a supervised pool
+for requests that need a lease deadline.
+
 A misspelled adapter, or one missing from the build, returns
 `{error, {adapter_unavailable, Adapter}}`. If the adapter is present but the
 driver it calls is not, the result is `{error, {driver_unavailable, Module}}`.

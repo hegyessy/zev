@@ -15,6 +15,7 @@ check() (
         mkdir "_checkouts/$package"
         src="$example/../../apps/$package"
         cp -R "$src/src" "$src/rebar.config" "_checkouts/$package/"
+        if [ -d "$src/priv" ]; then cp -R "$src/priv" "_checkouts/$package/"; fi
     done
     if [ "$1" = zev_websocket ]; then
         cp "$example/client.mjs" .

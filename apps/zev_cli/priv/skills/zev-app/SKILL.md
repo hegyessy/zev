@@ -1,6 +1,6 @@
 ---
 name: zev-app
-description: Build and modify Erlang applications using Ze'ev or its independent libraries. Use for routes, pages, forms, HTML components, live components, and application tests.
+description: Build and modify Erlang applications using Ze'ev or its independent libraries. Use for JSON APIs, real-time channels, routes, pages, forms, HTML components, live components, and application tests.
 ---
 
 # Build with Ze'ev
@@ -30,6 +30,7 @@ Choose the relevant reference; load another only when the task crosses its bound
 | Route, page, Mustache, layout, or rendering test | [Pages](references/pages.md) |
 | Browser form, session, CSRF, or record access | [Forms](references/forms.md) |
 | Erlang HTML, mixed renderers, or standalone libraries | [HTML and libraries](references/html-and-libraries.md) |
+| JSON handlers, bearer authentication, WebSockets or recovery | [APIs and channels](references/api-channels.md) |
 | Server-rendered interactive components | [Live components](references/live-components.md) |
 
 Generated apps: `src/APP.erl` owns routes/config; `src/APP_*_page.erl` page data;

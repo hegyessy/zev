@@ -11,7 +11,13 @@ snapshot_test() ->
         Template = filename:join(Root, "priv/views/index.mustache"),
         ok = file:write_file(Source, <<"one">>),
         ok = file:write_file(Template, <<"hello">>),
+        Assets = [filename:join(Root, "priv/views/" ++ Name)
+                  || Name <- ["rebar.lock", "tailwind.config", "demo.app.src", "sample.erl"]],
+        App = filename:join(Root, "src/example.app.src"),
+        [ok = file:write_file(File, ~"example") || File <- [App | Assets]],
         First = zev_dev:snapshot(Root, Root),
+        ?assertMatch({settings, _}, maps:get(App, First)),
+        [?assertMatch({resource, _}, maps:get(Asset, First)) || Asset <- Assets],
         ?assertEqual(First, zev_dev:snapshot(unicode:characters_to_binary(Root),
             unicode:characters_to_binary(Root))),
         %% Same-size writes in the same second must still be detected.
@@ -659,4 +665,43 @@ await_result(Watcher, Result, Tries) ->
     case gen_server:call(Watcher, status) of
         #{result := Result} -> ok;
         _ -> timer:sleep(25), await_result(Watcher, Result, Tries - 1)
+    end.
+
+stalled_compiler_test_() ->
+    {timeout, 30, fun() -> watched_fixture(fun stalled_compiler/2) end}.
+
+stalled_compiler(Root, Temp) ->
+    Exe = filename:join(Temp, "bin/rebar3"),
+    Source = filename:join(Root, "src/probe.erl"),
+    Ready = filename:join(Root, "started"),
+    ok = filelib:ensure_dir(Exe),
+    ok = file:write_file(Exe, ~"""
+        #!/bin/sh
+        if test -f started; then touch retried; exit 1; fi
+        trap '' TERM
+        (sleep 2; touch orphan) &
+        touch started
+        wait
+        """),
+    ok = file:change_mode(Exe, 8#755),
+    Path = os:getenv("PATH"),
+    true = os:putenv("PATH", filename:dirname(Exe) ++ ":" ++ Path),
+    try
+        {ok, Watcher} = zev_dev:start(zev_dev_fixture, Root, #{browser_reload => false}),
+        ok = file:write_file(Source, ~"first"),
+        await_file(Ready, 400),
+        #{build := #{port := Port}} = sys:get_state(Watcher),
+        Watcher ! {build_timeout, make_ref()},
+        ?assertMatch(#{result := compiling}, zev_dev:status(zev_dev_fixture)),
+        Watcher ! {build_timeout, Port},
+        await_status(compile_error, 400),
+        ?assertEqual(undefined, erlang:port_info(Port)),
+        ?assertEqual(Watcher, watcher()),
+        ok = file:write_file(Source, ~"second"),
+        await_file(filename:join(Root, "retried"), 400),
+        timer:sleep(2100),
+        ?assertNot(filelib:is_file(filename:join(Root, "orphan"))),
+        ?assert(is_process_alive(whereis(zev_dev_fixture)))
+    after
+        os:putenv("PATH", Path)
     end.

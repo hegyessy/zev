@@ -414,6 +414,8 @@ are not inserted into an existing route group. For protected collections or
 another renderer, retain explicit `views.engines` and `zev_content:routes/2`
 composition inside application-owned groups instead of this shorthand.
 
+For JSON APIs use `early_errors => json` (408/413) and
+`error_handler => fun zev_api:framework_error/1` (routing and exceptions).
 `error_handler` defaults to `false`. Set `#{404 => ~"404"}` to render
 `priv/views/404.mustache` with the configured layout and HTTP 404.
 Map keys may be 400, 404, 405 or 500. Values are binary template names.

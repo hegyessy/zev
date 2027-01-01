@@ -42,7 +42,7 @@ Every stream under `zev:browser()` requires a session, even with the default str
 
 ### Share sessions with Redis or Valkey {#redis}
 
-**Source preview.** When requests can reach different app servers, give each server its own connection to the same Redis 7 or Valkey 8 primary. The primary checks expiry and versions and switches identifiers during login. Each server can then read the same preferences.
+When requests can reach different app servers, give each server its own connection to the same Redis 7 or Valkey 8 primary. The primary checks expiry and versions and switches identifiers during login. Each server can then read the same preferences.
 
 Try it locally with OTP 28 and a Ze'ev checkout containing `apps/zev_session_redis`. To test the adapter in isolation, install `redis-server` or `valkey-server`. From the checkout root run `scripts/test_session_redis redis-server` or `scripts/test_session_redis valkey-server`. Expect EUnit to pass. The script starts and removes its own server on a private Unix socket.
 
@@ -82,8 +82,10 @@ A page can send several requests at once, and a visitor can have two tabs open. 
 | Saves a value, or renews the session | Another request saves a value | 409. The other request's value is kept. |
 | Reads or saves | Another request clears or renews the session, as sign-out and sign-in do | 409. |
 | Reads or saves | The session expires | 409. |
-| Clears the session, as sign-out does | Another request clears or renews it, or it expires | This request's own response, with the cookie removed. A double-clicked sign-out still reaches its redirect. If the other request renewed the session, as a sign-in in a second tab does, the renewed session stays signed in. |
+| Clears the session, as sign-out does | Another request clears or renews it, or it expires | 409. The response leaves the cookie alone because another tab may have signed in. Check the current session before offering sign-out again. |
 | Opens an event stream | Another request saves a value | 409. A stream stays open only while the session it read is unchanged. |
+
+A logout that loads an already retired ID clears the stale cookie and succeeds. It cannot revoke a different session created by a renewal. Responses can arrive out of order and remove a newer cookie, so wait for sign-in to finish before starting sign-out.
 
 Two requests that only read never conflict. Reading means `zev_session:get/3`, `zev_session:token/1` or `zev_session:ensure/1`. Saving means `zev_session:put/3` or `zev_session:delete/2`.
 

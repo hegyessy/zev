@@ -2,7 +2,7 @@ An Erlang service, a terminal client and a [Live page](/docs/live-components#sha
 
 ## Run the example {#start}
 
-**Source preview.** Use a checkout with both packages. From its root with Erlang/OTP 28, rebar3 and a C compiler for SQLite, run these commands.
+Use a checkout of Ze'ev 0.14.0. From its root with Erlang/OTP 28, rebar3 and a C compiler for SQLite, run these commands.
 
 @snippet channels_run "Terminal · repository root" terminal
 
@@ -50,6 +50,32 @@ Use positive integer request IDs through 9007199254740991, unique while outstand
 - After three forbidden joins, another attempt closes the socket with 1008. A socket also allows at most 16 authentication attempts in any ten seconds, including successful joins. Limit new connections per client at your proxy and rate-limit identity checks across sockets.
 - Other policy failures (1008) include no successful join within ten seconds, invalid or duplicate outstanding IDs, more than 256 text messages per server second, revoked access and missing `seen` for 15 seconds. Respond to pings every 25 seconds. The idle limit is 60 seconds.
 
+## Move a card over HTTP and watch it live {#tutorial}
+
+One editor will move a card from `todo` to `doing`. A signed-in browser will show the change without polling. A second copy of the HTTP request will recover the same receipt. Use the 0.14.0 checkout for this walkthrough.
+
+**Start with the generated routes.** In a new app with a matching CLI and runtime, run `bin/zev add channels`, `bin/zev g channel updates`, `bin/zev g api messages` and `bin/zev test`. Expect passing tests for both handlers. POST a JSON object with `"message":"hello"` to `/api/messages` to get a byte count of 5. An empty object returns HTTP 422 with `fields.message` set to `expected_text`. The native socket at `/socket/updates` denies joins until you implement authentication and authorization. Use the [CLI reference](/docs/cli#generate-channel) for custom paths.
+
+**Run the finished board.** The checkout includes the handlers, database, sessions and tests in `examples/board`. From the repository root with OTP 28, rebar3, a C compiler, Deno and OpenSSL installed, run the following commands. The test creates a disposable account, SQLite database and local HTTPS listener, then removes them. Look for the HTTP move test in both Chromium and WebKit.
+
+@snippet channels_verify "Terminal · repository root" terminal
+
+**Follow the browser.** Put an `<output id="column"></output>` on the board page. The fixture signs in by sending its disposable token as the body of a same-origin POST to `/login`. The server issues a secure session cookie. Call `const board = await watchBoard()` after login and `board.stop()` when leaving. The first snapshot supplies the current column, even if the card changed after GET `/board`. The short demo disables reconnects so a broken connection is visible in the test.
+
+@snippet channels_watch "Browser · board page"
+
+In `board_routes:compile/1`, the socket checks the browser origin and loads the session before `zev_api:require_session/1` resolves the editor. The socket receives the principal, including a revocation check. `authorize/3` runs again for a command or view. Keep browser write routes behind CSRF protection. This example uses exact origin checks on login and logout.
+
+**Send a command from a second client.** Use the trusted HTTPS origin as `base` and the native editor's token as `token`. The test uses a private loopback connection to the backend. Wait for the first snapshot, then save `const command = {key: crypto.randomUUID(), revision: 0, column: 'doing'}` for this fresh board. Call `await moveCard(base, token, command)`. In an existing board use the current revision from a bearer GET to `/api/board`.
+
+@snippet channels_move "Native JavaScript client · move a card"
+
+Expect `result` to be `applied`, the revision to reach 1 and the browser to display `doing`. The API checks the bearer token with the same verifier as a native socket join. Both transports share the internal `command/2` function in `board_routes`. The store locks the card, checks the grant, writes the card and the receipt together, then wakes subscribers after commit.
+
+**Recover a lost reply.** Repeat the call with the same editor, key and input. Expect `replayed` and revision 1. A timeout leaves the outcome unknown. Keep the command and check the receipt before deciding to retry. Changing the input under that key returns 409 `key_reused`. A fresh key with stale revision 0 returns 409 `conflict`. Read the latest board before starting another move. The restart tests drop the original reply, restart the service and reconcile the receipt.
+
+**Choose JSON errors.** Use `error_handler => fun zev_api:framework_error/1` and `early_errors => json` in the app config. Choose `errors => json` for session, CSRF and Supabase guards. Send explicit application errors with `zev_api:failure/2` or `zev_api:invalid/1`. Keep codes and field names public. Clients can use `error`, optional `fields` and the diagnostic `error_id` without parsing prose. A failed bearer check returns 401 with a Bearer challenge. A provider outage returns 503.
+
 ## Connect your application {#server}
 
 From the checkout root run `examples/channels/verify` to test [two isolated consumers](https://github.com/hegyessy/zev/tree/main/examples/channels). For a known recipient, an ordinary Erlang send is enough. Use `zev_events` for local wakeups. Use `zev_channels` when each reader needs authorization, command replies and paced updates. Start the application and implement `authorize/3`, `init/3`, `view/1` and `handle_request/2`. Publish after committing. See `h(zev_channels).` in the compiled Erlang shell for the message shapes.
@@ -57,6 +83,8 @@ From the checkout root run `examples/channels/verify` to test [two isolated cons
 Budget one subscriber per membership with `topics`, up to eight per socket. Add one for each Live stream and one for each subscribing component or other direct reader. A listener connection limit alone cannot size this pool. With the default 1,024 slots, channel workers can use 768 and each identity can use 32 across all connections on that node. The other 256 remain available to direct subscribers, including Live. Allow extra room for components.
 
 Set `max_subscribers`, `max_channel_subscribers` and `max_subscribers_per_identity` on `zev_channels` before startup. The channel default is three quarters of the total. The identity default is half the channel budget up to 32. Both round down with a minimum of one. Use a stable account identity across connections and token renewals. Different identities have separate limits.
+
+An invalid limit reports the option name and either `expected_positive_integer` or `{exceeds, ParentKey}`. A subscription that times out after five seconds returns `{error, unavailable}`. Back off before retrying. The notifier cancels that attempt before handling a retry from the same process. A notification already in flight can still arrive. Always read the current selection when notified.
 
 A callback that raises an exception, or returns a value of the wrong shape, ends the membership. A join in progress fails with `unavailable`, the same answer as a full subscriber pool. Read the server log to tell them apart. Only a callback failure writes an error there, such as `Channel callback board_channel:handle_request/2 raised (error), so the membership ended. The command may already have committed.` The log names the callback and the kind of exception only. It leaves out the reason and the arguments because they can hold credentials or user data. Catch and log the cause inside your own callback when you need it. Return `{error, invalid, State}` from `handle_request/2` for a command you do not recognize, so that a mistyped message does not end the membership.
 
@@ -108,7 +136,15 @@ On downgrade or restoration, replace the grant with a fresh reference. On revoca
 
 The old membership fails its next check even if the role was restored. Reconnect for the new identity. A stalled connection may stay open until its next check or timeout. Revocation cannot recall data already sent.
 
+## Measure local delivery {#metrics}
+
+Use `zev_metrics:attach/0`, `snapshot/0` and `detach/0` in a dedicated local observer. Measure a read with `zev_metrics:read/1`. Compare counts before and after the operation. A WebSocket byte count measures data handed to the transport. Verify the reader's revision separately.
+
+Notifier and admission reports omit identities and topics from formatted state and event logs. Explicit OTP debugging can still record raw messages and state outside the formatter. The notifier suppresses tracing and mailbox inspection. Restrict shell access and keep raw debug output, stack traces and crash reports private.
+
 ## Share changes between servers {#peers}
+
+`zev_events:publish/1` wakes local subscribers. On connected Erlang nodes that run the same OTP `pg` scope, membership metadata still travels between nodes. Peers can see topic terms and subscriber PIDs. Use opaque identifiers and keep credentials out of topics. The notifier's subscriber limits, counters and pending wakeups are local to each node.
 
 Suppose Ana updates an agenda on one server while Ben reads it on another. After saving the change, mark the agenda topic in `zev_relay`. Send the pending topics to Ben's server so it can read the latest agenda. If Ana makes ten more edits before the reply, the relay remembers one more refresh. Use a separate reconciliation check if a missed refresh matters.
 

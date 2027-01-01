@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+Ze'ev 0.14.0 requires Erlang/OTP 28 or newer. An HTTP client and a
+WebSocket subscriber can now work with the same record on one listener.
+The [board walkthrough](docs/site/priv/views/docs/channels.md#tutorial)
+shows how to recover a committed move after losing the reply.
+
+**Before upgrading from 0.13**
+
+- Review front matter over 24 KiB and summaries with more than 1,664
+  columns. Check code that matches template, static export or tracker
+  errors. Custom stores must handle an empty `in` filter.
+- If logout returns 409, reload the current session before offering
+  sign-out again. A concurrent renewal may have signed in another user.
+- Check custom session stores against the shared contract tests. As in
+  0.13, `revoke` must return `{error, conflict}` for a missing or expired
+  key and `ok` only when it removes a live key. Logout relies on this.
+- Check `SESSION_DATA_DIR` if you use durable Supabase web sessions. For
+  non-ASCII names on a UTF-8 runtime, stop the node, confirm the mount and
+  back up the entire Mnesia directory and the token key separately. The
+  old version treated UTF-8 bytes as individual characters. If the old
+  directory exists, move the verified database offline to the intended
+  unused path and update any shared local account settings. If both paths
+  exist, reconcile them offline first. Keep the runtime filename encoding
+  unchanged. ASCII paths and Latin-1 filename mode keep their byte paths.
+- If you match exact replies, handle `{error, forbidden}` for channel
+  requests from a process other than the owner and `{error, timeout}`
+  when the development watcher cannot answer `zev_dev:status/1` in time.
+- Handle `{error, unavailable}` when subscribing and refresh state after
+  an uncertain write. Use a durable operation key to retry the same
+  command. The example board assumes one application node.
+- For Git-based upgrades, check repository access without interactive
+  prompts. Update the CLI and app packages together to use the generators.
+
+**Changes in 0.14.0**
+
 - **Template mistakes name the file and the value.** A missing template file,
   a syntax mistake or a missing partial used to surface as a bare `badmatch`
   or as the Mustache library's own terms, reported against whichever template
@@ -22,12 +56,11 @@
   longer produces an empty key. An empty `PORT` environment variable counts
   as not set. `zev_test:origin/1` returns the origin without a default port.
 
-- **Two overlapping logouts both succeed.** The second of two requests that
-  clear the same session was answered 409. It now removes the cookie and
-  returns its own response, as does a logout that overlaps a renewal or an
-  expiry. A write or renewal that overlaps a logout is still answered 409.
-  The memory, Mnesia and Redis stores need no change; the shared store
-  contract has four new overlap cases for custom stores.
+- **Logout returns 409 if a live session changes identity or disappears.**
+  If sign-in, sign-out or expiry retires the ID after logout loads it,
+  the response leaves the cookie alone. If the ID was already missing
+  at load time, logout clears the stale cookie and succeeds. This cannot
+  revoke a session created by a separate sign-in.
 
 - **A failing `early_error_headers` callback keeps the original answer.** When
   that callback raised, a 413 or 408 turned into a 500. The response now keeps
@@ -88,7 +121,7 @@
 
 - **Live reload recovers from a stuck build and reports its own problems.**
   Under `zev server`, a `rebar3` compile that runs longer than three minutes
-  is stopped and reported as timed out; save again to retry. An app whose
+  is stopped and reported as timed out; edit a watched file to retry. An app whose
   clean compile takes longer than that will meet this deadline. Stopping the
   watcher also stops a running `rebar3`. `zev_dev:start/3` names an option
   mistake with `{invalid_option, dev, Key, Reason}` and returns
@@ -142,6 +175,79 @@
   marker `{unsupported_frontmatter_yaml, multiple_documents, Line}`. The
   Markdown and front matter workers stop when the process that started a load
   is killed.
+
+- Channel workers and WebSocket processes suppress tracing and mailbox
+  inspection to protect private topics, identities and client messages.
+- Invalid UTF-8 chunks in compiler output no longer interrupt development
+  or Tailwind builds. The console shows a placeholder for those chunks.
+
+- Upgrade and doctor cap subprocess output at 8 MiB per check.
+  The watcher waits for compiler exit before retrying. Tailwind
+  cancellation also waits for exit. A superseded CSS build no longer
+  reports a failure.
+
+- Supabase web sessions refuse ambiguous legacy paths at startup with
+  `directory_conflict`. See `zev_supabase_web:start_storage/1` for migration steps.
+
+- A channel request from another process now receives `forbidden` instead
+  of waiting for a timeout. Invalid non-atom join errors become `unavailable`.
+
+- PostgreSQL schema operations preserve the first error and close the
+  connection when a rollback also fails.
+
+- The board returns JSON `capacity` for HTTP 429 during a full socket handshake.
+
+- Channel startup reports the name of an invalid subscriber limit without
+  its value. A timed-out subscription now returns `{error, unavailable}`
+  and cancels only that attempt, so the caller can retry.
+
+- The board shares a per-editor move limit across HTTP and WebSockets.
+  Operators can inspect aggregate pool and admission counts locally.
+
+- Board readiness now checks access to the receipt table as well as the
+  card.
+
+- The channels guide and bundled app skill cover HTTP moves, browser
+  subscriptions and receipt recovery with the durable board.
+
+- `zev add channels` wires the channel runtime. `zev g channel NAME` and
+  `zev g api NAME` generate routes, handlers and EUnit coverage.
+
+- `zev_api` adds opt-in JSON errors, session and bearer guards. Supabase
+  routes can select `errors => json`, and listeners accept `early_errors => json`.
+  The board accepts bearer reads and idempotent moves over HTTP.
+
+- `zev_websocket:assets/0` supplies a dependency-free JavaScript client
+  with named subscriptions, bounded reconnects and explicit unknown
+  outcomes for unanswered commands. TypeScript declarations ship in `priv`.
+
+- WebSocket routes can select `close_codes => actions` for separate
+  protocol, access, deadline and rate-limit failures. Existing routes
+  keep the original 1008 policy code.
+
+- The [durable board](examples/board/README.md) recovers committed moves
+  across restarts with SQLite or PostgreSQL and server-side sessions.
+
+- An experimental WebSocket route can share a Cowboy listener with HTTP
+  and reuse a signed-in browser session. Standalone clients still join
+  with a token. Plain requests to the upgrade helper receive 426 with
+  the WebSocket Upgrade header. See the [one-port board](experiments/one_port/README.md).
+
+- A pool releases an unclaimed connection when an immediate checkout times
+  out.
+
+- Live keeps serving connected pages when its registry receives an
+  unexpected call. The notifier declines subscriptions from other nodes.
+- Channels reject windows beyond the timer limit at join. A WebSocket
+  response with duplicate JSON keys ends the affected membership, just
+  like other responses that cannot be encoded.
+
+- Upgrade checks for linked configuration and lock files even in a dry run.
+  Rollback checks each destination again before writing.
+- Asset verification checks file sizes before reading and hashes large files
+  in chunks.
+
+- Invalid Tailwind versions now report a configuration error.
 
 ## 0.13.0
 

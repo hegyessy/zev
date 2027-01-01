@@ -10,7 +10,7 @@ pool_test_() ->
        fun() -> database(A, fun(Opts) -> run(Test, Opts) end) end}}
      || A <- Adapters, Test <- [startup, ownership, scoped, concurrent, abandoned, expired, lost,
                                 lost_wait, waiting, authorization, overflow, delayed_offer,
-                                late_caller, lost_offer, once, stray]].
+                                late_caller, lost_offer, immediate_timeout, unknown_call, stray, once]].
 
 database(zev_sqlite, Test) ->
     File = filename:join(os:getenv("TMPDIR", "/tmp"), binary:encode_hex(crypto:strong_rand_bytes(12))),
@@ -200,6 +200,22 @@ check(overflow) ->
             [await_monitor(P, false) || P <- Pids]
         end
     end);
+check(unknown_call) ->
+    Pool = whereis(?MODULE),
+    ?assertEqual({error, invalid_request}, gen_server:call(Pool, unexpected)),
+    ?assertEqual({error, invalid_request}, gen_server:call(Pool, {wait, invalid})),
+    ?assertEqual(Pool, whereis(?MODULE)),
+    ?assertEqual({ok, []}, borrow(fun books/1));
+check(immediate_timeout) ->
+    Worker = borrow(fun({{Pid, _}, _, _}) -> Pid end),
+    ok = sys:suspend(Worker),
+    try
+        ?assertEqual({error, unavailable}, borrow(fun(_) -> error(ran) end)),
+        ready(1)
+    after
+        ok = sys:resume(Worker)
+    end,
+    ?assertEqual(Worker, borrow(fun({{Pid, _}, _, _}) -> Pid end));
 check(delayed_offer) ->
     Worker = borrow(fun({{Pid, _}, _, _}) -> Pid end),
     ok = sys:suspend(Worker),

@@ -10,8 +10,8 @@ Erlang calls a required set of functions a **behaviour**. An adapter declares on
 
 <div class="table-scroll" tabindex="0" role="region" aria-label="Adapter behaviours"><table><thead><tr><th>Job</th><th>Behaviour</th><th>Supplied modules</th></tr></thead><tbody>
 <tr><td>Rendering</td><td><code>zev_renderer</code></td><td><code>zev_mustache</code>, <code>zev_markdown</code>, <code>zev_content</code></td></tr>
-<tr><td>Sessions</td><td><code>zev_session_store</code></td><td><code>zev_session_memory</code>, <code>zev_session_mnesia</code>, <a href="/docs/sessions#redis"><code>zev_session_redis</code></a> (source preview)</td></tr>
-<tr><td>Records</td><td><code>zev_store_adapter</code></td><td><code>zev_sqlite</code>, <code>zev_postgres</code>, <a href="/docs/adapters#libsql"><code>zev_libsql</code></a> (source preview)</td></tr>
+<tr><td>Sessions</td><td><code>zev_session_store</code></td><td><code>zev_session_memory</code>, <code>zev_session_mnesia</code>, <a href="/docs/sessions#redis"><code>zev_session_redis</code></a></td></tr>
+<tr><td>Records</td><td><code>zev_store_adapter</code></td><td><code>zev_sqlite</code>, <code>zev_postgres</code>, <a href="/docs/adapters#libsql"><code>zev_libsql</code></a></td></tr>
 </tbody></table></div>
 
 Mustache is the initial renderer. Enabled sessions default to memory. Generated resources use SQLite.
@@ -38,7 +38,7 @@ SQLite uses a table per model, with typed columns and foreign keys. Call `zev_st
 
 ### Store member records on a libSQL server {#libsql}
 
-**Source preview.** Use the optional `zev_libsql` adapter to keep the same models, queries and transactions when the database runs on another machine. It uses the SQLite schema journal and needs no native SQLite driver in your app. Opening a new database does not copy your existing records.
+Use the optional `zev_libsql` adapter to keep the same models, queries and transactions when the database runs on another machine. It uses the SQLite schema journal and needs no native SQLite driver in your app. Opening a new database does not copy your existing records.
 
 Start with a fresh, disposable database on a single writable libSQL server that supports Hrana 3 and enforces foreign keys. Set `LIBSQL_URL` to its HTTPS origin, for example `https://db.example.org`. Omit paths, credentials and query strings. Set `LIBSQL_TOKEN` in the server environment that starts Erlang. Pass the variable name in the options so the token stays out of the source. For local tests only, HTTP works on `127.0.0.1` and localhost names.
 
@@ -56,7 +56,7 @@ Keep transactions short. Each statement takes a network round trip. A competing 
 
 ### Edit a JSON document in SurrealDB {#surrealdb}
 
-**Source preview.** Try two edits to one article. The first saves a new title. The second uses an older **revision**, a value that identifies the copy you read. SurrealDB rejects that edit so both people can review the current title.
+Try two edits to one article. The first saves a new title. The second uses an older **revision**, a value that identifies the copy you read. SurrealDB rejects that edit so both people can review the current title.
 
 Use the standalone `zev_surrealdb` client directly. It works with one JSON document at a time. Choose [record storage](/docs/state) for models, relationships, migrations and transactions across records.
 
@@ -88,7 +88,7 @@ Adapters must return the behaviour's result shapes. Renderers escape visitor tex
 
 Two editors open the same note. Keep the revision from the original read alongside each draft. When one editor saves, Firestore checks that revision in the write itself. A second save with the old revision returns `{error, conflict}`. Show both versions and let the editor decide how to combine them.
 
-Try the source preview with OTP 28, rebar3 and Java 25. In an empty temporary folder, start the [Firestore emulator](https://firebase.google.com/docs/emulator-suite/connect_firestore) for a local demo project. Leave this terminal running.
+Try the example with OTP 28, rebar3 and Java 25. In an empty temporary folder, start the [Firestore emulator](https://firebase.google.com/docs/emulator-suite/connect_firestore) for a local demo project. Leave this terminal running.
 
 @snippet firestore_emulator "Terminal · temporary folder" terminal
 

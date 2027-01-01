@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+umask 077
+cd "$(dirname "$0")/../.."
+export ERL_CRASH_DUMP=/dev/null
+case "${1-}" in
+  build)
+    mkdir -p _build/board
+    ERL_LIBS="$PWD/_build/default/lib" erlc -Werror -o _build/board examples/board/src/*.erl
+    ;;
+  install|serve)
+    exec erl -noshell -pa _build/default/lib/*/ebin _build/board -s board_site "$1" -s init stop
+    ;;
+  *) echo "Usage: examples/board/run build|install|serve" >&2; exit 2 ;;
+esac

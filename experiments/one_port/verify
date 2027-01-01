@@ -1,0 +1,18 @@
+#!/usr/bin/env escript
+-mode(compile).
+main([]) ->
+    ok = code:add_pathsa(filelib:wildcard("_build/default/lib/*/ebin")),
+    {ok, board_demo, Beam} = compile:file("experiments/one_port/board_demo.erl", [binary, report, warnings_as_errors]),
+    {module, board_demo} = code:load_binary(board_demo, "board_demo.erl", Beam),
+    {Origin, Key} = board_demo:run(),
+    Client = open_port({spawn_executable, os:find_executable("deno")},
+        [exit_status, binary, stderr_to_stdout, {args, ["test","--config","tools/browser/deno.json","--frozen","-A",
+                              "experiments/one_port/board_test.ts"]},
+        {env, [{"ZEV_TEST_BASE",binary_to_list(Origin)}, {"BOARD_FIXTURE",binary_to_list(Key)}]}]),
+    wait(Client).
+
+wait(Client) ->
+    receive
+        {Client, {data, Data}} -> io:put_chars(Data), wait(Client);
+        {Client, {exit_status, Status}} -> halt(Status)
+    after 90000 -> port_close(Client), halt(1) end.

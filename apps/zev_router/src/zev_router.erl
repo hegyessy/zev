@@ -13,7 +13,7 @@ never create atoms.
 """.
 -compile(warn_missing_doc).
 -export([compile/1, match/3, routes/1, path/2, path/3, prefix/2]).
--export_type([router/0]).
+-export_type([router/0, route/0]).
 
 -doc "Compiled routing table returned by `compile/1`; its representation is private.".
 -opaque router() :: map().
@@ -27,7 +27,8 @@ Methods contain uppercase ASCII letters only. Paths start with `/`, using litera
 segments or whole `:name` parameters, without percent escapes. Parameter names
 are unique per route: letters/digits/underscores, starting with letter/underscore.
 
-Malformed values raise `invalid_method`, `invalid_route_path`, or
+Use a three-element tuple with a binary method. Other shapes raise
+`{invalid_route, Route}`. Invalid field values raise `invalid_method`, `invalid_route_path`, or
 `invalid_parameter` errors with the offending value. Duplicate method/path shapes
 raise `{duplicate_route, Method}`, even with different parameter names.
 """.

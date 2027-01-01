@@ -10,31 +10,31 @@ Terms: [middleware](/docs/glossary#middleware), [adapter](/docs/glossary#adapter
 <tr><td><code>zev_router</code></td><td>Independent HTTP method/path matching.</td><td><a href="/docs/routing">Guide</a></td></tr>
 <tr><td><code>zev_http</code></td><td>Request/response helpers and functional middleware; <code>zev_form</code> casts declared form fields and prepares redisplay.</td><td><a href="/docs/routing">Guide</a></td></tr>
 <tr><td><code>zev_web</code></td><td>Web composition, ordinary form feedback with <code>zev_enhance</code>, and the Cowboy adapter.</td><td><a href="/docs/how-it-works">Guide</a> · <a href="/docs/live-components#shared">Shared updates</a></td></tr>
-<tr><td><code>zev_channels</code></td><td>OTP-only memberships, requests and current views. Includes <code>zev_events</code>, <code>zev_batch</code> and <code>zev_presence</code>. Source preview.</td><td><a href="/docs/channels#server">Channels</a></td></tr>
-<tr><td><code>zev_relay</code></td><td>Combine topic changes into one outstanding notification per peer. Source preview.</td><td><a href="/docs/channels#peers">Server notifications</a></td></tr>
-<tr><td><code>zev_tracker</code></td><td>Monitor local connections and expire remote membership with <code>zev_replica</code>. Source preview.</td><td><a href="/docs/channels#peers">Shared presence</a></td></tr>
-<tr><td><code>zev_websocket</code></td><td>Optional Cowboy adapter for JSON clients. Source preview.</td><td><a href="/docs/channels">WebSocket protocol</a></td></tr>
+<tr><td><code>zev_channels</code></td><td>OTP-only memberships, requests and current views. Includes <code>zev_events</code>, <code>zev_batch</code> and <code>zev_presence</code>.</td><td><a href="/docs/channels#server">Channels</a></td></tr>
+<tr><td><code>zev_relay</code></td><td>Combine topic changes into one outstanding notification per peer.</td><td><a href="/docs/channels#peers">Server notifications</a></td></tr>
+<tr><td><code>zev_tracker</code></td><td>Monitor local connections and expire remote membership with <code>zev_replica</code>.</td><td><a href="/docs/channels#peers">Shared presence</a></td></tr>
+<tr><td><code>zev_websocket</code></td><td>Optional Cowboy adapter for JSON clients.</td><td><a href="/docs/channels">WebSocket protocol</a></td></tr>
 <tr><td><code>zev_view</code></td><td><a href="/docs/glossary#page-module">Page callbacks</a>, <a href="/docs/glossary#engine">renderer</a> adapters, and <a href="/docs/glossary#layout">layouts</a>.</td><td><a href="/docs/views">Guide</a></td></tr>
 <tr><td><code>zev_live</code></td><td>Live components with independent processes, draft recovery and one browser stream.</td><td><a href="/docs/live-components">Guide</a></td></tr>
 <tr><td><code>zev_html</code></td><td>Build HTML trees from Erlang values, check them and render escaped HTML.</td><td><a href="/docs/html">Guide</a></td></tr>
 <tr><td><code>zev_mustache</code></td><td>Mustache renderer adapter for zev_view.</td><td><a href="/docs/templates">Guide</a></td></tr>
 <tr><td><code>zev_markdown</code></td><td>Static Markdown <a href="/docs/glossary#template">templates</a> and metadata.</td><td><a href="/docs/markdown">Guide</a></td></tr>
-<tr><td><code>zev_firestore</code></td><td>Read and edit one Firestore document with revision checks. Source preview.</td><td><a href="/docs/adapters#firestore">Guide</a></td></tr>
+<tr><td><code>zev_firestore</code></td><td>Read and edit one Firestore document with revision checks.</td><td><a href="/docs/adapters#firestore">Guide</a></td></tr>
 <tr><td><code>zev_frontmatter</code></td><td>YAML front matter, independent of rendering and routing.</td><td><a href="/docs/markdown">Guide</a></td></tr>
 <tr><td><code>zev_content</code></td><td>Prepared content collections with article lookup and listings.</td><td><a href="/docs/content-collections">Guide</a></td></tr>
 <tr><td><code>zev_static</code></td><td>HTML/asset export from explicit paths and a rendering function.</td><td><a href="/docs/static-export">Guide</a></td></tr>
 <tr><td><code>zev_asset_manifest</code></td><td>Optional strict build-manifest validation, file verification, and URL lookup; OTP only.</td><td><a href="/docs/asset-manifests">Guide</a></td></tr>
 <tr><td><code>zev_files</code></td><td>Startup file discovery for adapters.</td><td><a href="/docs/static-assets">Guide</a></td></tr>
 <tr><td><code>zev_store</code></td><td>Models, queries, transactions and connection supervision.</td><td><a href="/docs/state">Guide</a></td></tr>
-<tr><td><code>zev_libsql</code></td><td>Store model records on a libSQL server. Source preview.</td><td><a href="/docs/adapters#libsql">Guide</a></td></tr>
+<tr><td><code>zev_libsql</code></td><td>Store model records on a libSQL server.</td><td><a href="/docs/adapters#libsql">Guide</a></td></tr>
 <tr><td><code>zev_sqlite</code></td><td>Native tables in a SQLite file. Build with a C compiler.</td><td><a href="/docs/adapters#sqlite">Guide</a></td></tr>
 <tr><td><code>zev_postgres</code></td><td>PostgreSQL adapter for a shared database.</td><td><a href="/docs/postgresql">Guide</a></td></tr>
-<tr><td><code>zev_surrealdb</code></td><td>Read and edit individual JSON documents in SurrealDB 4. Source preview.</td><td><a href="/docs/adapters#surrealdb">Document edits</a></td></tr>
+<tr><td><code>zev_surrealdb</code></td><td>Read and edit individual JSON documents in SurrealDB 4.</td><td><a href="/docs/adapters#surrealdb">Document edits</a></td></tr>
 <tr><td><code>zev_supabase</code></td><td>Supabase Auth and Data API access; independently usable with OTP only.</td><td><a href="/docs/supabase">Guide</a></td></tr>
 <tr><td><code>zev_supabase_web</code></td><td>Optional sign-in, registration/recovery, durable session setup, protected routes and scoped Supabase access for browser sessions and bearer APIs.</td><td><a href="/docs/supabase">Guide</a></td></tr>
 <tr><td><code>zev_session</code></td><td>Server-side sessions; each session change completes as one operation.</td><td><a href="/docs/sessions">Guide</a></td></tr>
 <tr><td><code>zev_session_mnesia</code></td><td>Mnesia session store that survives restarts, for a single server.</td><td><a href="/docs/durable-sessions">Guide</a></td></tr>
-<tr><td><code>zev_session_redis</code></td><td>Share browser sessions on a Redis or Valkey primary. Source preview.</td><td><a href="/docs/sessions#redis">Guide</a></td></tr>
+<tr><td><code>zev_session_redis</code></td><td>Share browser sessions on a Redis or Valkey primary.</td><td><a href="/docs/sessions#redis">Guide</a></td></tr>
 <tr><td><code>zev_csrf</code></td><td>Session-bound CSRF protection for forms and browser APIs.</td><td><a href="/docs/sessions#add">Guide</a></td></tr>
 <tr><td><code>zev_passkey</code></td><td>Experimental passkey sign-in for apps with sessions: one-time challenge, the <code>&lt;pass-key&gt;</code> browser element, and answer checks.</td><td><a href="/docs/auth#passkeys">Guide</a></td></tr>
 <tr><td><code>zev_webauthn</code></td><td>Experimental passkey (WebAuthn) checks and a simulated device for tests; independently usable with OTP only.</td><td><a href="/docs/auth#passkeys">Guide</a></td></tr>

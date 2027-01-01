@@ -4,6 +4,14 @@
 
 subscriber() -> spawn(fun() -> receive stop -> ok end end).
 
+old_epoch_test() ->
+    {_, Stream} = zev_tracker:next(zev_tracker:new(2, 1), zev_tracker:stream()),
+    {ok, _, Old} = zev_tracker:track(self(), member, ~"private-value", zev_tracker:new(1, 1)),
+    try zev_tracker:next(Old, Stream) of _ -> error(expected_failure)
+    catch error:stale_epoch:Stack ->
+        ?assertEqual(nomatch, binary:match(term_to_binary(Stack), ~"private-value"))
+    after zev_tracker:untrack(self(), Old) end.
+
 monitors_and_identity_test() ->
     Pid = subscriber(),
     try

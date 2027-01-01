@@ -11,7 +11,7 @@ check(Root) -> zev_tool_files:temporary(fun(Work) ->
     Packaged = filename:join(Bundle, "priv/skills/zev-app"),
     files(Source) =:= files(Packaged) orelse error(packaged_skills_differ),
     [true = filelib:is_file(filename:join(Packaged, Rel)) || Rel <-
-        ["references/api-help.md", "references/forms.md"]],
+        ["references/api-help.md", "references/api-channels.md", "references/forms.md"]],
     links(Packaged),
     Global = filename:join(Bundle, "bin/zev"),
     Linked = filename:join(Work, "current"),
