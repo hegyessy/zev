@@ -32,8 +32,11 @@ serve(Args) ->
     try
         case Args of
             ["lab"] -> output(#{ready => zev:port(reads)}), loop();
-            [] -> io:format("Open http://127.0.0.1:~B/helper~n", [zev:port(reads)]),
-                  io:get_line("Press Return to stop. ")
+            [] ->
+                false = code:is_loaded(reads_dashboard),
+                false = code:is_loaded(reads_probe),
+                io:format("Open http://127.0.0.1:~B/helper~n", [zev:port(reads)]),
+                io:get_line("Press Return to stop. ")
         end
     after zev:stop(reads) end.
 

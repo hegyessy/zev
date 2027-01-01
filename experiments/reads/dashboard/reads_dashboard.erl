@@ -12,7 +12,7 @@ run() ->
     {ok, _} = zev:start(?MODULE),
     Port = zev:port(?MODULE),
     io:format("Dashboard http://127.0.0.1:~B/dashboard#~s~nSupport desk http://127.0.0.1:~B/helper~n"
-              "Type burst, status or stop and press Return.~n", [Port, Token, Port]),
+              "Type burst, status, attach, detach or stop and press Return.~n", [Port, Token, Port]),
     try commands() after zev:stop(?MODULE) end.
 
 commands() ->
@@ -21,9 +21,15 @@ commands() ->
         {error, Reason} -> error(Reason);
         "stop\n" -> ok;
         "burst\n" -> print(gen_server:call(reads_probe, burst)), commands();
+        "attach\n" -> observer(zev_metrics:attach()), commands();
+        "detach\n" -> observer(zev_metrics:detach()), commands();
         "status\n" -> print(#{observing => zev_metrics:snapshot() =/= disabled}), commands();
         _ -> commands()
     end.
+
+%% Only the terminal process can release its own observation.
+observer(ok) -> print(#{ok => true});
+observer({error, Reason}) -> print(#{error => Reason}).
 
 print(M) -> io:format("~ts~n", [json:encode(M)]).
 

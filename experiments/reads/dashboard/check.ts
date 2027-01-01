@@ -85,14 +85,46 @@ try {
     await wait('Disconnected');
     assert((await cell('summary')).includes('new dashboard link'));
     assertEquals((await server.command('status')).observing, false);
+    const sample = async () => {
+      const response = await fetch(origin + '/dashboard/sample', {
+        headers: { 'x-dashboard-key': new URL(server.url).hash.slice(1) },
+      });
+      assertEquals(response.status, 200);
+      assertEquals(response.headers.get('cache-control'), 'no-store');
+      return await response.json();
+    };
+    // The shell observer must keep its counters even with an authorized viewer.
+    assertEquals(await server.command('attach'), { ok: true });
     await page.goto(server.url);
+    await wait('Unavailable');
+    assertEquals(await cell('rate'), '—');
+    assertEquals(await server.command('attach'), { error: 'already_attached' });
+    assertEquals(await server.command('detach'), { ok: true });
     await wait('Idle');
+    assertEquals(await server.command('detach'), { error: 'not_owner' });
     assertEquals(page.url(), origin + '/dashboard');
     await page.waitForFunction(() => document.querySelector('#rate')?.textContent === '0.0');
     assertEquals(await cell('streams'), '0');
     assertEquals(await cell('regions'), '0');
     assertEquals(await cell('render'), '—');
     await capture('Idle');
+    // All readers in the first interval share the first sample. A burst in
+    // between should appear exactly once when that interval finishes.
+    await page.goto('about:blank');
+    await sleep(3400);
+    assertEquals((await server.command('status')).observing, false);
+    const first = await sample();
+    assertEquals(Object.keys(first).sort(), ['regions', 'streams']);
+    await server.command('burst');
+    const viewers = await Promise.all(Array.from({ length: 8 }, sample));
+    for (const cached of viewers) assertEquals(cached, first);
+    await sleep(1050);
+    const next = await sample();
+    assertEquals(next.published, 100);
+    assertEquals(next.renders, 0);
+    assertEquals(next.streams, 0);
+    await page.goto(server.url);
+    await wait('Idle');
     const desk = await viewer.newPage();
     await desk.goto(origin + '/helper');
     await desk.locator('[data-zev-state=connected] #report').waitFor();
@@ -102,6 +134,25 @@ try {
     assertEquals(await cell('streams'), '1');
     assertEquals(await cell('regions'), '2');
     assert(!(await page.content()).includes('private-query'));
+    // Check the wire response too, including fields the page never renders.
+    const response = await page.waitForResponse(origin + '/dashboard/sample');
+    const active = await response.json();
+    assertEquals(Object.keys(active).sort(), ['published', 'regions', 'renders', 'streams', 'us', 'window']);
+    for (const value of [active.streams, active.published, active.renders, active.us, active.window]) {
+      assert(Number.isSafeInteger(value) && value >= 0);
+    }
+    assertEquals(Object.keys(active.regions).sort(), ['report', 'search']);
+    for (const name of ['search', 'report']) {
+      const region = active.regions[name];
+      assertEquals(Object.keys(region).sort(), ['bytes', 'count', 'queue']);
+      assertEquals(region.count, 1);
+      assert(Number.isSafeInteger(region.bytes) && region.bytes > 0);
+      assert(Number.isSafeInteger(region.queue) && region.queue >= 0);
+      await page.locator('#' + name + ' td:nth-child(3)').getByText(
+        (region.bytes / 1024).toFixed(1) + ' KiB',
+        { exact: true },
+      ).waitFor();
+    }
     await page.waitForFunction(() =>
       document.querySelector('#window')?.textContent?.includes('0 publishes and 0 renders')
     );
