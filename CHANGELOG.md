@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Passkey forms acquire a fresh answer on each attempt, preserve the submitter and run normal form validation and submit listeners. Invalid registration arguments now raise `{invalid_option, passkey, Key, Reason}`.
+
 - WebAuthn validates server options and stored passkey fields separately from browser answers. Catch `{invalid_option, webauthn, Key, Reason}` for configuration mistakes. User identifiers must contain 1 to 64 bytes.
 
 - `zev_supabase_web:install_storage/1` now installs durable token stores configured through `new/1`. Replace `invalid_supabase_require_options` with `{invalid_option, supabase_web, Key, Reason}`. Browser integrations can read the canonical origin through `zev_session:origin/1`.
