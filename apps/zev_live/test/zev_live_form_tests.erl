@@ -58,3 +58,19 @@ part({Name, Value}, Boundary) ->
 part({Name, Filename, ContentType, Data}, Boundary) ->
     [~"\r\n--", Boundary, ~"\r\nContent-Disposition: form-data; name=\"", Name,
         ~"\"; filename=\"", Filename, ~"\"\r\nContent-Type: ", ContentType, ~"\r\n\r\n", Data].
+
+browser_fields_test() ->
+    #{request := #{body := <<"\r\n", Body/binary>>, headers := Headers} = Req} =
+        multipart_context([{~"name", ~"Ada"}]),
+    Single = #{~"fields" => #{~"name" => ~"Ada"}},
+    {ok, Multi} = zev_live_form:decode(#{request => Req#{body => Body}}, limits()),
+    {ok, Json} = decode_json(#{~"name" => [~"Ada"]}, limits()),
+    ?assertEqual(Single, maps:with([~"fields"], Multi)),
+    ?assertEqual(Single, maps:with([~"fields"], Json)),
+    Bad = ~B|{"op":"event","op":"event"}|,
+    ?assertEqual({error, 400}, zev_live_form:decode(#{request =>
+        Req#{headers => Headers#{~"x-zev-event" => Bad}}}, limits())),
+    lists:foreach(fun(Data) ->
+        ?assertEqual({error, 400}, zev_live_form:decode(#{request =>
+            #{headers => #{~"content-type" => ~"application/json"}, body => Data}}, limits()))
+    end, [Bad, ~B|{"fields":{"a":"x","a":"y"}}|, ~"{}{}"]).

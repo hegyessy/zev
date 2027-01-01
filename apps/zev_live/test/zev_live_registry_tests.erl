@@ -17,12 +17,14 @@ limits_validation_test() ->
         ?assertMatch(#{max_connections := 256, max_anonymous_connections := 224, max_connections_per_session := 16}, zev_live_config:limits()),
         lists:foreach(fun(Value) ->
             application:set_env(zev_live, limits, Value),
-            ?assertError(invalid_live_limits, zev_live_config:limits())
+            ?assertError({invalid_option, live_limits, _, _}, zev_live_config:limits())
         end, [[], #{unknown => 1}, #{max_anonymous_connections => 0},
             #{max_connections => 4, max_anonymous_connections => 5}, #{max_connections => 0}, #{max_connections => infinity},
             #{max_connections_per_session => -1}, #{request_bytes => 16777217},
             #{render_bytes => 2097153}, #{output_bytes => 2097153}, #{frame_bytes => 1},
             #{callback_timeout_ms => 300001}, #{transport_timeout_ms => 1}]),
+        application:set_env(zev_live, limits, #{render_bytes => 2097153}),
+        ?assertError({invalid_option, live_limits, render_bytes, {maximum, 2097152}}, zev_live_config:limits()),
         application:set_env(zev_live, limits, #{max_connections => 3, max_connections_per_session => 1}),
         ?assertMatch(#{max_connections := 3, max_connections_per_session := 1, render_bytes := 262144,
             frame_bytes := 1638400},
@@ -246,3 +248,18 @@ with_limits(Limits, Fun) ->
     end.
 restore_limits(undefined) -> application:unset_env(zev_live, limits);
 restore_limits({ok, Value}) -> application:set_env(zev_live, limits, Value).
+
+registry_recovery_test() ->
+    with_limits(#{max_connections => 1}, fun() ->
+        lists:foreach(fun(_) ->
+            {ok, Doc} = attach(~"id", ~"tab", ~"session", self()),
+            Ref = monitor(process, Doc),
+            exit(whereis(zev_live_registry), kill),
+            down(Ref, Doc),
+            %% A supervisor call serializes with the rest_for_one restart.
+            Children = supervisor:which_children(zev_live_sup),
+            ?assert(is_pid(element(2, lists:keyfind(zev_live_registry, 1, Children)))),
+            ?assertEqual({error, gone}, zev_live_registry:lookup(~"id", ~"session"))
+        end, [first, second]),
+        ?assertMatch({ok, _}, attach(~"id", ~"tab", ~"session", self()))
+    end).

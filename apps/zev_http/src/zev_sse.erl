@@ -22,11 +22,11 @@ Builds a stream with `response/3` defaults; invokes no callbacks. See that funct
 for authorization and transport lifecycle.
 
 `Topics`: 1..16 terms, each at most 256 bytes external size. `Snapshot`:
-zero-argument function returning `close` or
+zero-argument function returning `close`, `{error, capacity}` or
 `#{id => BinaryId, event => BinaryName, data => UTF8Iodata}`. ID/name: at most
 256 bytes without CR/LF/NUL; name must be nonempty.
 """.
--spec response([term()], fun(() -> close | map())) -> zev_http:response().
+-spec response([term()], fun(() -> close | {error, capacity} | map())) -> zev_http:response().
 response(Topics, Snapshot) -> response(Topics, Snapshot, #{}).
 -doc """
 Builds/validates a 200 response with empty body and stream metadata.
@@ -42,14 +42,15 @@ and `cache-control: no-store`. Invalid options raise
 Authorization must return `true` before each snapshot and again before a frame
 is sent. A snapshot equal to the last frame sent is not sent again and gets no
 second check, so an unchanged stream authorizes once per heartbeat. `false` sends
-the configured denial event and closes, even before the initial snapshot. Initial
+the configured denial event and closes, even before the initial snapshot.
+A capacity refusal returns 429 before headers or closes an open stream. Initial
 denial without an event, other initial errors and `close` return 503. After
 headers, errors/`close` end the connection without denial events. A watchdog
 bounds snapshot work/writes; duration limits and notifier failure also end streams.
 Callbacks must tolerate repetition and recheck permissions themselves.
 No callbacks/subscriptions run until the middleware chain returns.
 """.
--spec response([term()], fun(() -> close | map()), map()) -> zev_http:response().
+-spec response([term()], fun(() -> close | {error, capacity} | map()), map()) -> zev_http:response().
 response(Topics, Snapshot, Options) ->
     zev_options:allowed(Options, [authorize, unauthorized, heartbeat_ms, max_duration_ms, max_event_bytes, work_timeout_ms], sse),
     Stream = maps:merge(#{topics => Topics, snapshot => Snapshot,

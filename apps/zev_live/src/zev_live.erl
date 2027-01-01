@@ -255,9 +255,14 @@ stream. Sent HTML cannot be recalled. An offline client learns of access
 loss on reconnect.
 
 Malformed events return 400, oversized input 413 and unsupported event content
-types 415. Access denial returns 403. A stale instance or sequence returns
+types or a missing content type 415. Duplicate JSON keys are malformed.
+JSON and multipart both yield a scalar for one field value and a list for
+multiple values. Access denial returns 403. A stale instance or sequence returns
 409, a lost connection 410, and a connection over the admission limit 429.
-Configure `limits` in the `zev_live` application environment. Defaults allow
+Configure `limits` in the `zev_live` application environment before startup.
+Invalid limits raise `{invalid_option, live_limits, Key, Reason}`. Attach and
+lookup misses query connected nodes with a shared one-second timeout.
+Defaults allow
 256 connections per node (`max_connections`) and 16 per session per node
 (`max_connections_per_session`). At most 224 of the 256 may be anonymous
 (`max_anonymous_connections`). Assign a verified nonempty binary or integer
@@ -554,6 +559,7 @@ connect_stream(Document, Binding, Args, Ranges) ->
         end,
         case Connection of
             {ok, Pid} -> frame(Id, zev_live_document:snapshot(Pid), Limits, Cache, Ranges);
+            {error, {capacity, _}} -> {error, capacity};
             {error, _} -> error(live_unavailable, [])
         end
     end,

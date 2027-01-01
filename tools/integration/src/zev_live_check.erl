@@ -237,7 +237,7 @@ standalone(Root, Work, Dependencies, Version, Env) ->
     zev_tool_distribution:locked(Consumer, Version),
     Expression = ~"""
         {ok, _} = application:ensure_all_started(live_standalone),
-        {ok, [kernel, stdlib, crypto, cowlib, zev_web, zev_session, zev_csrf]} =
+        {ok, [kernel, stdlib, crypto, cowlib, zev_web, zev_session, zev_csrf, zev_http, zev_channels]} =
             application:get_key(zev_live, applications),
         false = lists:keymember(zev_html, 1, application:which_applications()),
         false = lists:keymember(zev, 1, application:which_applications()),

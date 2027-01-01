@@ -10,18 +10,17 @@ decode(#{request := #{headers := Headers, body := Body}}, Limits) ->
     try
         require(byte_size(Body) =< maps:get(request_bytes, Limits), 413),
         Type = maps:get(~"content-type", Headers, <<>>),
+        require(Type =/= <<>>, 415),
         Input = case cow_multipart:parse_content_type(Type) of
             {~"application", ~"json", _} ->
-                Json = json:decode(Body),
-                case Json of
-                    #{~"fields" := Fields} -> validate_fields(Fields, Limits);
-                    _ -> ok
-                end,
-                Json;
+                case decode_json(Body) of
+                    #{~"fields" := Fields} = Json -> Json#{~"fields" := validate_fields(Fields, Limits)};
+                    Json -> Json
+                end;
             {~"multipart", ~"form-data", Params} ->
                 Meta = maps:get(~"x-zev-event", Headers),
                 require(byte_size(Meta) =< 2048, 400),
-                #{~"op" := ~"event"} = Event = json:decode(Meta),
+                #{~"op" := ~"event"} = Event = decode_json(Meta),
                 require(not maps:is_key(~"fields", Event), 400),
                 [Boundary] = [V || {~"boundary", V} <- Params],
                 require(byte_size(Boundary) > 0 andalso byte_size(Boundary) =< 70, 400),
@@ -36,6 +35,15 @@ decode(#{request := #{headers := Headers, body := Body}}, Limits) ->
         _:_ -> {error, 400}
     end.
 
+decode_json(Body) ->
+    {Value, ok, Rest} = json:decode(Body, ok, #{object_finish => fun(Pairs, Acc) ->
+        Map = maps:from_list(Pairs),
+        require(map_size(Map) =:= length(Pairs), 400),
+        {Map, Acc}
+    end}),
+    require(string:trim(Rest, both, " \t\n\r") =:= <<>>, 400),
+    Value.
+
 validate_fields(Fields, Limits) when is_map(Fields) ->
     Count = maps:fold(fun(Name, Value, N) ->
         name(Name),
@@ -47,7 +55,11 @@ validate_fields(Fields, Limits) when is_map(Fields) ->
         [text(V, maps:get(field_bytes, Limits)) || V <- Values],
         N + length(Values)
     end, 0, Fields),
-    require(Count =< maps:get(max_fields, Limits), 413);
+    require(Count =< maps:get(max_fields, Limits), 413),
+    maps:map(fun
+        (_, [Only]) -> Only;
+        (_, Value) -> Value
+    end, Fields);
 validate_fields(_, _) -> throw({invalid, 400}).
 
 parts(Body, Boundary, Limits, Count, Fields) ->
