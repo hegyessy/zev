@@ -1,6 +1,6 @@
 {application, zev_supabase, [
     {description, "Bounded HTTPS access to Supabase Auth and REST"},
-    {vsn, "0.11.1"},
+    {vsn, "0.12.0"},
     {modules, []},
     {registered, []},
     {applications, [kernel, stdlib, crypto, public_key, ssl]}

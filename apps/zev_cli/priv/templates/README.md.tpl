@@ -209,7 +209,7 @@ From this project folder, preview the setup you need.
 
 To apply a preview, rerun that command without `--dry-run`, then run `bin/zev build`.
 For a map of the documentation at this app's original version, see the
-[documentation index](https://github.com/hegyessy/zev/blob/v0.11.1/docs/README.md).
+[documentation index](https://github.com/hegyessy/zev/blob/v0.12.0/docs/README.md).
 
 Each guide shows which files to edit, how to build, and how to configure the
 library. Use the same version as this app's other Ze'ev dependencies.

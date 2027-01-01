@@ -1,8 +1,8 @@
 {erl_opts, [debug_info, warnings_as_errors]}.
 {deps, [
-    {zev, "~> 0.11.1"},
-    {zev_env, "~> 0.11.1"},
-    {zev_csrf, "~> 0.11.1"},
-    {zev_session, "~> 0.11.1"},
-    {zev_session_mnesia, "~> 0.11.1"}
+    {zev, "~> 0.12.0"},
+    {zev_env, "~> 0.12.0"},
+    {zev_csrf, "~> 0.12.0"},
+    {zev_session, "~> 0.12.0"},
+    {zev_session_mnesia, "~> 0.12.0"}
 ]}.

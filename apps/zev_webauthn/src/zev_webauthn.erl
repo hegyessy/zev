@@ -21,6 +21,12 @@ What is checked, following the WebAuthn Level 3 verification steps:
 - the authenticator data is bound to this site (`rpIdHash`); the site is the
   origin's host name;
 - the person was present and verified (PIN, fingerprint, face);
+- backup state requires backup eligibility. Registration reports both flags.
+  `backed_up` is a registration-time snapshot. Keep `backup_eligible` to
+  check it on subsequent sign-ins. Omit the field for legacy records;
+- the encoded COSE key is at most 2048 bytes. P-256 points must be on the
+  curve. RSA uses a 2048 to 8192 bit odd modulus and an odd public exponent
+  from 3 through 2^32 - 1. Ed25519 keys must be 32 bytes;
 - for sign-in, the signature matches the stored public key, and the signature
   counter has not gone backwards.
 
@@ -37,7 +43,8 @@ been copied and the result is `{error, counter}`.
 
 Every input is untrusted. A malformed answer returns `{error, invalid}`; it
 never raises. The CBOR decoder reads only what authenticators emit: integers,
-byte and text strings, arrays, maps, tags and the simple values.
+byte and text strings, arrays, maps, tags and the simple values. Each decoded
+object permits up to 16 nested arrays, maps or tags along a path.
 
 Test with `zev_webauthn_test`, a simulated device.
 """.
@@ -48,7 +55,8 @@ Test with `zev_webauthn_test`, a simulated device.
 -doc "What the server kept for this ceremony: the site's origin and the challenge it issued.".
 -type expected() :: #{origin := binary(), challenge := binary()}.
 -doc "What to store for a registered passkey. All three values are needed to sign in.".
--type passkey() :: #{id := binary(), public_key := binary(), sign_count := non_neg_integer()}.
+-type passkey() :: #{id := binary(), public_key := binary(), sign_count := non_neg_integer(),
+                     backup_eligible => boolean(), backed_up => boolean()}.
 -doc """
 Why an answer was refused: `invalid` (malformed), `type` (the other kind of
 ceremony), `challenge`, `origin`, `site` (bound to another host), `not_verified`
@@ -59,6 +67,9 @@ ceremony), `challenge`, `origin`, `site` (bound to another host), `not_verified`
 
 -define(UP, 16#01).
 -define(UV, 16#04).
+-define(BE, 16#08).
+-define(BS, 16#10).
+-define(MAX_KEY_BYTES, 2048).
 -define(AT, 16#40).
 
 %% ---------------------------------------------------------------------------
@@ -111,9 +122,12 @@ register(Json, Expected) ->
         <<_Aaguid:16/binary, Length:16, Id:Length/binary, KeyAndExtensions/binary>> = Attested,
         Id =:= decode(RawId) andalso Length > 0 andalso Length =< 1023 orelse throw(invalid),
         {Cose, After} = cbor(KeyAndExtensions),
+        Size = byte_size(KeyAndExtensions) - byte_size(After),
+        Size =< ?MAX_KEY_BYTES orelse throw(algorithm),
         _ = key(Cose),
-        Key = binary:part(KeyAndExtensions, 0, byte_size(KeyAndExtensions) - byte_size(After)),
-        {ok, #{id => encode(Id), public_key => encode(Key), sign_count => Count}}
+        Key = binary:part(KeyAndExtensions, 0, Size),
+        {ok, #{id => encode(Id), public_key => encode(Key), sign_count => Count,
+               backup_eligible => Flags band ?BE =/= 0, backed_up => Flags band ?BS =/= 0}}
     end).
 
 -doc """
@@ -133,7 +147,7 @@ the signature counter to store. A counter that fails to advance, on a passkey
 that uses one, means the key may have been copied and returns `{error, counter}`.
 """.
 -spec authenticate(binary(), passkey(), expected()) -> {ok, non_neg_integer()} | {error, reason()}.
-authenticate(Json, #{id := Id, public_key := Key, sign_count := Stored}, Expected) ->
+authenticate(Json, #{id := Id, public_key := Key, sign_count := Stored} = Passkey, Expected) ->
     safely(fun() ->
         #{~"rawId" := RawId, ~"type" := ~"public-key",
           ~"response" := #{~"clientDataJSON" := ClientData, ~"authenticatorData" := Data64,
@@ -142,8 +156,13 @@ authenticate(Json, #{id := Id, public_key := Key, sign_count := Stored}, Expecte
         ClientBytes = decode(ClientData),
         ok = client_data(ClientBytes, ~"webauthn.get", Expected),
         AuthData = decode(Data64),
-        {_, Count, _} = authenticator_data(AuthData, Expected),
-        {Cose, <<>>} = cbor(decode(Key)),
+        {Flags, Count, _} = authenticator_data(AuthData, Expected),
+        Eligible = Flags band ?BE =/= 0,
+        Eligible = maps:get(backup_eligible, Passkey, Eligible),
+        byte_size(Key) =< 4 * ((?MAX_KEY_BYTES + 2) div 3) orelse throw(algorithm),
+        Bytes = decode(Key),
+        byte_size(Bytes) =< ?MAX_KEY_BYTES orelse throw(algorithm),
+        {Cose, <<>>} = cbor(Bytes),
         Signed = <<AuthData/binary, (crypto:hash(sha256, ClientBytes))/binary>>,
         verify(key(Cose), Signed, decode(Signature)) orelse throw(signature),
         %% Passkeys synced between devices report 0 forever; that is allowed.
@@ -170,12 +189,25 @@ client_data(Bytes, Type, #{origin := Origin, challenge := Challenge}) ->
 authenticator_data(<<SiteHash:32/binary, Flags:8, Count:32, Rest/binary>>, #{origin := Origin}) ->
     SiteHash =:= crypto:hash(sha256, host(Origin)) orelse throw(site),
     Flags band ?UP =/= 0 andalso Flags band ?UV =/= 0 orelse throw(not_verified),
+    Flags band (?BE bor ?BS) =/= ?BS orelse throw(invalid),
     {Flags, Count, Rest}.
 
 %% COSE keys: label 1 is the key type, 3 the algorithm, negatives the numbers.
-key(#{1 := 2, 3 := -7, -1 := 1, -2 := <<X:32/binary>>, -3 := <<Y:32/binary>>}) -> {es256, <<4, X/binary, Y/binary>>};
+key(#{1 := 2, 3 := -7, -1 := 1, -2 := <<X:32/binary>>, -3 := <<Y:32/binary>>}) ->
+    Point = <<4, X/binary, Y/binary>>,
+    %% Ask OTP to import the point on the selected curve, without a secret.
+    try crypto:compute_key(ecdh, Point, <<1>>, secp256r1) of
+        <<_:256>> -> {es256, Point};
+        _ -> throw(algorithm)
+    catch error:_ -> throw(algorithm) end;
 key(#{1 := 1, 3 := -8, -1 := 6, -2 := <<Public:32/binary>>}) -> {eddsa, Public};
-key(#{1 := 3, 3 := -257, -1 := <<N/binary>>, -2 := <<E/binary>>}) when byte_size(N) >= 256, byte_size(N) =< 1024 -> {rs256, E, N};
+key(#{1 := 3, 3 := -257, -1 := <<First, _/binary>> = N, -2 := <<Prefix, _/binary>> = E})
+        when byte_size(N) >= 256, byte_size(N) =< 1024, First > 0,
+             (byte_size(N) > 256 orelse First >= 128), byte_size(E) =< 4, Prefix > 0 ->
+    Exponent = binary:decode_unsigned(E),
+    Exponent >= 3 andalso Exponent rem 2 =:= 1 andalso binary:last(N) rem 2 =:= 1
+        orelse throw(algorithm),
+    {rs256, E, N};
 key(_) -> throw(algorithm).
 
 verify({es256, Point}, Message, Signature) -> crypto:verify(ecdsa, sha256, Message, Signature, [Point, secp256r1]);
@@ -190,16 +222,18 @@ decode(Text) when is_binary(Text) -> base64:decode(Text, #{mode => urlsafe, padd
 %% CBOR, as much as authenticators use: integers, byte and text strings,
 %% arrays, maps, tags and the simple values. Returns the value and what follows.
 
-cbor(<<Major:3, Info:5, Rest/binary>>) ->
+cbor(Bytes) -> cbor(Bytes, 16).
+cbor(<<Major:3, Info:5, Rest/binary>>, Depth) ->
     {Argument, After} = argument(Info, Rest),
     case Major of
         0 -> {Argument, After};
         1 -> {-1 - Argument, After};
         2 -> <<Bytes:Argument/binary, Tail/binary>> = After, {Bytes, Tail};
         3 -> <<Text:Argument/binary, Tail/binary>> = After, {Text, Tail};
-        4 -> items(Argument, After, []);
-        5 -> pairs(Argument, After, #{});
-        6 -> cbor(After);
+        4 when Depth > 0 -> items(Argument, After, [], Depth - 1);
+        5 when Depth > 0 -> pairs(Argument, After, #{}, Depth - 1);
+        6 when Depth > 0 -> cbor(After, Depth - 1);
+        M when M >= 4, M =< 6 -> throw(invalid);
         7 when Info =:= 20 -> {false, After};
         7 when Info =:= 21 -> {true, After};
         7 when Info =:= 22 -> {null, After}
@@ -212,15 +246,15 @@ argument(26, <<N:32, Rest/binary>>) -> {N, Rest};
 argument(27, <<N:64, Rest/binary>>) -> {N, Rest}.
 
 %% Every item takes at least one byte, so a count beyond what is left is a lie.
-items(Count, Rest, _) when Count > byte_size(Rest) -> throw(invalid);
-items(0, Rest, Items) -> {lists:reverse(Items), Rest};
-items(Count, Rest, Items) ->
-    {Item, After} = cbor(Rest),
-    items(Count - 1, After, [Item | Items]).
+items(Count, Rest, _, _) when Count > byte_size(Rest) -> throw(invalid);
+items(0, Rest, Items, _) -> {lists:reverse(Items), Rest};
+items(Count, Rest, Items, Depth) ->
+    {Item, After} = cbor(Rest, Depth),
+    items(Count - 1, After, [Item | Items], Depth).
 
-pairs(Count, Rest, _) when Count * 2 > byte_size(Rest) -> throw(invalid);
-pairs(0, Rest, Map) -> {Map, Rest};
-pairs(Count, Rest, Map) ->
-    {Key, AfterKey} = cbor(Rest),
-    {Value, After} = cbor(AfterKey),
-    pairs(Count - 1, After, Map#{Key => Value}).
+pairs(Count, Rest, _, _) when Count * 2 > byte_size(Rest) -> throw(invalid);
+pairs(0, Rest, Map, _) -> {Map, Rest};
+pairs(Count, Rest, Map, Depth) ->
+    {Key, AfterKey} = cbor(Rest, Depth),
+    {Value, After} = cbor(AfterKey, Depth),
+    pairs(Count - 1, After, Map#{Key => Value}, Depth).

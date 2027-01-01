@@ -12,6 +12,116 @@ clock_test() ->
     ?assertMatch({2100, _}, zev_supabase_sessions_clock:advance(C2, 900, -200)),
     ?assertEqual({error, clock_behind}, zev_supabase_sessions_clock:start(900, 0, 1000)).
 
+prewrite_deadline_leaves_authority_available_test() ->
+    with_durable(default_handler(), #{}, fun(Authority, _, _) ->
+        {ok, Handle, ?USER} = login(Authority, ~"fresh"),
+        #{store := {mnesia, Store}, clock := Clock} = sys:get_state(Authority),
+        ?assertEqual({error, expired}, zev_supabase_sessions_mnesia:commit(
+            Store, #{}, Clock, erlang:monotonic_time(millisecond) - 1)),
+        %% The caller has time to enter the transaction but not to get its lock.
+        Locker = whereis(mnesia_locker),
+        true = erlang:suspend_process(Locker),
+        try
+            Deadline = erlang:monotonic_time(millisecond) + 250,
+            async(expiring, fun() -> gen_server:call(Authority, {request, Deadline, {access, Handle}}) end),
+            wait_for_lock_request(Locker, Deadline),
+            timer:sleep(max(0, Deadline - erlang:monotonic_time(millisecond) + 1))
+        after erlang:resume_process(Locker) end,
+        ?assertEqual({error, unavailable}, result(expiring)),
+        ?assertMatch({ok, ?USER, _}, zev_supabase_sessions:access(Authority, Handle))
+    end).
+
+wait_for_lock_request(Locker, Deadline) ->
+    case process_info(Locker, message_queue_len) of
+        {message_queue_len, 0} ->
+            true = erlang:monotonic_time(millisecond) < Deadline,
+            timer:sleep(2),
+            wait_for_lock_request(Locker, Deadline);
+        _ -> ok
+    end.
+
+refresh_deadline_is_local_to_one_login_test() ->
+    Parent = self(),
+    Handler = handler(fun(_) ->
+        Parent ! {refresh_started, self()},
+        receive release -> response(200, tokens(~"late", ~"late-refresh", 3600)) end
+    end, 204),
+    with_durable(Handler, #{refresh_timeout_ms => 600}, fun(Authority, Config, _) ->
+        {ok, Healthy, ?USER} = login(Authority, ~"fresh"),
+        {ok, Handle, ?USER} = login(Authority, ~"expiring"),
+        Deadline = erlang:monotonic_time(millisecond) + 800,
+        async(refresh, fun() -> gen_server:call(Authority, {request, Deadline, {access, Handle}}) end),
+        Worker = receive {refresh_started, Pid} -> Pid after 1500 -> error(refresh_not_started) end,
+        ?assertEqual({error, unavailable}, result(refresh)),
+        Worker ! release,
+        ?assertMatch(#{unavailable := false, jobs := Jobs} when map_size(Jobs) =:= 0,
+            sys:get_state(Authority)),
+        ?assertEqual({error, unauthorized}, zev_supabase_sessions:access(Authority, Handle)),
+        ?assertMatch({ok, ?USER, _}, zev_supabase_sessions:access(Authority, Healthy)),
+        Next = restart(Authority, Config),
+        ?assertEqual({error, unauthorized}, zev_supabase_sessions:access(Next, Handle)),
+        ?assertMatch({ok, ?USER, _}, zev_supabase_sessions:access(Next, Healthy))
+    end).
+
+storage_failure_retires_pending_jobs_test() ->
+    Parent = self(), Base = default_handler(),
+    Handler = fun(Request) ->
+        case binary:match(Request, ~"pending@example.test") of
+            nomatch -> Base(Request);
+            _ ->
+                Parent ! {waiting, self()},
+                receive release -> Base(Request) after 2000 -> response(503, #{}) end
+        end
+    end,
+    with_durable(Handler, #{}, fun(Authority, _, _) ->
+        {ok, Handle, ?USER} = login(Authority, ~"fresh"),
+        async(pending, fun() -> login(Authority, ~"pending@example.test") end),
+        Worker = receive {waiting, Pid} -> Pid after 1000 -> error(no_worker) end,
+        stopped = mnesia:stop(),
+        ?assertEqual({error, unavailable}, zev_supabase_sessions:access(Authority, Handle)),
+        ?assertEqual({error, unavailable}, result(pending)),
+        Worker ! release,
+        #{unavailable := true, jobs := Jobs, monitors := Monitors} = sys:get_state(Authority),
+        ?assertEqual({0, 0}, {map_size(Jobs), map_size(Monitors)})
+    end).
+
+reset_isolates_durable_confirmation_test() ->
+    Parent = self(), Base = default_handler(),
+    Handler = fun(Request) -> case Request of
+        <<"POST /auth/v1/signup", _/binary>> -> response(200, #{~"id" => ?USER});
+        <<"POST /auth/v1/recover", _/binary>> -> response(200, #{});
+        <<"PUT /auth/v1/user ", _/binary>> ->
+            Parent ! {waiting, self()},
+            receive release -> response(200, #{~"id" => ?USER}) after 2000 -> response(503, #{}) end;
+        _ -> Base(Request)
+    end end,
+    with_durable(Handler, #{}, fun(Authority, _, _) ->
+        Redirect = ~"https://app.example.test/confirm",
+        {ok, Flow} = zev_supabase_sessions:recover(Authority, ~"ada@example.test", Redirect),
+        {ok, recovery, Handle} = zev_supabase_sessions:confirm(Authority, Flow, ~"code"),
+        {ok, Pending} = zev_supabase_sessions:sign_up(Authority, ~"ada@example.test", ~"secret", Redirect),
+        async(reset, fun() -> zev_supabase_sessions:reset_password(Authority, Handle, ~"new-password") end),
+        Worker = receive {waiting, Pid} -> Pid after 1000 -> error(no_worker) end,
+        ?assertEqual({error, unavailable}, zev_supabase_sessions:confirm(Authority, Pending, ~"code")),
+        Worker ! release,
+        ?assertEqual(ok, result(reset))
+    end).
+
+idle_cleanup_and_account_capacity_test() ->
+    with_durable(default_handler(), #{max_sessions_per_user => 1}, fun(Authority, Config, _) ->
+        {ok, Handle, ?USER} = login(Authority, ~"fresh"),
+        Next = restart(Authority, Config),
+        Before = mnesia:dirty_read(?TABLE, metadata),
+        Next ! cleanup,
+        ?assertEqual({error, unauthorized}, zev_supabase_sessions:access(Next, ~"missing")),
+        ?assertEqual(Before, mnesia:dirty_read(?TABLE, metadata)),
+        ?assertEqual({error, unavailable}, login(Next, ~"fresh")),
+        ?assertMatch({ok, ?USER, _}, zev_supabase_sessions:access(Next, Handle)),
+        ?assertNotEqual(Before, mnesia:dirty_read(?TABLE, metadata)),
+        ok = zev_supabase_sessions:revoke(Next, Handle),
+        ?assertMatch({ok, _, ?USER}, login(Next, ~"fresh"))
+    end).
+
 restart_rotation_logout_and_ciphertext_test() ->
     with_durable(default_handler(), #{}, fun(Authority, Config, Dir) ->
         {ok, Handle, ?USER} = login(Authority, ~"fresh"),

@@ -5,6 +5,9 @@
 -compile(warn_missing_doc).
 -export([tags/1, tags/2, configured/1, decode/3]).
 
+-define(WIRE_LIMIT, 2 * 1024 * 1024).
+-define(INFLATED_LIMIT, 8 * 1024 * 1024).
+
 %% Every Ze'ev package shares one version, so the main package lists them all.
 tags(Config) ->
     case tags(Config, zev) of
@@ -36,28 +39,166 @@ repository(Config) ->
     end.
 
 fetch(Url) ->
-    {ok, _} = application:ensure_all_started([inets, ssl]),
-    Tls = case Url of "https:" ++ _ -> [{ssl, httpc:ssl_verify_host_options(true)}]; _ -> [] end,
-    Options = [{timeout, 15000}, {connect_timeout, 10000} | Tls],
-    case httpc:request(get, {Url, [{"user-agent", "zev"}]}, Options, [{body_format, binary}]) of
-        {ok, {{_, 200, _}, _, Body}} -> Body;
-        {ok, {{_, 404, _}, _, _}} -> missing;
-        {ok, {{_, Status, _}, _, _}} -> fail(io_lib:format("The package registry answered ~b. Check repo_url in rebar.config.", [Status]));
-        {error, _} -> fail("Cannot reach the package registry. Check your network and repo_url in rebar.config.")
+    %% httpc buffers error bodies even with response streaming enabled.
+    %% Read the status first and never receive a non-success body.
+    Deadline = erlang:monotonic_time(millisecond) + 15000,
+    try fetch(Url, Deadline, 5)
+    catch
+        throw:{cli_error, _} = Failure -> throw(Failure);
+        _:_ -> unreachable()
     end.
+
+fetch(Url, Deadline, Redirects) ->
+    #{scheme := Scheme, host := Host, path := Path} = Uri = uri_string:parse(Url),
+    true = Host =/= [] andalso not maps:is_key(userinfo, Uri),
+    true = lists:all(fun(C) -> C > 32 andalso C < 127 end, Url),
+    {Mod, Default, TLS} = case Scheme of
+        "https" ->
+            {ok, _} = application:ensure_all_started(ssl),
+            {ssl, 443, httpc:ssl_verify_host_options(true)};
+        "http" -> {gen_tcp, 80, []}
+    end,
+    Port = maps:get(port, Uri, Default),
+    Server = case lists:member($:, Host) of true -> [$[, Host, $]]; false -> Host end,
+    Authority = case Port of Default -> Server; _ -> [Server, $:, integer_to_list(Port)] end,
+    Target = case Uri of #{query := Q} -> [Path, $?, Q]; _ -> Path end,
+    Opts = [binary, {active, false}, {packet, http_bin}, {packet_size, 16384},
+        {send_timeout, remaining(Deadline)} | TLS],
+    {ok, Socket} = Mod:connect(Host, Port, Opts, min(10000, remaining(Deadline))),
+    Result = try
+        ok = Mod:send(Socket, ["GET ", Target, " HTTP/1.1\r\nHost: ", Authority,
+            "\r\nUser-Agent: zev\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"]),
+        Conn = {Mod, Socket, Deadline},
+        {http_response, _, Status, _} = read(Conn, 0),
+        case Status of
+            200 -> body(Conn, headers(Conn, 64, #{}));
+            404 -> missing;
+            Code when Code =:= 301; Code =:= 302; Code =:= 303; Code =:= 307; Code =:= 308 ->
+                #{'Location' := Location} = headers(Conn, 64, #{}),
+                {redirect, Location};
+            _ -> fail(io_lib:format("The package registry answered ~b. Check repo_url in rebar.config.", [Status]))
+        end
+    after Mod:close(Socket) end,
+    case Result of
+        {redirect, LocationBin} when Redirects > 0 ->
+            Next = uri_string:resolve(binary_to_list(LocationBin), Url),
+            true = Scheme =/= "https" orelse lists:prefix("https://", Next),
+            fetch(Next, Deadline, Redirects - 1);
+        {redirect, _} -> unreachable();
+        _ -> Result
+    end.
+
+remaining(Deadline) ->
+    case Deadline - erlang:monotonic_time(millisecond) of
+        N when N > 0 -> N;
+        _ -> unreachable()
+    end.
+
+read({Mod, Socket, Deadline}, Size) ->
+    {ok, Data} = Mod:recv(Socket, Size, remaining(Deadline)),
+    Data.
+
+packet({Mod, Socket, _}, Mode) ->
+    Set = case Mod of gen_tcp -> inet; ssl -> ssl end,
+    ok = Set:setopts(Socket, [{packet, Mode}]).
+
+headers(Conn, Left, Acc) when Left > 0 ->
+    case read(Conn, 0) of
+        http_eoh -> Acc;
+        {http_header, _, Key, _, Value} when Key =:= 'Content-Length';
+                Key =:= 'Transfer-Encoding'; Key =:= 'Location' ->
+            false = maps:is_key(Key, Acc),
+            headers(Conn, Left - 1, Acc#{Key => Value});
+        {http_header, _, _, _, _} -> headers(Conn, Left - 1, Acc)
+    end.
+
+body(Conn, Headers) ->
+    packet(Conn, raw),
+    case {maps:find('Transfer-Encoding', Headers), maps:find('Content-Length', Headers)} of
+        {error, error} -> until_closed(Conn, <<>>);
+        {error, {ok, Value}} when byte_size(Value) =< 16 ->
+            Size = binary_to_integer(Value),
+            check_size(Size, ?WIRE_LIMIT),
+            case Size of 0 -> <<>>; _ when Size > 0 -> read(Conn, Size) end;
+        {{ok, Encoding}, error} ->
+            ~"chunked" = string:lowercase(Encoding),
+            chunks(Conn, <<>>)
+    end.
+
+until_closed({Mod, Socket, Deadline} = Conn, Body) ->
+    case Mod:recv(Socket, 0, remaining(Deadline)) of
+        {error, closed} -> Body;
+        {ok, Part} ->
+            check_size(byte_size(Body) + byte_size(Part), ?WIRE_LIMIT),
+            until_closed(Conn, <<Body/binary, Part/binary>>)
+    end.
+
+chunks(Conn, Body) ->
+    packet(Conn, line),
+    Line = read(Conn, 0),
+    N = byte_size(Line) - 2,
+    <<Spec:N/binary, "\r\n">> = Line,
+    [Hex | _] = binary:split(Spec, ~";"),
+    true = byte_size(Hex) =< 16 andalso re:run(Hex, ~B"^[0-9a-fA-F]+$", [{capture, none}]) =:= match,
+    Size = binary_to_integer(Hex, 16),
+    check_size(byte_size(Body) + Size, ?WIRE_LIMIT),
+    case Size of
+        0 ->
+            packet(Conn, httph_bin),
+            _ = headers(Conn, 64, #{}),
+            Body;
+        _ when Size > 0 ->
+            packet(Conn, raw),
+            <<Part:Size/binary, "\r\n">> = read(Conn, Size + 2),
+            chunks(Conn, <<Body/binary, Part/binary>>)
+    end.
+
+unreachable() -> fail("Cannot reach the package registry. Check your network and repo_url in rebar.config.").
+too_large() -> fail("The package registry response is too large (2 MiB compressed, 8 MiB expanded). Nothing was changed.").
+check_size(Size, Limit) when Size =< Limit -> ok;
+check_size(_, _) -> too_large().
 
 %% A registry file is gzipped protobuf: a signed envelope around a package,
 %% https://github.com/hexpm/specifications/blob/main/registry-v2.md
 decode(Body, PublicKey, Name) ->
     try
-        Envelope = fields(zlib:gunzip(Body)),
-        [Payload] = values(1, Envelope), [Signature] = values(2, Envelope),
+        check_size(byte_size(Body), ?WIRE_LIMIT),
+        {Payload, Signature} = envelope(gunzip(Body)),
         [Entry] = public_key:pem_decode(PublicKey),
         true = public_key:verify(Payload, sha512, Signature, public_key:pem_entry_decode(Entry)),
         Package = fields(Payload),
         [Name] = values(2, Package), [~"zev"] = values(3, Package),
         [Version || Release <- values(1, Package), Version <- values(1, fields(Release))]
     catch error:_ -> fail("The package registry response is not signed by repo_public_key in rebar.config. Nothing was changed.") end.
+
+gunzip(Body) ->
+    Z = zlib:open(),
+    try
+        ok = zlib:inflateInit(Z, 31, error),
+        Data = inflate(Z, Body, 0, []),
+        ok = zlib:inflateEnd(Z),
+        Data
+    after zlib:close(Z) end.
+
+inflate(Z, Input, Size, Acc) ->
+    {Status, Chunk} = zlib:safeInflate(Z, Input),
+    Next = Size + iolist_size(Chunk),
+    check_size(Next, ?INFLATED_LIMIT),
+    case Status of
+        continue -> inflate(Z, <<>>, Next, [Chunk | Acc]);
+        finished -> iolist_to_binary(lists:reverse([Chunk | Acc]))
+    end.
+
+%% Only extract the two byte strings from Hex Signed before verification.
+%% Do not build a field list or interpret any bytes of Package here.
+envelope(<<10, Data/binary>>) ->
+    {Payload, <<18, Rest/binary>>} = field(2, Data),
+    {Signature, <<>>} = field(2, Rest),
+    {Payload, Signature};
+envelope(<<18, Data/binary>>) ->
+    {Signature, <<10, Rest/binary>>} = field(2, Data),
+    {Payload, <<>>} = field(2, Rest),
+    {Payload, Signature}.
 
 values(Number, Fields) -> [V || {N, V} <- Fields, N =:= Number].
 
@@ -73,6 +214,9 @@ field(2, Data) ->
     <<Value:Size/binary, Next/binary>> = Rest,
     {Value, Next}.
 
+%% The tenth byte of a uint64 may contribute only its low bit.
+varint(<<Last, Rest/binary>>, 63, Acc) when Last < 2 -> {Acc bor (Last bsl 63), Rest};
+varint(_, 63, _) -> error(invalid_varint);
 varint(<<1:1, Bits:7, Rest/binary>>, Shift, Acc) -> varint(Rest, Shift + 7, Acc bor (Bits bsl Shift));
 varint(<<0:1, Bits:7, Rest/binary>>, Shift, Acc) -> {Acc bor (Bits bsl Shift), Rest}.
 

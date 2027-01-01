@@ -1,0 +1,27 @@
+#!/bin/sh
+# Run the contract on a throwaway server with no TCP listener or persistence.
+set -eu
+server=${1:-redis-server}
+"$server" --version
+work=$(mktemp -d /tmp/zev-sessions.XXXXXXXX)
+socket=$work/server.sock
+"$server" --port 0 --unixsocket "$socket" --unixsocketperm 700 --dir "$work" \
+    --save '' --appendonly no --maxmemory-policy noeviction >"$work/log" 2>&1 &
+pid=$!
+cleanup() {
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" || true
+    rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+tries=100
+while [ ! -S "$socket" ]; do
+    if ! kill -0 "$pid" 2>/dev/null || [ "$tries" -eq 0 ]; then
+        cat "$work/log"
+        exit 1
+    fi
+    sleep 0.05
+    tries=$((tries - 1))
+done
+ZEV_TEST_SESSION_SOCKET="$socket" ZEV_TAILWIND_SKIP=1 rebar3 eunit --application zev_session_redis

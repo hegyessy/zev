@@ -65,6 +65,60 @@ register_refusals_test() ->
             #{flags => 16#C5, extensions => <<16#A1, 16#61, $x, 16#F5>>}), Expected),
     ?assertEqual(Plain, WithExtension).
 
+key_policy_test() ->
+    #{cose := #{-1 := N} = Key} = Device = zev_webauthn_test:new(rs256),
+    Expected = expected(),
+    <<Prefix:255/binary, _>> = N,
+    #{cose := #{-3 := <<Y:256>>} = EC} = zev_webauthn_test:new(es256),
+    Invalid = [EC#{-3 := <<(Y bxor 1):256>>}, Key#{-2 := <<1>>}, Key#{-2 := <<4>>}, Key#{-2 := <<0, 3>>},
+        Key#{-2 := <<1, 0, 0, 0, 1>>}, Key#{-1 := <<Prefix/binary, 2>>},
+        Key#{-1 := <<1:2048>>}, Key#{42 => <<0:16384>>},
+        #{1 => 2, 3 => -7, -1 => 1, -2 => <<0:256>>, -3 => <<0:256>>}],
+    lists:foreach(fun(Cose) ->
+        Answer = zev_webauthn_test:create(Device, Expected, #{cose => Cose}),
+        ?assertEqual({error, algorithm}, zev_webauthn:register(Answer, Expected))
+    end, Invalid),
+    Stored = #{id => base64:encode(maps:get(id, Device), #{mode => urlsafe, padding => false}),
+               sign_count => 0, public_key => binary:copy(~"A", 3000)},
+    ?assertEqual({error, algorithm},
+        zev_webauthn:authenticate(zev_webauthn_test:get(Device, Expected, #{}), Stored, Expected)).
+
+cbor_depth_test() ->
+    Device = zev_webauthn_test:new(es256),
+    Expected = expected(),
+    #{~"response" := #{~"attestationObject" := Text} = Response} = Data =
+        json:decode(zev_webauthn_test:create(Device, Expected, #{})),
+    Options = #{mode => urlsafe, padding => false},
+    <<16#A3, Fields/binary>> = base64:decode(Text, Options),
+    %% Put two extra values beside the original fields. Siblings have
+    %% independent budgets. The outer map consumes one level.
+    Register = fun(Container, Depth) ->
+        Prefix = binary:copy(Container, Depth),
+        Bytes = <<16#A5, Fields/binary, 1, Prefix/binary, 0, 2, Prefix/binary, 0>>,
+        Updated = Response#{~"attestationObject" := base64:encode(Bytes, Options)},
+        Json = iolist_to_binary(json:encode(Data#{~"response" := Updated})),
+        zev_webauthn:register(Json, Expected)
+    end,
+    lists:foreach(fun(Container) ->
+        ?assertMatch({ok, _}, Register(Container, 15)),
+        ?assertEqual({error, invalid}, Register(Container, 16))
+    end, [<<16#81>>, <<16#A1, 0>>, <<16#C0>>]).
+
+backup_flags_test() ->
+    Device = zev_webauthn_test:new(es256),
+    Expected = expected(),
+    Register = fun(Flags) ->
+        zev_webauthn:register(zev_webauthn_test:create(Device, Expected, #{flags => Flags}), Expected)
+    end,
+    ?assertEqual({error, invalid}, Register(16#55)),
+    {ok, #{backup_eligible := true, backed_up := true} = Key} = Register(16#5D),
+    Get = fun(Flags) ->
+        zev_webauthn:authenticate(zev_webauthn_test:get(Device, Expected, #{flags => Flags}), Key, Expected)
+    end,
+    ?assertEqual({ok, 0}, Get(16#0D)),
+    ?assertEqual({error, invalid}, Get(16#05)),
+    ?assertEqual({error, invalid}, Get(16#15)).
+
 authenticate_refusals_test() ->
     Device = zev_webauthn_test:new(es256),
     Create = expected(),

@@ -1,0 +1,3 @@
+curl -fLO https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v1.23.0.jar
+echo '05fc86a1b77fd2c2cb145b54a23755a48fdd990699aff2916b8d560bff55867a  cloud-firestore-emulator-v1.23.0.jar' | shasum -a 256 -c -
+java -jar cloud-firestore-emulator-v1.23.0.jar --host 127.0.0.1 --port 18587 --project_id demo-zev

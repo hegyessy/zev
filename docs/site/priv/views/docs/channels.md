@@ -43,15 +43,20 @@ Use positive integer request IDs through 9007199254740991, unique while outstand
 
 ## Errors and recovery {#recovery}
 
-- A stale revision gets `{"id":2,"ok":false,"error":"conflict"}`. Inspect fresh state. Expect `forbidden` for denied operations, `invalid` for malformed commands and `unavailable` at capacity. Wait before rejoining or retrying a rejected read. Allow at most 128 outstanding commands per slot.
+- A stale revision gets `{"id":2,"ok":false,"error":"conflict"}`. Inspect fresh state. Expect `forbidden` for denied operations, `invalid` for malformed commands and `unavailable` at capacity. Wait before rejoining or retrying a rejected read. Allow eight outstanding commands per slot and 16 pending requests across the socket, including joins.
 - A failed named membership sends a message such as `{"slot":"tasks","ended":true}`. Discard its outstanding work. A failed default membership closes the connection (1011). A request times out after five seconds. Reconnect with increasing randomized delays, authenticate again and replace local state from a fresh join. A game rejoin creates a new boat.
 - A missing reply leaves a write uncertain, including after leave. In the lab, replace `move` with `lose` to disconnect after commit. Rejoin and inspect the card before deciding what to do. Never automatically repeat a mutation. Reusing an ID can execute twice. To prove who committed, store an operation receipt with the write.
 - Binary frames close with 1003, malformed JSON or duplicate keys with 1007 and input over 4,096 bytes with 1009 or a reset. Invalid output or a message over 65,536 bytes ends its named membership or closes the default connection (1011).
-- Policy failures (1008) include no successful join within ten seconds, invalid or duplicate outstanding IDs, more than 256 text messages per server second, revoked access and missing `seen` for 15 seconds. Respond to pings every 25 seconds. The idle limit is 60 seconds.
+- After three forbidden joins, another attempt closes the socket with 1008. A socket also allows at most 16 authentication attempts in any ten seconds, including successful joins. Limit new connections per client at your proxy and rate-limit identity checks across sockets.
+- Other policy failures (1008) include no successful join within ten seconds, invalid or duplicate outstanding IDs, more than 256 text messages per server second, revoked access and missing `seen` for 15 seconds. Respond to pings every 25 seconds. The idle limit is 60 seconds.
 
 ## Connect your application {#server}
 
 From the checkout root run `examples/channels/verify` to test [two isolated consumers](https://github.com/hegyessy/zev/tree/main/examples/channels). For a known recipient, an ordinary Erlang send is enough. Use `zev_events` for local wakeups. Use `zev_channels` when each reader needs authorization, command replies and paced updates. Start the application and implement `authorize/3`, `init/3`, `view/1` and `handle_request/2`. Publish after committing. See `h(zev_channels).` in the compiled Erlang shell for the message shapes.
+
+Budget one subscriber per membership with `topics`, up to eight per socket. Add one for each Live stream and one for each subscribing component or other direct reader. A listener connection limit alone cannot size this pool. With the default 1,024 slots, channel workers can use 768 and each identity can use 32 across all connections on that node. The other 256 remain available to direct subscribers, including Live. Allow extra room for components.
+
+Set `max_subscribers`, `max_channel_subscribers` and `max_subscribers_per_identity` on `zev_channels` before startup. The channel default is three quarters of the total. The identity default is half the channel budget up to 32. Both round down with a minimum of one. Use a stable account identity across connections and token renewals. Different identities have separate limits.
 
 Add `zev_websocket` to serve other languages. Implement `authenticate/1` in the same module, here `board_channel`, and mount the adapter at `/v1` with this entry in your Cowboy route table:
 

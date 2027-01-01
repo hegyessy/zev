@@ -12,7 +12,7 @@ are rejected.
 """.
 -compile(warn_missing_doc).
 -behaviour(zev_renderer).
--include_lib("kernel/include/file.hrl").
+-define(MAX_SOURCE, 1024 * 1024).
 -export([prepare/2, compile/2, templates/1, render/3, metadata/2]).
 
 %% Developer-owned files only. No request data is parsed or cached.
@@ -25,7 +25,7 @@ Options/document format: `compile/2`.
 Validates UTF-8; limits source to 1 MiB/file and 16 MiB total. Each monitored
 worker has a bounded heap and five-second timeout. File failures preserve
 exception class and wrap reasons as `{markdown_load_failed, Name, Path, Reason}`.
-Reasons include `markdown_size_limit`, `markdown_parse_timeout`,
+Reasons include `markdown_size_limit`, `invalid_markdown_utf8`, `markdown_parse_timeout`,
 `{markdown_worker_failed, ExitReason}`, and `{error, CompileReason}` for worker
 compilation exceptions. Discovery errors precede this wrapper.
 """.
@@ -35,22 +35,32 @@ prepare(Directory, Options) ->
         {Name, Path} <- zev_files:scan(Directory), filename:extension(Name) =:= <<".md">>],
     {Docs, _} = lists:foldl(fun({Name, Path}, {Acc, Total}) ->
         try
-            {ok, #file_info{size = Size}} = file:read_file_info(Path),
-            case Size =< 1024 * 1024 andalso Total + Size =< 16 * 1024 * 1024 of
-                true -> ok;
-                false -> error(markdown_size_limit)
-            end,
-            {ok, Source} = file:read_file(Path),
-            %% Recheck after reading, including a file changed during discovery.
-            true = byte_size(Source) =< 1024 * 1024,
-            true = Total + byte_size(Source) =< 16 * 1024 * 1024,
-            Source = unicode:characters_to_binary(Source, utf8, utf8),
-            {Acc#{Name => compile_bounded(Source, Options)}, Total + byte_size(Source)}
+            Source = read_source(Path, min(?MAX_SOURCE, 16 * ?MAX_SOURCE - Total)),
+            {Acc#{Name => compile_bounded(Source, Options, file)}, Total + byte_size(Source)}
         catch Class:Reason:Stack ->
             erlang:raise(Class, {markdown_load_failed, Name, Path, Reason}, Stack)
         end
     end, {#{}, 0}, Files),
     #{documents => Docs}.
+
+%% Bound the read itself even if a file changed since discovery.
+read_source(Path, Limit) ->
+    {ok, File} = file:open(Path, [raw, read, binary]),
+    try
+        case file:read(File, Limit + 1) of
+            eof -> <<>>;
+            {ok, Data} when byte_size(Data) =< Limit -> Data;
+            {ok, _} -> error(markdown_size_limit);
+            {error, Reason} -> error(Reason)
+        end
+    after file:close(File) end.
+
+validate_source(Source) when byte_size(Source) > ?MAX_SOURCE -> error(markdown_size_limit);
+validate_source(Source) ->
+    case unicode:characters_to_binary(Source, utf8, utf8) of
+        Source -> ok;
+        _ -> error(invalid_markdown_utf8)
+    end.
 
 -doc """
 Returns the loaded binary document names, in unspecified order.
@@ -75,16 +85,22 @@ document(Name, #{documents := Docs}) ->
         error -> error({unknown_template, Name})
     end.
 
-compile_bounded(Source, Options) ->
+compile_bounded(Source, Options, Mode) ->
+    validate_source(Source),
     Parent = self(), Ref = make_ref(),
     {Pid, Monitor} = spawn_opt(fun() ->
-        Result = try {ok, compile(Source, Options)}
+        Result = try {ok, compile_document(Source, Options)}
             catch Class:Reason -> {error, {Class, Reason}} end,
         Parent ! {Ref, Result}
     end, [monitor, {max_heap_size, #{size => 8 * 1024 * 1024, kill => true, error_logger => false}}]),
     receive
         {Ref, {ok, Doc}} -> erlang:demonitor(Monitor, [flush]), Doc;
-        {Ref, {error, Reason}} -> erlang:demonitor(Monitor, [flush]), error(Reason);
+        {Ref, {error, {Class, Reason}}} ->
+            erlang:demonitor(Monitor, [flush]),
+            case Mode of
+                file -> error({Class, Reason});
+                direct -> erlang:raise(Class, Reason, [])
+            end;
         {'DOWN', Monitor, process, Pid, Reason} -> error({markdown_worker_failed, Reason})
     after 5000 ->
         exit(Pid, kill),
@@ -95,8 +111,13 @@ compile_bounded(Source, Options) ->
 
 %% Functional compilation is also usable without a running site or loader.
 -doc """
-Compiles into `#{html => Html, metadata => Metadata}` without `prepare/2`'s
-worker timeout or source-size limits.
+Compiles developer-owned UTF-8 source into `#{html => Html, metadata => Metadata}`.
+The 1 MiB input limit also applies to the body returned by a custom parser.
+The parser and renderer run together in a separate heap-limited worker with
+a five-second deadline. Callbacks must not rely on the caller's process state.
+Failures include `markdown_size_limit`, `invalid_markdown_utf8`,
+`markdown_parse_timeout` and `{markdown_worker_failed, ExitReason}`.
+These per-document limits do not make this a sandbox for visitor content.
 
 Accepted options:
 
@@ -139,9 +160,16 @@ decoding can fail; parser errors propagate.
 """.
 compile(Source, Options) when is_binary(Source), is_map(Options) ->
     validate_options(Options),
+    compile_bounded(Source, Options, direct).
+
+compile_document(Source, Options) ->
     {Frontmatter, Body} = case maps:get(frontmatter, Options, false) of
         false -> {#{}, Source};
-        Parse -> Parse(Source)
+        Parse ->
+            {Fields, Parsed} = Parse(Source),
+            true = is_binary(Parsed),
+            validate_source(Parsed),
+            {Fields, Parsed}
     end,
     true = is_map(Frontmatter), true = is_binary(Body),
     Doc = zev_markdown_document:compile(Body, Options),

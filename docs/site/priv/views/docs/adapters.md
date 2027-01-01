@@ -10,7 +10,7 @@ Erlang calls a required set of functions a **behaviour**. An adapter declares on
 
 <div class="table-scroll" tabindex="0" role="region" aria-label="Adapter behaviours"><table><thead><tr><th>Job</th><th>Behaviour</th><th>Supplied modules</th></tr></thead><tbody>
 <tr><td>Rendering</td><td><code>zev_renderer</code></td><td><code>zev_mustache</code>, <code>zev_markdown</code>, <code>zev_content</code></td></tr>
-<tr><td>Sessions</td><td><code>zev_session_store</code></td><td><code>zev_session_memory</code>, <code>zev_session_mnesia</code></td></tr>
+<tr><td>Sessions</td><td><code>zev_session_store</code></td><td><code>zev_session_memory</code>, <code>zev_session_mnesia</code>, <a href="/docs/sessions#redis"><code>zev_session_redis</code></a> (source preview)</td></tr>
 <tr><td>Records</td><td><code>zev_store_adapter</code></td><td><code>zev_sqlite</code>, <code>zev_postgres</code></td></tr>
 </tbody></table></div>
 
@@ -36,6 +36,28 @@ In an app directory, run `bin/zev add data`. It adds `zev_store` and `zev_sqlite
 
 SQLite uses a table per model, with typed columns and foreign keys. Call `zev_store:temporary(Models, Fun)` to run a test on a fresh database in memory. Use [PostgreSQL](/docs/postgresql) to share a database between servers.
 
+### Edit a JSON document in SurrealDB {#surrealdb}
+
+**Source preview.** Try two edits to one article. The first saves a new title. The second uses an older **revision**, a value that identifies the copy you read. SurrealDB rejects that edit so both people can review the current title.
+
+Use the standalone `zev_surrealdb` client directly. It works with one JSON document at a time. Choose [record storage](/docs/state) for models, relationships, migrations and transactions across records.
+
+With the SurrealDB 4.0.2 server binary, start a temporary database in one terminal. These public example credentials are only for this disposable local process.
+
+@snippet surrealdb_start "Terminal 1 · local database" terminal
+
+Leave the server running. In another terminal, from the Ze'ev source directory with OTP 28 and rebar3, create an empty table and a database user and open the Erlang shell.
+
+@snippet surrealdb_setup "Terminal 2 · framework root" terminal
+
+Expect four `OK` results, then an Erlang prompt. Paste the following lines. The JSON object is an Erlang map with UTF-8 binary keys.
+
+@snippet surrealdb_edit "Erlang shell · edit a draft"
+
+The stale edit returns `{error, conflict}`. The next read still shows “Spring planting”. Deleting with the current revision returns `ok`, and the last read returns `not_found`. Exit with `q().` and stop the server with Ctrl+C. Its data disappears.
+
+For a persistent database use an HTTPS origin, omit `development_http` and supply credentials from server configuration. Use a direct RPC endpoint that returns uncompressed JSON with a Content-Length header. Reserve a schemaless table for this client and give the database user access to every document in it. Authorize readers and editors in your app. Keep the revision alongside each draft. If a write returns `{error, unavailable}`, it may already have succeeded. Read the document and compare the result before deciding whether to submit another edit.
+
 ## Change implementations {#swap}
 
 Install the new [library](/docs/libraries#install), configure it, and start any workers through [children/0](/docs/how-it-works#children). Rewrite template files when changing formats. Existing records and sessions are not copied automatically; plan their transfer separately.
@@ -43,6 +65,22 @@ Install the new [library](/docs/libraries#install), configure it, and start any 
 ### Check adapter guarantees {#rules}
 
 Adapters must return the behaviour's result shapes. Renderers escape visitor text. Stores report unsupported operations and outages; Ze'ev does not switch stores silently. Session stores check versions and commit completely or not at all, preventing lost updates. See [data failures](/docs/models#use) and [session failures](/docs/sessions#limits).
+
+## Protect a Firestore edit {#firestore}
+
+Two editors open the same note. Keep the revision from the original read alongside each draft. When one editor saves, Firestore checks that revision in the write itself. A second save with the old revision returns `{error, conflict}`. Show both versions and let the editor decide how to combine them.
+
+Try the source preview with OTP 28, rebar3 and Java 25. In an empty temporary folder, start the [Firestore emulator](https://firebase.google.com/docs/emulator-suite/connect_firestore) for a local demo project. Leave this terminal running.
+
+@snippet firestore_emulator "Terminal · temporary folder" terminal
+
+When the emulator prints its local endpoint, open a second terminal in the Ze'ev checkout. Run `cd apps/zev_firestore` and then `rebar3 shell --apps zev_firestore`. At the Erlang prompt, paste these expressions.
+
+@snippet firestore_edit "Erlang shell"
+
+The second edit conflicts, the read still shows `Published`, and the delete returns `ok`. Exit with `q().` and stop the emulator with Ctrl+C. To run the same checks with competing writers, keep the emulator running and run `ZEV_FIRESTORE_EMULATOR_PORT=18587 rebar3 eunit` from `apps/zev_firestore`.
+
+Each replacement writes the entire document. A lost reply can mean the change already took effect. Read again before deciding what to do. See `h(zev_firestore).` in the shell for supported values and authentication. Use this client directly for individual documents. For joins, enforced references or transactions spanning several models, use a [relational store](/docs/state). The document API cannot roll back a failed batch inside a larger transaction.
 
 ## Implement an adapter {#write}
 

@@ -1,0 +1,12 @@
+Client = zev_surrealdb:new(#{url => ~"http://127.0.0.1:18993",
+    development_http => true, namespace => ~"zev", database => ~"docs",
+    table => ~"drafts", username => ~"writer", password => ~"writer-only"}).
+Id = ~"spring".
+Draft = #{~"title" => ~"Spring", ~"tags" => [~"garden"]}.
+{ok, #{revision := First}} = zev_surrealdb:create(Client, Id, Draft).
+Edited = Draft#{~"title" => ~"Spring planting"}.
+{ok, #{revision := Current}} = zev_surrealdb:replace(Client, Id, First, Edited).
+{error, conflict} = zev_surrealdb:replace(Client, Id, First, Draft).
+{ok, #{data := Edited}} = zev_surrealdb:get(Client, Id).
+ok = zev_surrealdb:delete(Client, Id, Current).
+not_found = zev_surrealdb:get(Client, Id).

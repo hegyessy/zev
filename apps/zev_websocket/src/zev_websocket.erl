@@ -57,7 +57,11 @@ committed. Rejoin and read fresh state before deciding what to do.
 
 Each socket accepts eight memberships and 256 text messages per server
 second. Each message can carry up to 4096 bytes in and 65536 bytes out.
-Each membership allows 128 outstanding commands. A request times out
+Allow eight outstanding commands per membership and 16 pending requests
+per socket, including joins. Excess requests return unavailable. Each socket
+allows 16 authentication attempts in a rolling ten seconds. A new attempt
+after three forbidden joins or beyond the rate limit closes with 1008.
+Limit new sockets at the trusted edge as well. A request times out
 after 5 seconds. A missing credit after 15 seconds or revoked view access
 closes the socket. The adapter sends pings every 25 seconds. Cowboy drops idle
 connections after 60 seconds.
@@ -76,7 +80,7 @@ An exception counts as `{error, forbidden}` and is logged without its reason.
 """.
 -callback authenticate(Token :: binary()) -> {ok, Identity :: term()} | {error, forbidden}.
 
--record(socket, {handler, identity = unbound, slots = #{}, seq = 0, second, count = 0}).
+-record(socket, {handler, identity = unbound, slots = #{}, seq = 0, second, count = 0, attempts = [], refused = 0}).
 -record(member, {pid, watch, topic, identity, joining, requests = #{}, credit = none}).
 
 -define(RESERVED_FIELDS, [id, ok, error, slot, ended, topic, seq, state,
@@ -199,20 +203,11 @@ handle(Slot, #{~"id" := Id} = Frame, S = #socket{slots = Slots})
 handle(_, _, S) -> close(1008, S).
 
 request(Slot, Id, #{~"op" := ~"join", ~"topic" := Topic, ~"token" := Token} = Frame,
-        none, S = #socket{handler = Mod, slots = Slots})
+        none, S = #socket{slots = Slots})
         when is_binary(Topic), Topic =/= <<>>, is_binary(Token), Token =/= <<>> ->
-    case map_size(Slots) >= 8 of
+    case map_size(Slots) >= 8 orelse full(S) of
         true -> reject(Slot, Id, unavailable, S);
-        false ->
-            try Mod:authenticate(Token) of
-                {ok, Identity} ->
-                    Params = maps:without([~"op", ~"topic", ~"token"], Frame),
-                    join(Slot, Id, Identity, Topic, Params, S);
-                _ -> reject(Slot, Id, forbidden, S)
-            catch Class:_ ->
-                raised(Mod, authenticate, 1, Class),
-                reject(Slot, Id, forbidden, S)
-            end
+        false -> authenticate(Slot, Id, Topic, Token, Frame, S)
     end;
 request(Slot, Id, #{~"op" := ~"leave"} = Frame, #member{joining = false}, S)
         when map_size(Frame) =:= 1 ->
@@ -220,7 +215,7 @@ request(Slot, Id, #{~"op" := ~"leave"} = Frame, #member{joining = false}, S)
 request(Slot, Id, #{~"op" := Op} = Frame, M = #member{joining = false, requests = Pending}, S)
         when is_binary(Op), Op =/= <<>>, Op =/= ~"join", Op =/= ~"leave",
             not is_map_key(~"token", Frame), not is_map_key(~"topic", Frame) ->
-    case map_size(Pending) >= 128 of
+    case map_size(Pending) >= 8 orelse full(S) of
         true -> reject(Slot, Id, unavailable, S);
         false ->
             zev_channels:request_async(M#member.pid, Id, Frame),
@@ -228,9 +223,36 @@ request(Slot, Id, #{~"op" := Op} = Frame, M = #member{joining = false, requests 
     end;
 request(Slot, Id, _, _, S) -> reject(Slot, Id, invalid, S).
 
+%% Derive outstanding work from the eight slots. Dropping a generation
+%% or completing a reply releases its budget without a second counter.
+full(#socket{slots = Slots}) ->
+    lists:sum([map_size(M#member.requests) || _ := M <- Slots]) >= 16.
+
+authenticate(Slot, Id, Topic, Token, Frame, S = #socket{handler = Mod, attempts = Times, refused = N}) ->
+    Now = erlang:monotonic_time(millisecond),
+    Recent = [T || T <- Times, T > Now - 10000],
+    case N >= 3 orelse length(Recent) >= 16 of
+        true -> close(1008, S);
+        false ->
+            Next = S#socket{attempts = [Now | Recent]},
+            try Mod:authenticate(Token) of
+                {ok, Identity} ->
+                    Params = maps:without([~"op", ~"topic", ~"token"], Frame),
+                    join(Slot, Id, Identity, Topic, Params, Next);
+                _ -> refused(Slot, Id, forbidden, Next)
+            catch Class:_ ->
+                raised(Mod, authenticate, 1, Class),
+                refused(Slot, Id, forbidden, Next)
+            end
+    end.
+
+refused(Slot, Id, forbidden, S = #socket{refused = N}) ->
+    reject(Slot, Id, forbidden, S#socket{refused = N + 1});
+refused(Slot, Id, Reason, S) -> reject(Slot, Id, Reason, S).
+
 join(Slot, Id, Identity, Topic, Params, S = #socket{handler = Mod}) ->
     case same_identity(Identity, S) of
-        false -> reject(Slot, Id, forbidden, S);
+        false -> refused(Slot, Id, forbidden, S);
         true ->
             case zev_channels:join_async(Mod, Identity, Topic, Params) of
                 {ok, Pid} ->
@@ -307,7 +329,7 @@ dispatch(Pid, Msg, S = #socket{slots = Slots}) ->
 event({down, Ref}, Slot, #member{watch = Ref}, S) -> ended(Slot, S);
 event(revoked, _, _, S) -> close(1008, S);
 event({joined, {error, Reason}}, Slot, #member{joining = Id}, S) when is_integer(Id), is_atom(Reason) ->
-    reject(Slot, Id, Reason, drop(Slot, S));
+    refused(Slot, Id, Reason, drop(Slot, S));
 event({joined, {ok, View}}, Slot, M = #member{joining = Id, identity = Identity}, S)
         when is_integer(Id), is_map(View) ->
     reply(Slot, Id, #{state => View}, M#member{joining = false}, S#socket{identity = {bound, Identity}});

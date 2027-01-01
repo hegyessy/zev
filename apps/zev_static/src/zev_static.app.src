@@ -1,5 +1,5 @@
 {application, zev_static, [
     {description, "Static HTML and asset export from explicit paths and a rendering function"},
-    {vsn, "0.11.1"}, {modules, []}, {registered, []},
+    {vsn, "0.12.0"}, {modules, []}, {registered, []},
     {applications, [kernel, stdlib, zev_router]}
 ]}.

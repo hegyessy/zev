@@ -1,7 +1,13 @@
 -module(zev_csrf).
 -moduledoc """
 CSRF protection for cookie-authenticated browser routes; place after
-`zev_session:middleware/1`. GET/HEAD assign `csrf` and ensure the session; OPTIONS
+`zev_session:middleware/1`. GET/HEAD assign `csrf`. A fresh session is
+saved automatically only for a literal token in a GET body or GET/HEAD
+response header. Use `zev_session:ensure/1` for transformed tokens or to
+bind a stream to a new session before sending its first event. Every
+stream behind this middleware requires a session, including streams with
+the default authorizer. Serve public streams outside the browser pipeline.
+OPTIONS
 passes through. These methods must not change business data. Other methods need
 an existing session, approved origin and exactly one token.
 
@@ -42,7 +48,11 @@ middleware(Options) ->
         case Method of
             <<"OPTIONS">> -> Next(Ctx);
             Safe when Safe =:= <<"GET">>; Safe =:= <<"HEAD">> ->
-                zev_session:ensure(Next(zev_http:assign(csrf, Token, Ctx)));
+                Response = Next(zev_http:assign(csrf, Token, Ctx)),
+                case not Fresh orelse rendered(Safe, Token, Response) of
+                    true -> zev_session:ensure(Response);
+                    false -> tokenless(Response, Ctx)
+                end;
             _ ->
                 %% No Authorization-header bypass. Bearer-only routes omit this
                 %% middleware and must never fall back to cookie authentication.
@@ -52,6 +62,36 @@ middleware(Options) ->
                 end
         end
     end.
+
+%% The session middleware guards an existing or explicitly ensured stream.
+%% Never turn a formerly session-bound stream into an unguarded one.
+tokenless(#{stream := #{authorize := Existing} = Stream} = Response, Ctx) ->
+    case lists:member(ensure, maps:get(zev_session, Response, [])) of
+        true -> Response;
+        false ->
+            Guard = zev_session:guard(Ctx),
+            Response#{stream := Stream#{authorize := fun() -> Guard() andalso Existing() end}}
+    end;
+tokenless(Response, _) -> Response.
+
+rendered(Method, Token, Response) ->
+    lists:any(fun(Value) -> binary:match(Value, Token) =/= nomatch end,
+        maps:values(maps:get(headers, Response, #{}))) orelse
+        (Method =:= ~"GET" andalso contains(erlang:iolist_to_iovec(maps:get(body, Response, <<>>)), <<>>, Token)).
+
+%% A token may cross iodata boundaries. Keep only a token-sized overlap
+%% rather than copying a whole page into a contiguous binary.
+contains([], _, _) -> false;
+contains([Part | Rest], Tail, Token) ->
+    N = byte_size(Token) - 1,
+    Prefix = binary:part(Part, 0, min(N, byte_size(Part))),
+    Joint = <<Tail/binary, Prefix/binary>>,
+    binary:match(Part, Token) =/= nomatch orelse binary:match(Joint, Token) =/= nomatch orelse
+        begin
+            Last = case byte_size(Part) >= N of true -> Part; false -> Joint end,
+            Size = min(N, byte_size(Last)),
+            contains(Rest, binary:part(Last, byte_size(Last), -Size), Token)
+        end.
 
 verify_submission(Ctx, Next, Token, Format) ->
     case submitted(Ctx) of

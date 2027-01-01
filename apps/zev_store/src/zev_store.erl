@@ -9,6 +9,10 @@ with a draft to detect competing edits. Never replay uncertain writes.
 
 Reads allow up to 32766 parameters across adapters. Each `in` value counts
 once, even when sent as an array. A finite limit uses one parameter.
+Reads also allow up to 128 predicates across filters and scopes. Count each
+relationship, nested predicate and searched field once. A single `in` list
+is one predicate. Pages reserve one comparison for the ID and three for each
+sort key before it, even on the first page.
 Over-budget queries return `{error, invalid_query}`.
 """.
 -compile(warn_missing_doc).

@@ -1,6 +1,6 @@
 {application, zev_relay, [
     {description, "Coalesced topic notifications between peers"},
-    {vsn, "0.11.1"},
+    {vsn, "0.12.0"},
     {modules, []},
     {registered, []},
     {applications, [kernel, stdlib]}
