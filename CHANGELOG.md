@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Set `num_acceptors` and `request_timeout_ms` on a direct Cowboy listener.
+  The defaults remain 10 and 5000. Code catching `{unknown_options, Keys}`
+  or listener option match failures should now match
+  `{invalid_option, cowboy, Key, Reason}`. Invalid ports and IP addresses now
+  fail validation before the listener tries to bind.
+
 - Template names, static asset names and static URL prefixes now reject
   a trailing newline before reading files or registering routes.
   Printing a tuple such as a date in Mustache raises

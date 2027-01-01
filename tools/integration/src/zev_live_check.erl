@@ -6,7 +6,7 @@ check(Root) -> zev_tool_files:temporary(fun(Work) ->
     "28" = erlang:system_info(otp_release),
     lists:foreach(fun(Test) ->
         ct:pal("~ts", [zev_tool_browser:run(Root, Test, ["-A"], Root, [], 180000)])
-    end, ["live_morph_test.ts", "live_client_test.ts", "live_regions_test.ts"]),
+    end, ["forms_client_test.ts", "live_morph_test.ts", "live_client_test.ts", "live_regions_test.ts"]),
     Env = zev_tool_guide:fixture(Root, Work, "Live component consumer"),
     Version = zev_tool_distribution:metadata(Root, ["--current"], Env),
     Dependencies = zev_tool_guide:sample(Root, "live_install"),

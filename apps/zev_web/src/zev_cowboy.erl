@@ -18,16 +18,18 @@ Starts a named cleartext listener: `{ok, Pid}` or `{error, Reason}`.
 
 `App`: compiled `zev_web` app. Defaults: `ip => {127,0,0,1}`, `port => 8080`
 (0 assigns a port), `max_body_bytes => 1048576` (nonnegative),
-`body_timeout_ms => 5000`, `idle_timeout_ms => 15000`, `max_connections => 1024`.
+`body_timeout_ms => 5000`, `idle_timeout_ms => 15000`, `max_connections => 1024`,
+`num_acceptors => 10`, `request_timeout_ms => 5000`. The request timeout
+covers the wait for the next HTTP/1.1 request on a keep-alive connection
+and reading its request line and headers. Terminate TLS at the proxy.
 Timeouts/count must be positive integers. `early_error_headers` takes request
-headers and returns response headers; default empty. Unknown options raise
-`{unknown_options, Keys}`; invalid values fail validation or listener startup.
+headers and returns response headers. The default adds none. Invalid options
+raise `{invalid_option, cowboy, Key, Reason}`. Binding can still fail at startup.
 
 Total body-read deadline returns 408; byte overflow returns 413, before the
 pipeline. Set `early_errors => json` for JSON instead of text.
 `early_error_headers` decorates those responses, not failures of
-Cowboy's separate fixed header-parser limits. A callback failure or invalid
-headers leave the original 408 or 413 intact. Start `zev_web` and dependencies
+Cowboy's separate header-parser limits. Start `zev_web` and dependencies
 before listeners.
 
 `early_error_headers` cannot change that status. If it raises, or returns
@@ -69,35 +71,48 @@ child_spec(Name, App, Options) ->
     ranch:child_spec(Name, ranch_tcp, Transport, cowboy_clear, Protocol).
 
 options(App, Options) when is_function(App, 1) ->
-    Allowed = [port, ip, max_body_bytes, body_timeout_ms, idle_timeout_ms, max_connections, early_errors, early_error_headers],
-    case maps:keys(maps:without(Allowed, Options)) of
-        [] -> ok;
-        Unknown -> error({unknown_options, Unknown})
-    end,
+    zev_options:allowed(Options, [port, ip, max_body_bytes, body_timeout_ms,
+        idle_timeout_ms, max_connections, early_errors, early_error_headers,
+        num_acceptors, request_timeout_ms], cowboy),
+    Port = maps:get(port, Options, 8080),
+    zev_options:require(is_integer(Port) andalso Port >= 0 andalso Port =< 65535,
+        cowboy, port, expected_port),
+    IP = maps:get(ip, Options, {127, 0, 0, 1}),
+    zev_options:require(address(IP), cowboy, ip, expected_address),
     MaxBody = maps:get(max_body_bytes, Options, 1048576),
-    Timeout = maps:get(body_timeout_ms, Options, 5000),
-    IdleTimeout = maps:get(idle_timeout_ms, Options, 15000),
-    MaxConnections = maps:get(max_connections, Options, 1024),
+    zev_options:require(is_integer(MaxBody) andalso MaxBody >= 0,
+        cowboy, max_body_bytes, expected_nonnegative_integer),
+    Timeout = positive(Options, body_timeout_ms, 5000),
+    IdleTimeout = positive(Options, idle_timeout_ms, 15000),
+    MaxConnections = positive(Options, max_connections, 1024),
+    Acceptors = positive(Options, num_acceptors, 10),
+    RequestTimeout = positive(Options, request_timeout_ms, 5000),
     Format = maps:get(early_errors, Options, text),
-    true = lists:member(Format, [text, json]),
+    zev_options:require(lists:member(Format, [text, json]), cowboy, early_errors, expected_text_or_json),
     EarlyErrorHeaders = maps:get(early_error_headers, Options, fun(_) -> #{} end),
-    true = is_integer(MaxBody) andalso MaxBody >= 0,
-    true = is_integer(Timeout) andalso Timeout > 0,
-    true = is_integer(IdleTimeout) andalso IdleTimeout > 0,
-    true = is_integer(MaxConnections) andalso MaxConnections > 0,
-    true = is_function(EarlyErrorHeaders, 1),
-    Transport = #{connection_type => supervisor, num_acceptors => 10,
+    zev_options:require(is_function(EarlyErrorHeaders, 1), cowboy, early_error_headers,
+        {expected_function, 1}),
+    Transport = #{connection_type => supervisor, num_acceptors => Acceptors,
         num_conns_sups => 1, max_connections => MaxConnections,
-        socket_opts => [{ip, maps:get(ip, Options, {127, 0, 0, 1})},
-                        {port, maps:get(port, Options, 8080)}]},
+        socket_opts => [{ip, IP}, {port, Port}]},
     Protocol = #{connection_type => supervisor, protocols => [http],
         middlewares => [?MODULE],
         env => #{app => App, max_body_bytes => MaxBody, body_timeout_ms => Timeout,
                  early_errors => Format, early_error_headers => EarlyErrorHeaders},
         max_request_line_length => 8192, max_headers => 64,
         max_header_name_length => 128, max_header_value_length => 8192,
-        max_skip_body_length => 0, request_timeout => 5000, idle_timeout => IdleTimeout},
+        max_skip_body_length => 0, request_timeout => RequestTimeout, idle_timeout => IdleTimeout},
     {Transport, Protocol}.
+
+address(any) -> true;
+address(loopback) -> true;
+address({local, Path}) -> is_list(Path) orelse is_binary(Path);
+address(IP) -> inet:is_ip_address(IP).
+
+positive(Options, Key, Default) ->
+    Value = maps:get(Key, Options, Default),
+    zev_options:require(is_integer(Value) andalso Value > 0, cowboy, Key, expected_positive_integer),
+    Value.
 
 -doc false.
 execute(Req0, #{app := App, max_body_bytes := Limit, body_timeout_ms := Timeout} = Env) ->

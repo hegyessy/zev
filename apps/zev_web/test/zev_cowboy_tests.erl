@@ -283,3 +283,21 @@ json_deadline_test_() ->
             {408, _, Body} = request(Port, ~"POST", ~"/echo", [~"content-length: 8\r\n"], ~"1"),
             ?assertEqual(#{~"error" => ~"request_timeout"}, json:decode(Body))
         end) end}.
+
+listener_options_test() ->
+    App = zev_web:compile([]),
+    Spec = fun(Options) -> zev_cowboy:child_spec(test_options, App, Options) end,
+    ?assertError({invalid_option, cowboy, options, expected_map}, Spec([])),
+    ?assertError({invalid_option, cowboy, options, {unknown_keys, [typo]}}, Spec(#{typo => 1})),
+    lists:foreach(fun({Key, Bad}) ->
+        ?assertError({invalid_option, cowboy, Key, _}, Spec(#{Key => Bad})),
+        ?assertError({invalid_option, cowboy, Key, _},
+            zev_cowboy:start(test_options, App, #{Key => Bad}))
+    end, [{port, 65536}, {port, -1}, {ip, {127, 0, 0, 256}}, {max_body_bytes, -1},
+          {early_error_headers, fun() -> #{} end}, {early_errors, html},
+          {max_connections, infinity}, {body_timeout_ms, 0}, {idle_timeout_ms, 1.5},
+          {num_acceptors, 0}, {request_timeout_ms, 0}]),
+    #{start := {_, _, [_, _, Transport, _, Protocol]}} =
+        Spec(#{port => 0, max_body_bytes => 0, num_acceptors => 3, request_timeout_ms => 1200}),
+    ?assertMatch(#{num_acceptors := 3}, Transport),
+    ?assertMatch(#{request_timeout := 1200, env := #{max_body_bytes := 0}}, Protocol).
