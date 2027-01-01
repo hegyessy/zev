@@ -10,7 +10,8 @@
 Builds a reusable client without making a request.
 
 Required: `url`, a binary HTTPS origin without credentials, query, fragment or
-non-root path; `key`, a nonempty `sb_publishable_` or `sb_secret_` key. Legacy JWT
+non-root path. IP literals require a certificate with the matching IP address. Bracket IPv6 literals.
+Pass `key`, a nonempty `sb_publishable_` or `sb_secret_` key. Legacy JWT
 keys are rejected. Positive integer options: `timeout` (5000 ms per complete
 request), `max_body` (1048576 bytes).
 
@@ -60,7 +61,8 @@ origin(URL) ->
                 andalso not maps:is_key(fragment, URI)
                 andalso lists:member(maps:get(path, URI, <<>>), [<<>>, ~"/"])
                 andalso is_integer(Port) andalso Port > 0 andalso Port < 65536,
-            require(Valid, url, expected_https_origin), URI;
+            require(Valid, url, expected_https_origin),
+            URI;
         _ -> invalid(url, expected_https_origin)
     end.
 
@@ -117,31 +119,37 @@ representations.
 
 Returns `{ok, Status, DecodedJSON}`; empty bodies and status 204 yield `null`.
 HTTP errors (400..599) return `{ok, Status, null}`, discarding provider error
-bodies. Errors: `unavailable` for redirects, connection failures, timeouts or
-invalid arguments; `invalid_response` for malformed framing/JSON;
+bodies. Errors: `unavailable` for redirects, connection failures or timeouts,
+`invalid_request` for invalid arguments, `invalid_response` for malformed framing/JSON,
 `response_too_large` for oversized bodies. Each is wrapped in `{error, Reason}`.
 Each call independently opens/closes TLS; no retries, redirects, pooling or
 shared token state.
 """.
 -spec request(client(), get | post | patch | put | delete, binary(),
     [{binary(), binary()}], anonymous | server | {user, binary()}, term()) ->
-    {ok, integer(), term()} | {error, unavailable | invalid_response | response_too_large}.
+    {ok, integer(), term()} | {error, unavailable | invalid_request | invalid_response | response_too_large}.
 request(Client, Method, Path, Query, Auth, Body) ->
     %% Never return TLS, socket, JSON or provider diagnostics containing credentials.
     try
         Deadline = erlang:monotonic_time(millisecond) + maps:get(timeout, Client),
-        Wire = wire(Client, Method, Path, Query, Auth, Body),
+        Key = (maps:get(key, Client))(),
+        Wire = try wire(Client, Key, Method, Path, Query, Auth, Body)
+               catch _:_ -> throw(invalid_request) end,
         {ok, _} = application:ensure_all_started(ssl),
         Host = binary_to_list(maps:get(host, Client)),
         Trust = case maps:get(trust, Client) of
             system -> [{cacerts, public_key:cacerts_get()}];
             TrustOptions -> TrustOptions
         end,
-        Options = [binary, {active, false}, {verify, verify_peer},
-            {server_name_indication, Host},
+        {Address, Transport} = case inet:parse_strict_address(Host) of
+            {ok, IP} when tuple_size(IP) =:= 4 -> {IP, [inet]};
+            {ok, IP} -> {IP, [inet6]};
+            _ -> {Host, [{server_name_indication, Host}]}
+        end,
+        Options = Transport ++ [binary, {active, false}, {verify, verify_peer},
             {customize_hostname_check, [{match_fun, public_key:pkix_verify_hostname_match_fun(https)}]},
             {send_timeout, remaining(Deadline)}, {send_timeout_close, true} | Trust],
-        case ssl:connect(Host, maps:get(port, Client), Options, remaining(Deadline)) of
+        case ssl:connect(Address, maps:get(port, Client), Options, remaining(Deadline)) of
             {ok, Socket} ->
                 try
                     ok = ssl:setopts(Socket, [{send_timeout, remaining(Deadline)}]),
@@ -151,19 +159,19 @@ request(Client, Method, Path, Query, Auth, Body) ->
             {error, _} -> {error, unavailable}
         end
     catch
+        throw:invalid_request -> {error, invalid_request};
         throw:response_too_large -> {error, response_too_large};
         throw:invalid_response -> {error, invalid_response};
         _:_ -> {error, unavailable}
     end.
 
-wire(Client, Method, Path, Query, Auth, Body) ->
+wire(Client, Key, Method, Path, Query, Auth, Body) ->
     Verb = case Method of get -> ~"GET"; post -> ~"POST"; patch -> ~"PATCH";
         put -> ~"PUT"; delete -> ~"DELETE" end,
     true = is_binary(Path),
     true = printable(Path),
     {match, _} = re:run(Path, ~S"^/(auth|rest)/v1/[A-Za-z0-9_/-]+$"),
     Target = case Query of [] -> Path; _ -> [Path, $?, query(Query)] end,
-    Key = (maps:get(key, Client))(),
     Authorization = case Auth of
         anonymous -> true = public_key_type(Key), [];
         server -> false = public_key_type(Key), [];
@@ -231,6 +239,7 @@ response(Socket, Deadline, Max) ->
     end.
 
 status(Line) ->
+    validate_line(Line),
     case binary:split(Line, ~" ", [global]) of
         [Version, Digits | _] when Version =:= ~"HTTP/1.1"; Version =:= ~"HTTP/1.0" ->
             N = integer(Digits),
@@ -241,15 +250,27 @@ status(Line) ->
         _ -> throw(invalid_response)
     end.
 
+validate_line(Line) ->
+    case re:run(Line, ~B/[\x00-\x08\x0a-\x1f\x7f]/, [{capture, none}]) =:= nomatch
+        andalso unicode:characters_to_binary(Line) =:= Line of
+        true -> ok;
+        false -> throw(invalid_response)
+    end.
+
 headers(Lines) ->
     lists:foldl(fun(Line, Acc) ->
         case binary:split(Line, ~":") of
             [Name, Value] when Name =/= <<>> ->
+                case re:run(Name, ~B/^[!#$%&'*+.^_`|~0-9A-Za-z-]+\z/, [{capture, none}]) of
+                    match -> ok;
+                    nomatch -> throw(invalid_response)
+                end,
+                validate_line(Value),
                 Lower = string:lowercase(Name),
                 case maps:is_key(Lower, Acc) of
                     true when Lower =:= ~"content-length"; Lower =:= ~"transfer-encoding" ->
                         throw(invalid_response);
-                    _ -> Acc#{Lower => string:trim(Value)}
+                    _ -> Acc#{Lower => string:trim(Value, both, " \t")}
                 end;
             _ -> throw(invalid_response)
         end
@@ -274,7 +295,10 @@ body(Socket, Deadline, Headers, Buffer, Max) ->
 chunks(Socket, Deadline, Buffer, Max, Acc) ->
     {Line, Rest} = until(Socket, Deadline, Buffer, ~"\r\n", 1024),
     [Size | _] = binary:split(Line, ~";"),
-    N = try binary_to_integer(Size, 16) catch _:_ -> throw(invalid_response) end,
+    N = case re:run(Size, ~B/^[0-9a-fA-F]+\z/, [{capture, none}]) of
+        match -> binary_to_integer(Size, 16);
+        nomatch -> throw(invalid_response)
+    end,
     cap(N, Max),
     case N of
         0 ->
@@ -329,7 +353,7 @@ recv(Socket, Deadline) ->
     end.
 
 integer(Bin) ->
-    case re:run(Bin, ~S"^[0-9]+$", [{capture, none}]) of
+    case re:run(Bin, ~B/^[0-9]+\z/, [{capture, none}]) of
         match -> binary_to_integer(Bin);
         _ -> throw(invalid_response)
     end.

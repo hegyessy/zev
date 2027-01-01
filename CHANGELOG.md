@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Supabase distinguishes invalid request arguments from transport failures, connects to IPv6 literals over TLS and bounds sign-in credentials. Malformed provider headers return `invalid_response`.
+
 - PostgreSQL TCP connections now require `ssl => required` and `{verify, verify_peer}` in `ssl_opts`. Unix sockets remain supported. Adapter configuration errors identify the option. A replica session or non-UTF-8 server returns `replica_session` or `unsupported_server_encoding`. Offline migrations can raise `statement_timeout_ms` on a dedicated connection.
 
 - SQLite rejects filenames starting with `file:` to prevent URI parameters silently changing persistence. Use an absolute path or prefix a literal relative name with `./`.

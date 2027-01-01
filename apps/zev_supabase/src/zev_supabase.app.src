@@ -3,5 +3,6 @@
     {vsn, "0.14.0"},
     {modules, []},
     {registered, []},
+    {optional_applications, [mnesia]},
     {applications, [kernel, stdlib, crypto, public_key, ssl]}
 ]}.

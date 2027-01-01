@@ -116,7 +116,9 @@ account_result({ok, Status, _}) when Status =:= 400; Status =:= 401;
                                        Status =:= 403; Status =:= 422 -> {error, rejected};
 account_result(_) -> {error, unavailable}.
 
-text(Value, Max) -> is_binary(Value) andalso byte_size(Value) > 0 andalso byte_size(Value) =< Max.
+text(Value, Max) ->
+    is_binary(Value) andalso byte_size(Value) > 0 andalso byte_size(Value) =< Max
+        andalso unicode:characters_to_binary(Value) =:= Value.
 pkce(Value, Min, Max) ->
     text(Value, Max) andalso byte_size(Value) >= Min andalso
         re:run(Value, ~S/^[A-Za-z0-9._~-]+\z/, [{capture, none}]) =:= match.
@@ -137,18 +139,22 @@ user_id(ID) when is_binary(ID) ->
 user_id(_) -> false.
 
 -doc """
-Signs in with binary email/password and a publishable client; caches no credentials.
+Signs in with a publishable client and nonempty UTF-8 email and password
+(up to 320 and 4096 bytes respectively). Invalid inputs return
+`{error, unauthorized}` before contacting the provider.
 
 Returns `{ok, Tokens}` with binary keys `access_token`, `refresh_token`,
 `expires_at` (future Unix seconds). Verify identity with `user/2` before access.
 Errors are `{error, unauthorized | unavailable | invalid_response}` for denied
 credentials, provider/transport failure or malformed replies respectively.
 """.
-sign_in(Client, Email, Password) when is_binary(Email), is_binary(Password) ->
-    tokens(zev_supabase:request(Client, post, ~"/auth/v1/token",
-        [{~"grant_type", ~"password"}], anonymous,
-        #{~"email" => Email, ~"password" => Password}));
-sign_in(_, _, _) -> {error, unauthorized}.
+sign_in(Client, Email, Password) ->
+    case text(Email, 320) andalso text(Password, 4096) of
+        true -> tokens(zev_supabase:request(Client, post, ~"/auth/v1/token",
+            [{~"grant_type", ~"password"}], anonymous,
+            #{~"email" => Email, ~"password" => Password}));
+        false -> {error, unauthorized}
+    end.
 
 -doc """
 Exchanges a nonempty binary refresh token for the token/result shapes of `sign_in/3`.
@@ -213,5 +219,6 @@ tokens(Result) -> failure(Result).
 failure({ok, Status, _}) when Status =:= 400; Status =:= 401; Status =:= 403; Status =:= 422 ->
     {error, unauthorized};
 failure({ok, Status, _}) when Status >= 500; Status =:= 429 -> {error, unavailable};
+failure({error, invalid_request}) -> {error, unauthorized};
 failure({error, unavailable}) -> {error, unavailable};
 failure(_) -> {error, invalid_response}.
