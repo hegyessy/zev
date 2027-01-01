@@ -100,6 +100,21 @@ separate_repository_release_is_not_a_mismatch_test() -> with_fixture(fun(Bundle,
     ?assertNot(has(Rows, "Library releases", "mismatched declared releases"))
 end).
 
+%% Doctor shares upgrade's Git runner: a refused prompt is named as what it is.
+git_that_would_prompt_is_named_test() -> with_fixture(fun(Bundle, Root, Bin) ->
+    write(Bin, "git", ~"""
+        #!/bin/sh
+        echo "fatal: could not read Username for 'https://example.invalid': terminal prompts disabled" >&2
+        exit 128
+
+        """),
+    write(Root, "rebar.config", <<"{deps, [{zev_cli, {git, \"https://user:secret-password@example.invalid/zev.git\", {tag, \"v0.1.0-alpha.8\"}}}]}.\n">>),
+    Rows = zev_cli_doctor:inspect(Bundle, Root),
+    ?assertEqual(1, zev_cli_doctor:status(Rows)),
+    ?assert(has(Rows, "Git access", "needs credentials Git could not supply without asking")),
+    ?assertNot(has(Rows, "Git access", "secret-password"))
+end).
+
 failed_git_does_not_print_credentials_test() -> with_fixture(fun(Bundle, Root, Bin) ->
     write(Bin, "git", <<"#!/bin/sh\necho secret-password >&2\nexit 1\n">>),
     write(Root, "rebar.config", <<"{deps, [{zev_cli, {git, \"https://user:secret-password@example.invalid/zev.git?token=another-secret\", {tag, \"v0.1.0-alpha.8\"}}}]}.\n">>),

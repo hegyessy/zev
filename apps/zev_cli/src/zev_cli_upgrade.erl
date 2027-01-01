@@ -4,7 +4,7 @@
 -moduledoc false.
 -compile(warn_missing_doc).
 -export([run/3, rewrite/3, replace/3, select/3, marker_check/2, checkout_check/1,
-    snapshot/2, checked/1, apply_upgrade/6]).
+    snapshot/2, checked/1, apply_upgrade/6, remote_tags/3]).
 
 run(#{root := Root, build_root := BuildRoot}, Options, Rebar) ->
     try
@@ -15,7 +15,8 @@ run(#{root := Root, build_root := BuildRoot}, Options, Rebar) ->
         Url = maps:get(url, hd(Deps)),
         Tags = case Url of
             registry -> zev_cli_registry:tags(Config);
-            _ -> remote_tags(Root, Url)
+            %% The registry lookup on the other branch has the same deadline.
+            _ -> remote_tags(Root, Url, 15000)
         end,
         Target = select(Tags, [maps:get(tag, D) || D <- Deps], maps:get(target, Options, undefined)),
         case lists:all(fun(D) -> maps:get(tag, D) =:= Target end, Deps) of
@@ -87,24 +88,24 @@ select(Tags, Current, Explicit) ->
         true -> fail("The target is older than a current Ze'ev pin. To go back, restore committed rebar.config, rebar.config.script, and rebar.lock from Git.");
         false -> Target
     end.
-remote_tags(Root, Url) ->
-    case os:find_executable("git") of
+-doc false.
+remote_tags(Root, Url, Timeout) ->
+    Git = case os:find_executable("git") of
         false -> fail("Git is required to list releases. Install Git and retry.");
-        Git ->
-            Port = open_port({spawn_executable, Git}, [binary, exit_status, stderr_to_stdout,
-                {args, ["ls-remote", "--tags", "--", Url]}, {cd, Root}]),
-            {Status, Output} = collect(Port, []),
-            case Status of
-                0 -> [binary_to_list(Tag) || Line <- binary:split(Output, ~"\n", [global]),
-                    [_, <<"refs/tags/", Tag/binary>>] <- [binary:split(Line, ~"\t")],
-                    zev_cli_deps:semver(Tag) =/= error];
-                _ -> fail("Cannot list release tags from the configured repository. Check Git/SSH access to the repository or mirror; run git ls-remote --tags locally to diagnose access errors.")
-            end
+        Exe -> Exe
+    end,
+    case zev_cli_deps:git(Git, ["ls-remote", "--tags", "--", Url], Root, Timeout) of
+        {ok, Output} -> [binary_to_list(Tag) || Line <- binary:split(Output, ~"\n", [global]),
+            [_, <<"refs/tags/", Tag/binary>>] <- [binary:split(Line, ~"\t")],
+            zev_cli_deps:semver(Tag) =/= error];
+        timeout -> fail(io_lib:format("Listing release tags took longer than ~b seconds and was stopped. "
+            "The repository host may be unreachable, or Git may be waiting for an answer, such as an SSH key passphrase, "
+            "that zev upgrade never gives. Run git ls-remote --tags locally to see what it waits for.", [Timeout div 1000]));
+        credentials -> fail("The configured repository needs credentials that Git could not supply without asking, "
+            "and zev upgrade never prompts for them or runs an askpass program. Sign in first, for example by adding "
+            "your SSH key to ssh-agent or setting up a Git credential helper; confirm with git ls-remote --tags, then retry.");
+        failed -> fail("Cannot list release tags from the configured repository. Check Git/SSH access to the repository or mirror; run git ls-remote --tags locally to diagnose access errors.")
     end.
-collect(Port, Acc) -> receive
-    {Port, {data, Data}} -> collect(Port, [Data | Acc]);
-    {Port, {exit_status, Status}} -> {Status, iolist_to_binary(lists:reverse(Acc))}
-end.
 
 %% Match parsed literal dependency tuples, then replace only the string token
 %% inside {tag, ...} or a version requirement. Tokens supply byte-accurate source spans, preserving even

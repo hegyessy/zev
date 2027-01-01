@@ -145,6 +145,76 @@ local_git_lifecycle_test_() -> {timeout, 40, fun() -> with_dir(fun(Root) ->
     ?assertEqual(1, zev_cli_upgrade:run(Project,#{target=>"v0.1.0-alpha.9",dry_run=>true},Never))
 end) end}.
 
+%% A stand-in git on PATH answers for the repository: no test reaches a remote.
+git_deadline_test_() -> {timeout, 20, fun() -> with_git(~"exec sleep 30\n", fun(Root) ->
+    Started = erlang:monotonic_time(millisecond),
+    Message = refusal(fun() -> zev_cli_upgrade:remote_tags(Root, "https://user:secret@git.invalid/zev.git", 1000) end),
+    ?assert(erlang:monotonic_time(millisecond) - Started < 10000),
+    ?assertNotEqual(nomatch, string:find(Message, "took longer than 1 seconds and was stopped")),
+    ?assertEqual(nomatch, string:find(Message, "secret")),
+    %% The stand-in replaced itself with sleep, so this is the process that waited.
+    Pid = string:trim(binary_to_list(read(Root, "git-pid"))),
+    ?assert(stopped(Pid, 50)),
+    %% Whatever the developer's shell allows, Git may not ask here.
+    ?assertEqual(~"prompt=0 askpass=unset ssh-askpass=unset\n", read(Root, "git-env")),
+    ?assertEqual(~"-c credential.interactive=false -c core.askPass= ls-remote --tags -- https://user:secret@git.invalid/zev.git\n",
+        read(Root, "git-arguments"))
+end) end}.
+
+git_needs_credentials_test() ->
+    %% Git's own last words when it would have prompted; it exits with 128.
+    Asked = [~"""
+        echo "fatal: could not read Username for 'https://git.invalid': terminal prompts disabled" >&2
+        exit 128
+
+        """, ~"""
+        echo "git@git.invalid: Permission denied (publickey)." >&2
+        echo "fatal: Could not read from remote repository." >&2
+        exit 128
+
+        """],
+    [with_git(Script, fun(Root) ->
+        Message = refusal(fun() -> zev_cli_upgrade:remote_tags(Root, "https://user:secret@git.invalid/zev.git", 5000) end),
+        ?assertNotEqual(nomatch, string:find(Message, "needs credentials")),
+        ?assertNotEqual(nomatch, string:find(Message, "never prompts")),
+        ?assertEqual(nomatch, string:find(Message, "git.invalid")),
+        put_file(Root, "rebar.config", ["{deps,[", dep(zev, "https://git.invalid/zev.git", "v0.1.0"), "]}.\n"]),
+        Never = fun(_, _, _) -> error(rebar_must_not_run) end,
+        ?assertEqual(1, zev_cli_upgrade:run(#{root => Root, build_root => Root}, #{dry_run => true}, Never))
+    end) || Script <- Asked],
+    %% Any other failure keeps its own message, and an answer is still read.
+    with_git(~"echo \"fatal: repository not found\" >&2\nexit 128\n", fun(Root) ->
+        Message = refusal(fun() -> zev_cli_upgrade:remote_tags(Root, "https://git.invalid/zev.git", 5000) end),
+        ?assertNotEqual(nomatch, string:find(Message, "Cannot list release tags")),
+        ?assertEqual(nomatch, string:find(Message, "credentials"))
+    end),
+    with_git(~"printf 'abc\\trefs/tags/v0.2.0\\nabc\\trefs/tags/nightly\\n'\n", fun(Root) ->
+        ?assertEqual(["v0.2.0"], zev_cli_upgrade:remote_tags(Root, "https://git.invalid/zev.git", 5000))
+    end).
+
+with_git(Script, Fun) -> with_dir(fun(Root) ->
+    Bin = filename:join(Root, "stand-in"), ok = file:make_dir(Bin),
+    put_file(Bin, "git", ["#!/bin/sh\necho $$ > '", Root, "/git-pid'\n",
+        "echo \"prompt=$GIT_TERMINAL_PROMPT askpass=${GIT_ASKPASS-unset} ssh-askpass=${SSH_ASKPASS-unset}\" > '", Root, "/git-env'\n",
+        "echo \"$*\" > '", Root, "/git-arguments'\n", Script]),
+    ok = file:change_mode(filename:join(Bin, "git"), 8#755),
+    Names = ["PATH", "GIT_TERMINAL_PROMPT", "GIT_ASKPASS", "SSH_ASKPASS"],
+    Before = [{Name, os:getenv(Name)} || Name <- Names],
+    os:putenv("PATH", Bin ++ ":" ++ os:getenv("PATH")),
+    [os:putenv(Name, Value) || {Name, Value} <- [{"GIT_TERMINAL_PROMPT", "1"},
+        {"GIT_ASKPASS", "must-not-run"}, {"SSH_ASKPASS", "must-not-run"}]],
+    try Fun(Root) after
+        [case Value of false -> os:unsetenv(Name); _ -> os:putenv(Name, Value) end || {Name, Value} <- Before]
+    end
+end).
+refusal(Fun) -> try Fun() of _ -> error(accepted) catch throw:{cli_error, Message} -> Message end.
+stopped(_, 0) -> false;
+stopped(Pid, Tries) ->
+    case os:cmd("kill -0 " ++ Pid ++ " 2>/dev/null && echo running") of
+        [] -> true;
+        _ -> timer:sleep(100), stopped(Pid, Tries - 1)
+    end.
+
 dep(Name,Url,Tag) -> lists:flatten(io_lib:format("{~p, {git_subdir, ~tp, {tag, ~tp}, ~tp}}",[Name,Url,Tag,"apps/"++atom_to_list(Name)])).
 put_file(Root,Name,Data) -> ok=file:write_file(filename:join(Root,Name),Data).
 read(Root,Name) -> {ok,Data}=file:read_file(filename:join(Root,Name)),Data.
