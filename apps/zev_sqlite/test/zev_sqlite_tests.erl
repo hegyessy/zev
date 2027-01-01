@@ -163,3 +163,12 @@ seed_commit_and_rollback_test() -> with_database(fun(File) ->
     try ?assertMatch({ok, [#{name := ~"Ada"}]}, zev_store:all(Db, library_member))
     after zev_store:close(Db) end
 end).
+
+uri_filename_test() ->
+    lists:foreach(fun(File) ->
+        ?assertEqual({error, invalid_filename}, zev_store:open(File, library:models())),
+        ?assertThrow({database_error, _}, zev_store:maintenance(status,
+            #{models => library:models(), database => File}, #{}))
+    end, ["file:x?mode=memory", ~"file::memory:", [~"file", ":test"]]),
+    {ok, S} = zev_store:open(~":memory:", library:models()),
+    ok = zev_store:close(S).

@@ -602,6 +602,7 @@ seed(_, _) ->
 target(Action, zev_sqlite, File) ->
     case unicode:characters_to_binary(File) of
         <<>> -> fail("Set a SQLite filename.");
+        <<"file:", _/binary>> -> fail("Set a SQLite filename without a file: URI prefix.");
         ~":memory:" -> fail("Offline commands require a persistent SQLite file.");
         Path when Action =:= setup ->
             ok = filelib:ensure_dir(Path),

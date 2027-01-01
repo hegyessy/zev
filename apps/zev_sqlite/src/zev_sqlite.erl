@@ -1,6 +1,10 @@
 -module(zev_sqlite).
 -moduledoc """
 SQLite storage for `zev_store`. Pass a Unicode filename or `":memory:"`.
+A leading `file:` returns `{error, invalid_filename}` because SQLite treats
+it as a URI. Use an absolute path or a leading `./` for a literal such name.
+Opening a database preserves the existing journal mode. Ordinary queries
+prepare their own statements. Batches reuse adjacent matching statements.
 
 Each store owns one connection with foreign keys enabled. Transactions acquire
 the write lock up front. A competing connection waits up to 500 ms for a lock
@@ -14,7 +18,7 @@ key and the revision in the writing statement.
 """.
 -behaviour(zev_store_adapter).
 -compile(warn_missing_doc).
--export([open/1, close/1, plan/2, drift/2, migrate/2, begin_tx/1, begin_snapshot/1, commit/1, rollback/1,
+-export([open/1, open_readonly/1, close/1, plan/2, drift/2, migrate/2, begin_tx/1, begin_snapshot/1, commit/1, rollback/1,
          supports_scope/0, execute/4, select_sql/3, encode/1, maintenance/4, query/3]).
 
 -doc false.
@@ -24,6 +28,7 @@ supports_scope() -> true.
 open(File) ->
     %% The driver takes a byte list for SQLite's NUL-terminated UTF-8 path.
     try unicode:characters_to_binary(File) of
+        <<"file:", _/binary>> -> {error, invalid_filename};
         Bin when is_binary(Bin), byte_size(Bin) > 0 ->
             case binary:match(Bin, <<0>>) of
                 nomatch -> connect(binary_to_list(Bin));
@@ -33,6 +38,14 @@ open(File) ->
     catch
         error:badarg -> {error, invalid_filename}
     end.
+
+%% Only the offline copy operation constructs a URI. The path is absolute
+%% and quoted so the caller cannot supply URI parameters.
+-doc false.
+open_readonly(Source) ->
+    Path = unicode:characters_to_list(filename:absname(Source)),
+    Uri = "file:" ++ uri_string:quote(Path, "/") ++ "?mode=ro",
+    connect(binary_to_list(unicode:characters_to_binary(Uri))).
 
 connect(Path) ->
     case esqlite3:open(Path) of

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- SQLite rejects filenames starting with `file:` to prevent URI parameters silently changing persistence. Use an absolute path or prefix a literal relative name with `./`.
+
 - `zev_pool:retirements/1` reports counts of startup failures, lease timeouts and borrower or worker exits without exposing connection settings.
 
 - The channel notifier and membership scope can recover together from up to three failures in five seconds.
