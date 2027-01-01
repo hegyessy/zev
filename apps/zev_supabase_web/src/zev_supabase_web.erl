@@ -216,7 +216,9 @@ Explicitly starts storage and installs browser/provider-token tables; returns `o
 
 Repeatable operator setup before serving. See `start_storage/1` for directory
 migration and conflicts. Use ordinary startup's directory/key.
-Memory is a no-op. Storage/installer errors propagate. `start_storage/1` never
+For a durable provider store in `new/1` without browser storage, set
+`mnesia.dir` first. Installation creates only the provider table. Memory
+is a no-op. Storage/installer errors propagate. `start_storage/1` never
 installs tables.
 """.
 -spec install_storage(connection()) -> ok.
@@ -251,7 +253,7 @@ Protects routes with `auth => session | bearer` (default `session`) and
 `login => Path` (default `/login`, local absolute path excluding `//...`).
 Set `errors => json` for JSON 401/503 instead of redirects and text.
 Bearer 401s include a Bearer challenge in either format.
-Invalid/unknown options raise `invalid_supabase_require_options`.
+Invalid/unknown options raise `{invalid_option, supabase_web, Key, Reason}`.
 
 Session mode requires browser session middleware, reads the authority handle or
 verified local ID, redirects denial and clears stale data. Bearer mode accepts
@@ -262,21 +264,20 @@ carry `cache-control: no-store`.
 """.
 -spec require(map()) -> zev_http:middleware().
 require(Options) ->
-    Settings = try
-        true = is_map(Options),
-        true = map_size(maps:without([auth, login, errors], Options)) =:= 0,
-        Auth = maps:get(auth, Options, session),
-        true = lists:member(Auth, [session, bearer]),
-        Login = maps:get(login, Options, ~"/login"),
-        %% Local paths avoid header injection and open redirects.
-        <<"/", _/binary>> = Login,
-        false = binary:match(Login, ~"//") =:= {0, 2},
-        _ = zev_http:redirect(Login),
-        Format = maps:get(errors, Options, default),
-        true = lists:member(Format, [default, json]),
-        #{auth => Auth, login => Login, errors => Format}
-    catch _:_ -> error(invalid_supabase_require_options, []) end,
+    allowed_options(Options, [auth, login, errors]),
+    Auth = maps:get(auth, Options, session),
+    zev_options:require(lists:member(Auth, [session, bearer]), supabase_web, auth, expected_session_or_bearer),
+    Login = maps:get(login, Options, ~"/login"),
+    zev_options:require(local_login(Login), supabase_web, login, expected_local_path),
+    Format = maps:get(errors, Options, default),
+    zev_options:require(lists:member(Format, [default, json]), supabase_web, errors, expected_default_or_json),
+    Settings = #{auth => Auth, login => Login, errors => Format},
     fun(Ctx, Next) -> protect(Settings, config(connection(Ctx)), Ctx, Next) end.
+
+local_login(<<"//", _/binary>>) -> false;
+local_login(<<"/", _/binary>> = Path) ->
+    try zev_http:redirect(Path), true catch _:_ -> false end;
+local_login(_) -> false.
 
 protect(#{auth := bearer} = Settings, #{mode := local}, _, _) ->
     no_store(denial(Settings));
@@ -471,7 +472,8 @@ reset_password(Password, Ctx) ->
     zev_supabase_sessions:reset_password(Authority,
         zev_session:get(supabase_recovery, Ctx, undefined), Password).
 
-account_settings(#{zev_session := #{config := #{origin := Origin}}} = Ctx) ->
+account_settings(Ctx) ->
+    Origin = zev_session:origin(Ctx),
     case config(connection(Ctx)) of
         #{mode := supabase, authority := Authority, callback_url := Callback} ->
             case callback_origin(Callback) of
@@ -480,8 +482,7 @@ account_settings(#{zev_session := #{config := #{origin := Origin}}} = Ctx) ->
             end;
         #{mode := local} -> error(supabase_provider_accounts_required, []);
         _ -> error(supabase_callback_url_required, [])
-    end;
-account_settings(_) -> error(session_middleware_required, []).
+    end.
 
 callback_origin(Callback) ->
     zev_options:require(is_binary(Callback) andalso byte_size(Callback) =< 2048,

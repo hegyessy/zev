@@ -221,12 +221,12 @@ expected(Purpose, Ctx) ->
 
 usable(Ctx) ->
     case origin(Ctx) of
-        unavailable -> error({passkeys_unavailable, session_origin(Ctx)});
+        unavailable -> error({passkeys_unavailable, zev_session:origin(Ctx)});
         Origin -> Origin
     end.
 
 origin(Ctx) ->
-    Origin = session_origin(Ctx),
+    Origin = zev_session:origin(Ctx),
     case uri_string:parse(Origin) of
         #{scheme := ~"https", host := Host} -> named(Host, Origin);
         #{scheme := ~"http", host := ~"localhost"} -> Origin;
@@ -238,6 +238,3 @@ named(Host, Origin) ->
         {ok, _} -> unavailable;
         {error, _} -> Origin
     end.
-
-session_origin(#{zev_session := #{config := #{origin := Origin}}}) -> Origin;
-session_origin(_) -> error(session_middleware_required).

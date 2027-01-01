@@ -19,7 +19,7 @@ or business writes; it does not prove failure.
 """.
 -compile(warn_missing_doc).
 -export([middleware/1, get/2, get/3, take/2, put/3, delete/2, renew/2, clear/1,
-         token/1, ensure/1, guard/1]).
+         origin/1, token/1, ensure/1, guard/1]).
 
 -export_type([options/0, result/0, effect/0]).
 -doc """
@@ -180,6 +180,10 @@ Queues creation of a fresh session or touch of an existing one, preserving data.
 """.
 -spec ensure(result()) -> result().
 ensure(Response) -> queue(ensure, Response).
+-doc "Return the configured canonical browser origin. Requires session middleware.".
+-spec origin(zev_http:context()) -> binary().
+origin(#{zev_session := #{config := #{origin := Origin}}}) -> Origin;
+origin(_) -> error(session_middleware_required, []).
 -doc """
 Returns the snapshot CSRF token; requires session middleware. Expose in forms
 or response bodies, never URLs. Fresh tokens become usable after ensure/write.
