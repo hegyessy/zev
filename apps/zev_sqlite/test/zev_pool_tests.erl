@@ -4,10 +4,8 @@
 -export([init/1]).
 
 pool_test_() ->
-    Adapters = case zev_pg_test:enabled() of
-        true -> [zev_sqlite, zev_postgres];
-        false -> [zev_sqlite]
-    end,
+    Adapters = [zev_sqlite] ++ [zev_postgres || zev_pg_test:enabled()] ++
+        [zev_libsql || os:getenv("ZEV_TEST_LIBSQL_PORT") =/= false],
     [{atom_to_list(A) ++ " " ++ atom_to_list(Test), {timeout, 12,
        fun() -> database(A, fun(Opts) -> run(Test, Opts) end) end}}
      || A <- Adapters, Test <- [startup, ownership, scoped, concurrent, abandoned, expired, lost,
@@ -18,6 +16,8 @@ database(zev_sqlite, Test) ->
     File = filename:join(os:getenv("TMPDIR", "/tmp"), binary:encode_hex(crypto:strong_rand_bytes(12))),
     try Test(#{adapter => zev_sqlite, database => File, models => library:models()})
     after file:delete(File) end;
+database(zev_libsql, Test) ->
+    Test(#{adapter => zev_libsql, database => zev_libsql_fixture:options(), models => library:models()});
 database(zev_postgres, Test) ->
     zev_pg_test:with_schema(fun(Config) ->
         Test(#{adapter => zev_postgres, database => Config, models => library:models()})

@@ -461,6 +461,7 @@ resource refresh. See [Templates](https://hegyessy.github.io/zev-docs/docs/templ
 | zev_webauthn | Experimental passkey (WebAuthn) checks and a simulated test device | OTP crypto only |
 | zev_passkey | Experimental passkey sign-in: session challenge, `<pass-key>` browser element | WebAuthn, session, HTML |
 | zev_store | Models, queries, transactions and supervised connections | OTP crypto |
+| zev_libsql | [Record storage on a libSQL server](docs/site/priv/views/docs/adapters.md#libsql) (source preview) | Store, OTP SSL and public_key |
 | zev_sqlite | Native SQLite tables | Store, esqlite (needs a C compiler) |
 | zev_postgres | PostgreSQL tables | Store, epgsql, OTP SSL |
 | zev_surrealdb | Optional [revision-checked JSON documents](docs/site/priv/views/docs/adapters.md) in SurrealDB 4 (source preview) | OTP public_key, SSL, crypto |

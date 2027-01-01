@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Use `zev_libsql` to [store records on a libSQL server](docs/site/priv/views/docs/adapters.md#libsql)
+  with Ze'ev models, migrations, transactions and revision checks. The
+  optional adapter uses Hrana 3 over HTTP without a native SQLite driver.
+
 - **Share browser sessions across app servers.** The optional
   [zev_session_redis](docs/site/priv/views/docs/sessions.md) store uses
   one Redis or Valkey primary for expiry, version checks and atomic session

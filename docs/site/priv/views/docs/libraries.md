@@ -26,6 +26,7 @@ Terms: [middleware](/docs/glossary#middleware), [adapter](/docs/glossary#adapter
 <tr><td><code>zev_asset_manifest</code></td><td>Optional strict build-manifest validation, file verification, and URL lookup; OTP only.</td><td><a href="/docs/asset-manifests">Guide</a></td></tr>
 <tr><td><code>zev_files</code></td><td>Startup file discovery for adapters.</td><td><a href="/docs/static-assets">Guide</a></td></tr>
 <tr><td><code>zev_store</code></td><td>Models, queries, transactions and connection supervision.</td><td><a href="/docs/state">Guide</a></td></tr>
+<tr><td><code>zev_libsql</code></td><td>Store model records on a libSQL server. Source preview.</td><td><a href="/docs/adapters#libsql">Guide</a></td></tr>
 <tr><td><code>zev_sqlite</code></td><td>Native tables in a SQLite file. Build with a C compiler.</td><td><a href="/docs/adapters#sqlite">Guide</a></td></tr>
 <tr><td><code>zev_postgres</code></td><td>PostgreSQL adapter for a shared database.</td><td><a href="/docs/postgresql">Guide</a></td></tr>
 <tr><td><code>zev_surrealdb</code></td><td>Read and edit individual JSON documents in SurrealDB 4. Source preview.</td><td><a href="/docs/adapters#surrealdb">Document edits</a></td></tr>

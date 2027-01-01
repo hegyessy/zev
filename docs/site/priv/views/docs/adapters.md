@@ -11,7 +11,7 @@ Erlang calls a required set of functions a **behaviour**. An adapter declares on
 <div class="table-scroll" tabindex="0" role="region" aria-label="Adapter behaviours"><table><thead><tr><th>Job</th><th>Behaviour</th><th>Supplied modules</th></tr></thead><tbody>
 <tr><td>Rendering</td><td><code>zev_renderer</code></td><td><code>zev_mustache</code>, <code>zev_markdown</code>, <code>zev_content</code></td></tr>
 <tr><td>Sessions</td><td><code>zev_session_store</code></td><td><code>zev_session_memory</code>, <code>zev_session_mnesia</code>, <a href="/docs/sessions#redis"><code>zev_session_redis</code></a> (source preview)</td></tr>
-<tr><td>Records</td><td><code>zev_store_adapter</code></td><td><code>zev_sqlite</code>, <code>zev_postgres</code></td></tr>
+<tr><td>Records</td><td><code>zev_store_adapter</code></td><td><code>zev_sqlite</code>, <code>zev_postgres</code>, <a href="/docs/adapters#libsql"><code>zev_libsql</code></a> (source preview)</td></tr>
 </tbody></table></div>
 
 Mustache is the initial renderer. Enabled sessions default to memory. Generated resources use SQLite.
@@ -35,6 +35,24 @@ A page selects `#{engine => markdown}` in `zev_view:template/3`. Follow [Markdow
 In an app directory, run `bin/zev add data`. It adds `zev_store` and `zev_sqlite`. Build with a C compiler installed. [Data stores](/docs/state) shows the model, supervised connection and explicit setup.
 
 SQLite uses a table per model, with typed columns and foreign keys. Call `zev_store:temporary(Models, Fun)` to run a test on a fresh database in memory. Use [PostgreSQL](/docs/postgresql) to share a database between servers.
+
+### Store member records on a libSQL server {#libsql}
+
+**Source preview.** Use the optional `zev_libsql` adapter to keep the same models, queries and transactions when the database runs on another machine. It uses the SQLite schema journal and needs no native SQLite driver in your app. Opening a new database does not copy your existing records.
+
+Start with a fresh, disposable database on a single writable libSQL server that supports Hrana 3 and enforces foreign keys. Set `LIBSQL_URL` to its HTTPS origin, for example `https://db.example.org`. Omit paths, credentials and query strings. Set `LIBSQL_TOKEN` in the server environment that starts Erlang. Pass the variable name in the options so the token stays out of the source. For local tests only, HTTP works on `127.0.0.1` and localhost names.
+
+From the Ze'ev source directory with OTP 28 and rebar3, run `rebar3 shell --apps zev_libsql`. At the Erlang prompt, copy and compile the [member model](/docs/state#add) in the build directory.
+
+@snippet libsql_setup "Erlang shell · load the member model"
+
+Paste the following expression to create the table, edit a member in a transaction and try a second edit from an older copy.
+
+@snippet libsql_members "Erlang shell · keep the latest edit"
+
+The older edit returns `{error, conflict}` and the expression returns `<<"Ada Lee">>`. Exit with `q().` For an existing database, review the steps from `zev_store:plan/1` before migrating.
+
+Keep transactions short. Each statement takes a network round trip. A competing writer can receive `{error, busy}` while reserving the database. Set `busy_timeout` in milliseconds from 1 to 10000 to change the default wait of 500. A lost reply can mean a write succeeded. On `{error, unavailable}`, reconnect and check the record before deciding what to do. The adapter does not replay writes or follow redirects. Use the server's own backup tools. Embedded replicas and multi-origin routing are unsupported.
 
 ### Edit a JSON document in SurrealDB {#surrealdb}
 

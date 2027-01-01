@@ -2,16 +2,16 @@
 -include_lib("eunit/include/eunit.hrl").
 
 drift_test_() ->
-    Backends = case zev_pg_test:enabled() of
-        true -> [zev_sqlite, zev_postgres];
-        false -> [zev_sqlite]
-    end,
+    Backends = [zev_sqlite] ++ [zev_postgres || zev_pg_test:enabled()] ++
+        [zev_libsql || os:getenv("ZEV_TEST_LIBSQL_PORT") =/= false],
     [fun() -> database(A, Test) end
         || A <- Backends, Test <- [fun changed/2, fun pending/2, fun malformed/2, fun unrecognized/2]].
 
 database(zev_sqlite, Test) ->
     File = filename:join(os:getenv("TMPDIR", "/tmp"), binary:encode_hex(crypto:strong_rand_bytes(12))),
     try run(zev_sqlite, File, Test) after file:delete(File) end;
+database(zev_libsql, Test) ->
+    run(zev_libsql, zev_libsql_fixture:options(), Test);
 database(zev_postgres, Test) ->
     zev_pg_test:with_schema(fun(Options) -> run(zev_postgres, Options, Test) end).
 
@@ -27,6 +27,8 @@ run(A, Options, Test) ->
     after zev_store:close(S) end.
 
 exec(zev_sqlite, C, SQL) -> ok = esqlite3:exec(C, SQL);
+exec(zev_libsql, C, SQL) ->
+    {ok, []} = zev_libsql_hrana:standalone(C, SQL, []);
 exec(zev_postgres, C, SQL) -> ok = zev_postgres:command(C, SQL).
 
 changed(S, Exec) ->

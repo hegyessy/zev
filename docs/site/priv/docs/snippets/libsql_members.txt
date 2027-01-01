@@ -1,0 +1,16 @@
+Options = #{url => list_to_binary(os:getenv("LIBSQL_URL")),
+            token_env => "LIBSQL_TOKEN"},
+{ok, Store} = zev_store:open(zev_libsql, Options, [your_app_member]),
+try
+    {ok, [{create, members}]} = zev_store:plan(Store),
+    ok = zev_store:migrate(Store),
+    {ok, Ada} = zev_store:create(Store, your_app_member, #{name => ~"Ada"}),
+    {ok, Updated} = zev_store:transaction(Store, fun(Tx) ->
+        zev_store:update(Tx, Ada, #{name => ~"Ada Lee"})
+    end),
+    {error, conflict} = zev_store:update(Store, Ada, #{name => ~"Old draft"}),
+    {ok, [Updated]} = zev_store:all(Store, your_app_member),
+    maps:get(name, Updated)
+after
+    zev_store:close(Store)
+end.

@@ -1,0 +1,60 @@
+#!/bin/sh
+# From the repository root, with Apple container running and OTP 28 on PATH.
+set -eu
+umask 077
+image=ghcr.io/tursodatabase/libsql-server:v0.24.33@sha256:f8ca0134cdded747793888e48591aece07647d9d598d3ac229aabfa93159ca88
+container image pull --arch arm64 "$image"
+dir=$(mktemp -d "${TMPDIR:-/tmp}/zev-libsql-XXXXXXXX")
+name=$(basename "$dir" | tr '[:upper:]' '[:lower:]')
+cleanup() {
+    rm -rf -- "$dir"
+    if [ -n "${started:-}" ]; then container delete --force "$name"; fi
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+
+# Choose both loopback ports while the listeners are alive. The container
+# must successfully bind both after the VM exits. Never print the tokens.
+erl -noshell -eval '
+    Port = fun() ->
+        {ok, S} = gen_tcp:listen(0, [{ip, {127,0,0,1}}]),
+        {ok, P} = inet:port(S), P
+    end,
+    Enc = fun(B) -> base64:encode(iolist_to_binary(B), #{mode => urlsafe, padding => false}) end,
+    {Pub, Priv} = crypto:generate_key(eddsa, ed25519),
+    Header = Enc(json:encode(#{alg => ~"EdDSA", typ => ~"JWT"})),
+    Claims = Enc(json:encode(#{exp => erlang:system_time(second) + 1800})),
+    Body = <<Header/binary, ".", Claims/binary>>,
+    Sig = Enc(crypto:sign(eddsa, none, Body, [Priv, ed25519])),
+    io:format("~B ~B ~s ~s.~s ~s~n",
+        [Port(), Port(), Enc(Pub), Body, Sig, Enc(crypto:strong_rand_bytes(32))]),
+    halt().' >"$dir/settings"
+read -r ZEV_TEST_LIBSQL_PORT ZEV_TEST_LIBSQL_ADMIN_PORT public ZEV_TEST_LIBSQL_TOKEN ZEV_TEST_LIBSQL_ADMIN <"$dir/settings"
+printf 'SQLD_AUTH_JWT_KEY=%s\nLIBSQL_ADMIN_AUTH_KEY=%s\n' "$public" "$ZEV_TEST_LIBSQL_ADMIN" >"$dir/server.env"
+container run --arch arm64 --detach --name "$name" --cpus 2 --memory 1G \
+    --publish "127.0.0.1:$ZEV_TEST_LIBSQL_PORT:8080" \
+    --publish "127.0.0.1:$ZEV_TEST_LIBSQL_ADMIN_PORT:8081" \
+    --env-file "$dir/server.env" --entrypoint /bin/sqld "$image" \
+    --http-listen-addr 0.0.0.0:8080 --admin-listen-addr 0.0.0.0:8081 \
+    --enable-namespaces --disable-default-namespace
+started=yes
+export ERL_CRASH_DUMP="$dir/erl_crash.dump"
+curl -fsS --retry 15 --retry-connrefused --retry-delay 1 --max-time 3 \
+    "http://127.0.0.1:$ZEV_TEST_LIBSQL_PORT/version"
+export ZEV_TEST_LIBSQL_PORT ZEV_TEST_LIBSQL_ADMIN_PORT ZEV_TEST_LIBSQL_TOKEN ZEV_TEST_LIBSQL_ADMIN
+export ZEV_TAILWIND_SKIP=1
+rebar3 eunit --dir apps/zev_libsql/test,apps/zev_sqlite/test
+
+# Execute the displayed guide against another empty namespace.
+snippets=docs/site/priv/docs/snippets
+cp "$snippets/database_setup_member.txt" "$dir/your_app_member.erl"
+erlc -pa _build/test/lib/zev_store/ebin -o "$dir" "$dir/your_app_member.erl"
+erl -noshell -pa "$dir" _build/test/lib/*/ebin _build/test/lib/zev_libsql/test -eval '
+    #{url := URL} = zev_libsql_fixture:options(),
+    true = os:putenv("LIBSQL_URL", binary_to_list(URL)),
+    true = os:putenv("LIBSQL_TOKEN", os:getenv("ZEV_TEST_LIBSQL_TOKEN")),
+    {ok, Text} = file:read_file("docs/site/priv/docs/snippets/libsql_members.txt"),
+    {ok, Tokens, _} = erl_scan:string(unicode:characters_to_list(Text)),
+    {ok, Exprs} = erl_parse:parse_exprs(Tokens),
+    {value, ~"Ada Lee", _} = erl_eval:exprs(Exprs, erl_eval:new_bindings()),
+    io:format("libSQL member guide passed.~n"), halt().'
