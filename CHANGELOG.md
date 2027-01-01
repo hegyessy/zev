@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Save a [Firestore document](docs/site/priv/views/docs/adapters.md#firestore)
+- Save a [Firestore document](docs/site/priv/views/docs/adapters.md)
   only if nobody else has edited it. The optional `zev_firestore` client
   returns a conflict when the saved revision has changed.
 
