@@ -2,8 +2,9 @@
 -moduledoc """
 PostgreSQL storage for `zev_store`. Pass `#{connection => Options, schema => Name}`
 to `zev_store:open/3`. Options is an application-owned epgsql connection map
-including host, username and database. The application chooses transport and
-authentication. Name is a lowercase binary naming an existing, dedicated
+including host, username and database. TCP connections require `ssl => required`
+and `{verify, verify_peer}` in `ssl_opts`. Supply the trusted CA and server
+name as in the PostgreSQL guide. Local Unix sockets need no TLS. Name is a lowercase binary naming an existing, dedicated
 schema in a UTF-8 database. Migration requires permission to create tables.
 
 Dates use native dates. UTC timestamps use `timestamptz` constrained to whole seconds.
@@ -14,8 +15,13 @@ A failed schema operation returns its original error even if rollback
 fails. In that case the adapter closes the session. Reopen the store
 and inspect its plan before retrying.
 
-Ordinary and snapshot reads can share prepared statements for the lifetime
-of the session. The adapter sets `plan_cache_mode` to `force_custom_plan` so
+A 500 ms lock timeout and a 5000 ms statement timeout apply to migrations
+as well as regular work. Set `statement_timeout_ms` alongside `schema`
+on a dedicated offline connection for longer index builds (1..2147483647).
+Invalid adapter options return `{error, {invalid_option, postgres, Key, Reason}}`.
+
+Ordinary and snapshot reads can share up to 16 prepared statements per
+session in arrival order. Other queries still execute without caching. The adapter sets `plan_cache_mode` to `force_custom_plan` so
 PostgreSQL plans for the current values, including the size of an `in` list.
 This setting also applies to functions called through native SQL.
 """.
@@ -29,35 +35,63 @@ This setting also applies to functions called through native SQL.
 supports_scope() -> true.
 
 -doc false.
-open({temporary, #{host := _, username := _, database := _} = Options}) ->
-    connect(Options, temporary);
-open(#{schema := <<"pg_", _/binary>>}) -> {error, invalid_schema};
-open(#{connection := #{host := _, username := _, database := _} = Options,
-       schema := Schema} = Config)
-        when is_binary(Schema), byte_size(Schema) =< 63, map_size(Config) =:= 2 ->
-    case re:run(Schema, ~S"^[a-z][a-z0-9_]*\z", [{capture, none}]) of
-        match -> connect(Options, Schema);
-        nomatch -> {error, invalid_schema}
+open({temporary, Options}) -> connection(Options, temporary, 5000);
+open(Config) when is_map(Config) ->
+    case lists:sort(maps:keys(maps:without([connection, schema, statement_timeout_ms], Config))) of
+        [] -> configure(Config);
+        [Key | _] when is_atom(Key) -> invalid(Key, unknown_key);
+        _ -> invalid(options, expected_atom_keys)
     end;
-open(_) -> {error, invalid_options}.
+open(_) -> invalid(options, expected_map).
 
-connect(Options, Schema) ->
+configure(#{schema := <<"pg_", _/binary>>}) -> {error, invalid_schema};
+configure(#{schema := Schema} = Config) when is_binary(Schema), byte_size(Schema) =< 63 ->
+    Timeout = maps:get(statement_timeout_ms, Config, 5000),
+    case re:run(Schema, ~B/^[a-z][a-z0-9_]*\z/, [{capture, none}]) of
+        nomatch -> {error, invalid_schema};
+        match when is_integer(Timeout), Timeout > 0, Timeout =< 2147483647 ->
+            connection(maps:get(connection, Config, undefined), Schema, Timeout);
+        match -> invalid(statement_timeout_ms, expected_milliseconds)
+    end;
+configure(#{schema := _}) -> {error, invalid_schema};
+configure(_) -> invalid(schema, required).
+
+connection(#{host := Host, username := _, database := _} = Options, Schema, Timeout) ->
+    case Host of
+        {local, _} -> connect(Options, Schema, Timeout);
+        _ ->
+            TLS = maps:get(ssl_opts, Options, []),
+            case maps:get(ssl, Options, false) of
+                required ->
+                    case is_list(TLS) andalso proplists:get_all_values(verify, TLS) =:= [verify_peer] of
+                        true -> connect(Options, Schema, Timeout);
+                        false -> invalid(ssl_opts, verify_peer_required)
+                    end;
+                _ -> invalid(ssl, required)
+            end
+    end;
+connection(_, _, _) -> invalid(connection, expected_host_username_database).
+
+invalid(Key, Reason) -> {error, {invalid_option, postgres, Key, Reason}}.
+
+connect(Options, Schema, Timeout) ->
     try epgsql:connect(Options#{codecs => [], nulls => [null]}) of
         {ok, C} ->
             maybe
                 ok ?= search_path(C, Schema),
-                {ok, [{Name, IsTemp, ~"UTF8", true}]} ?= query(C, ~"""
+                {ok, [{Name, IsTemp, Encoding, Writable}]} ?= query(C, ~"""
                     SELECT current_schema()::text,
                            current_schema()::regnamespace::oid = pg_my_temp_schema(),
                            current_setting('server_encoding'),
                            current_setting('session_replication_role') <> 'replica'
                     """, []),
+                ok ?= server(Encoding, Writable),
                 true ?= case Schema of
                     temporary -> IsTemp;
                     _ -> Name =:= Schema
                 end,
                 ok ?= commands(C, ["SET lock_timeout TO '500ms'",
-                                   "SET statement_timeout TO '5s'",
+                                   ["SET statement_timeout TO ", integer_to_list(Timeout)],
                                    "SET TIME ZONE 'UTC'",
                                    "SET DateStyle TO 'ISO, YMD'",
                                    "SET plan_cache_mode TO force_custom_plan"]),
@@ -70,6 +104,10 @@ connect(Options, Schema) ->
         {error, _} -> {error, unavailable}
     catch exit:_ -> {error, unavailable}
     end.
+
+server(~"UTF8", true) -> ok;
+server(~"UTF8", false) -> {error, replica_session};
+server(_, _) -> {error, unsupported_server_encoding}.
 
 %% Test migrations use the same DDL, confined to this session.
 search_path(C, temporary) -> command(C, "SET search_path TO pg_temp");

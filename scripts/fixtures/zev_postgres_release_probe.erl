@@ -37,10 +37,13 @@ prepare() ->
     WrongCA = lists:keyreplace(cacertfile, 1, TLS, {cacertfile, os:getenv("ZEV_PG_WRONG_CA")}),
     Untrusted = Database#{connection := Connection#{ssl_opts := WrongCA}},
     {error, unavailable} = zev_store:open(zev_postgres, Untrusted, Models),
-    {ok, S} = zev_store:open(zev_postgres, Database, Models),
+    {ok, S} = zev_store:open(zev_postgres, Database#{statement_timeout_ms => 120000}, Models),
     try
         {ok, [{create, members}]} = zev_store:plan(S),
-        ok = zev_store:migrate(S)
+        ok = zev_store:migrate(S),
+        {ok, [{~"2min"}]} = zev_store:transaction(S, fun(Tx) ->
+            zev_sql:select(Tx, ~"SELECT current_setting('statement_timeout')", [])
+        end)
     after zev_store:close(S) end.
 
 ready(N) when N > 0 ->
