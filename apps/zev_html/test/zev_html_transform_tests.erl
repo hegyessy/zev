@@ -285,3 +285,13 @@ compile_source(Content, Options) ->
 
 temp_dir() -> case os:getenv("TMPDIR") of false -> "/tmp"; Dir -> Dir end.
 html(Tree) -> iolist_to_binary(zev_html:render(Tree)).
+
+compiler_hints_test() ->
+    lists:foreach(fun({Reason, Guidance}) ->
+        Text = unicode:characters_to_binary(zev_html_transform:format_error(Reason)),
+        ?assertNotEqual(nomatch, binary:match(Text, Guidance))
+    end, [{discarded_html, ~"[First, Second]"}, {expected_attributes, ~"attribute map"},
+          {implicit_charlist, ~"zev_html:text/1"}, {map_child, ~"children"},
+          {invalid_child, ~"text"}, {invalid_attribute_name, ~"ASCII letter"},
+          {duplicate_attribute, ~"case-insensitive"}, {invalid_boolean_attribute, ~"undefined"},
+          {invalid_attribute_value, ~"true or false"}, {{text_only, ~"title"}, ~"<title>"}]).

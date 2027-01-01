@@ -328,3 +328,14 @@ html(Tree) -> iolist_to_binary(zev_html:render(Tree)).
 raw_tags() -> [~"script", ~"style", ~"iframe", ~"noembed", ~"noframes", ~"xmp"].
 upper(Binary) -> << <<(case C of N when N >= $a, N =< $z -> N - 32; _ -> C end)>>
                     || <<C>> <= Binary >>.
+
+boolean_attribute_serialization_test() ->
+    Names = [allowfullscreen, async, autofocus, autoplay, checked, controls, default,
+        defer, disabled, formnovalidate, inert, ismap, itemscope, loop, multiple, muted,
+        nomodule, novalidate, open, playsinline, readonly, required, reversed, selected],
+    lists:foreach(fun(Name) ->
+        Attr = atom_to_binary(Name),
+        ?assertEqual(<<"<div ", Attr/binary, "></div>">>,
+            html(zev_html:element('div', #{Name => true}, []))),
+        ?assertEqual(~"<div></div>", html(zev_html:element('div', #{Name => false}, [])))
+    end, Names).

@@ -95,3 +95,18 @@ document_requires_layout_free_response_test() ->
         zev_test:body(zev:html(#{}, Doc))),
     ?assertError({invalid_html, nested_document, _}, zev:fragment(Doc)),
     ?assertError({invalid_html, nested_document, _}, zev:html(#{view => views()}, Doc)).
+
+escape_contexts_test() ->
+    lists:foreach(fun({Input, Text, Attr, Quoted}) ->
+        Tree = zev_html:element(p, #{title => Input}, Input),
+        ?assertEqual(<<"<p title=\"", Attr/binary, "\">", Text/binary, "</p>">>,
+            iolist_to_binary(zev_html:render(Tree))),
+        ?assertEqual(Quoted, zev_view:escape(Input)),
+        ?assertEqual(<<"<a href='", Quoted/binary, "'>link</a>">>,
+            zev_static_html:map_links(~"<a href='x'>link</a>", fun(~"x") -> Input end))
+    end, [
+        {~"&<>", ~"&amp;&lt;&gt;", ~"&amp;&lt;&gt;", ~"&amp;&lt;&gt;"},
+        {~"\"'", ~"\"'", ~"&quot;'", ~"&quot;&#39;"},
+        {<<0>>, ~"�", ~"�", <<0>>},
+        {~"café", ~"café", ~"café", ~"café"}
+    ]).
