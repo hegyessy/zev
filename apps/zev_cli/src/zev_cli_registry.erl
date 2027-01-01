@@ -3,12 +3,26 @@
 -module(zev_cli_registry).
 -moduledoc false.
 -compile(warn_missing_doc).
--export([tags/1, tags/2, configured/1, decode/3]).
+-export([published/2, tags/1, tags/2, configured/1, decode/3]).
 
 -define(WIRE_LIMIT, 2 * 1024 * 1024).
 -define(INFLATED_LIMIT, 8 * 1024 * 1024).
 
-%% Every Ze'ev package shares one version, so the main package lists them all.
+%% A version works only when every package the app uses was published with it.
+published(Repository, Deps) ->
+    Found = [{Name, tags(Repository, Name)} || #{name := Name} <- Deps],
+    case [atom_to_list(Name) || {Name, []} <- Found] of
+        [] -> ok;
+        Missing -> fail(["These packages have no active registry releases: ", lists:join(", ", Missing),
+            ". They may be renamed or unreleased. Update or remove them in rebar.config, then retry."])
+    end,
+    [{_, First} | Rest] = Found,
+    case [Tag || Tag <- First, lists:all(fun({_, Tags}) -> lists:member(Tag, Tags) end, Rest)] of
+        [] -> fail("No single release contains every Ze'ev package this app uses. Check the release notes for renamed packages.");
+        Tags -> Tags
+    end.
+
+%% List active releases of the main package.
 tags(Config) ->
     case tags(Config, zev) of
         [] -> fail("The package registry has no Ze'ev releases. Check repo_url in rebar.config.");
@@ -179,7 +193,7 @@ versions(Body, Key, Name) ->
     try
         Package = fields(Payload),
         {values(2, Package), values(3, Package),
-            [Version || Release <- values(1, Package), Version <- values(1, fields(Release))]}
+            [Version || Release <- values(1, Package), Version <- active_version(fields(Release))]}
     of
         {[Name], [~"zev"], Versions} -> Versions;
         _ -> fail("The package registry answered with the signed index of another package or repository. Check repo_url in rebar.config. Nothing was changed.")
@@ -227,6 +241,13 @@ envelope(<<18, Data/binary>>) ->
     {Signature, <<10, Rest/binary>>} = field(2, Data),
     {Payload, <<>>} = field(2, Rest),
     {Payload, Signature}.
+
+%% Hex Release.retired is optional field 4. Any retirement reason excludes it.
+active_version(Release) ->
+    case {values(1, Release), values(4, Release)} of
+        {[Version], []} when is_binary(Version) -> [Version];
+        {[_], [_]} -> []
+    end.
 
 values(Number, Fields) -> [V || {N, V} <- Fields, N =:= Number].
 

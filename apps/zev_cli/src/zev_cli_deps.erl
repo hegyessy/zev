@@ -59,6 +59,7 @@ inspect(Root, Overrides, Policy) ->
         {ok, Config} ->
             try
                 false = proplists:is_defined(project_app_dirs, Config),
+                check_profiles(Config),
                 Deps = [pin(D, Policy) || D <- proplists:get_value(deps, Config, []), framework_dep(D)],
                 case Deps of [] -> throw("No direct Ze'ev dependencies found. Add release dependencies first."); _ -> ok end,
                 Names = [maps:get(name, D) || D <- Deps],
@@ -75,11 +76,27 @@ inspect(Root, Overrides, Policy) ->
                 error:Why -> {error, lists:flatten(io_lib:format("Invalid dependency configuration: ~p", [Why]))}
             end
     end.
+%% Rewriting only the top-level pins would silently leave conflicting versions.
+check_profiles(Config) ->
+    case [D || {profiles, Profiles} <- Config, {_, Options} <- Profiles,
+            {deps, Packages} <- Options, D <- Packages, framework_dep(D)] of
+        [] -> ok;
+        _ -> throw("Move Ze'ev dependencies from profiles to top-level deps before continuing.")
+    end.
+
 dep_name(D) when is_atom(D) -> D;
 dep_name(D) when is_tuple(D), tuple_size(D) > 0 -> element(1, D);
 dep_name(_) -> undefined.
-is_zev(Name) when is_atom(Name) -> Name =:= zev orelse lists:prefix("zev_", atom_to_list(Name));
-is_zev(_) -> false.
+%% Only packages shipped by this release belong to the coordinated upgrade.
+%% Other publishers may use the same prefix.
+is_zev(Name) ->
+    lists:member(Name, [
+        zev, zev_asset_manifest, zev_channels, zev_cli, zev_content, zev_cors, zev_csrf, zev_dev,
+        zev_env, zev_files, zev_firestore, zev_frontmatter, zev_html, zev_http, zev_libsql, zev_live,
+        zev_markdown, zev_mustache, zev_passkey, zev_postgres, zev_relay, zev_router, zev_session,
+        zev_session_mnesia, zev_session_redis, zev_sqlite, zev_static, zev_store, zev_supabase,
+        zev_supabase_web, zev_surrealdb, zev_tailwind, zev_tracker, zev_view, zev_web, zev_webauthn,
+        zev_websocket]).
 %% Framework packages are subdirectories of one repository. A Ze'ev-named
 %% package from another repository, such as zev_extra installed by its own tag,
 %% is an ordinary dependency that upgrades and optional setup leave alone.

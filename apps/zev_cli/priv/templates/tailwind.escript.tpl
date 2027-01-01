@@ -9,7 +9,7 @@ main([]) ->
             Path <- ["src/zev_tailwind.erl", "apps/zev_tailwind/src/zev_tailwind.erl"]])],
     case [P || P <- Sources, filelib:is_regular(P)] of
         [Source | _] ->
-            case compile:file(Source, [binary, report_errors, report_warnings, warnings_as_errors]) of
+            case compile:file(Source, [binary, report_errors, report_warnings]) of
                 {ok, zev_tailwind, Beam} ->
                     {module, zev_tailwind} = code:load_binary(zev_tailwind, Source, Beam),
                     try zev_tailwind:build(Root)

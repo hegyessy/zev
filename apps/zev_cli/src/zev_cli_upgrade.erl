@@ -14,8 +14,7 @@ run(#{root := Root, build_root := BuildRoot}, Options, Rebar) ->
         checkout_check(Root),
         Url = maps:get(url, hd(Deps)),
         Tags = case Url of
-            registry -> zev_cli_registry:tags(Config);
-            %% The registry lookup on the other branch has the same deadline.
+            registry -> zev_cli_registry:published(Config, Deps);
             _ -> remote_tags(Root, Url, 15000)
         end,
         Target = select(Tags, [maps:get(tag, D) || D <- Deps], maps:get(target, Options, undefined)),
@@ -86,7 +85,7 @@ select(Tags, Current, Explicit) ->
             T = case Explicit of "v" ++ _ -> Explicit; _ -> "v" ++ Explicit end,
             case lists:keymember(T, 1, Parsed) of
                 true -> T;
-                false -> fail(io_lib:format("Release ~s is not published. Choose a published vMAJOR.MINOR.PATCH[-PRE] release.", [T]))
+                false -> fail(io_lib:format("Release ~s is unavailable or retired. Choose an available vMAJOR.MINOR.PATCH[-PRE] release.", [T]))
             end
     end,
     {ok, TargetV} = zev_cli_deps:semver(Target),

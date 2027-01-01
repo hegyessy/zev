@@ -58,10 +58,16 @@ unsupported_dependencies_test() -> with_dir(fun(Root) ->
     ?assertMatch({error,_}, zev_cli_deps:inspect(Root))
 end).
 
+profile_packages_test() -> with_dir(fun(Root) ->
+    put_file(Root, "rebar.config", "{deps,[{zev,\"~> 0.10.0\"}]}.\n"
+        "{profiles,[{test,[{deps,[{zev_web,\"~> 0.10.0\"}]}]}]}.\n"),
+    ?assertMatch({error, "Move Ze'ev dependencies" ++ _}, zev_cli_deps:inspect(Root))
+end).
+
 registry_versions_test() -> with_dir(fun(Root) ->
     Base = ~"""
         %% Keep "~> 0.10.0" here.
-        {deps,[{zev, "~> 0.10.0"}, {other, "~> 0.10.0"},
+        {deps,[{zev, "~> 0.10.0"}, {zev_extra, "~> 0.10.0"},
             {zev_dev, "~> 0.10.0"}]}.
         """,
     put_file(Root,"rebar.config",Base),
@@ -71,7 +77,7 @@ registry_versions_test() -> with_dir(fun(Root) ->
     New = zev_cli_upgrade:rewrite(#{"rebar.config" => Base},Deps,"v0.11.0-rc.1"),
     ?assertEqual(~"""
         %% Keep "~> 0.10.0" here.
-        {deps,[{zev, "~> 0.11.0-rc.1"}, {other, "~> 0.10.0"},
+        {deps,[{zev, "~> 0.11.0-rc.1"}, {zev_extra, "~> 0.10.0"},
             {zev_dev, "~> 0.11.0-rc.1"}]}.
         """, maps:get("rebar.config",New)),
     [begin put_file(Root,"rebar.config",["{deps,[",D,"]}.\n"]),

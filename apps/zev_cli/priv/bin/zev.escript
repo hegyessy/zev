@@ -12,7 +12,7 @@ main(Args) ->
     %% Bootstrap only the CLI, so generators still work when app code will not compile.
     lists:foreach(fun(Module) ->
         File = filename:join([Package, "src", atom_to_list(Module) ++ ".erl"]),
-        case compile:file(File, [binary, report_errors, report_warnings, warnings_as_errors]) of
+        case compile:file(File, [binary, report_errors, report_warnings]) of
             {ok, Module, Beam} -> {module, Module} = code:load_binary(Module, File, Beam);
             _ -> halt(1)
         end

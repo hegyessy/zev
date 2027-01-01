@@ -223,6 +223,25 @@ route_path_ending_in_a_newline_test() -> with_project(fun(Root) ->
     ?assertEqual(ok, zev_cli_scaffold:route_path("/a.b-c/:id"))
 end).
 
+dispatch_test() -> with_project(fun(Root) ->
+    {ok, Cwd} = file:get_cwd(),
+    Path = os:getenv("PATH"),
+    Script = filename:join(Root, "rebar3"),
+    ok = file:write_file(Script, ~"#!/bin/sh\nprintf '%s\\n' \"$PORT\" \"$@\" > invoked\nexit 17\n"),
+    ok = file:change_mode(Script, 8#755),
+    try
+        ok = file:set_cwd(filename:join(Root, "src")),
+        true = os:putenv("PATH", Root ++ ":" ++ Path),
+        ?assertEqual(17, zev_cli:run(["server", "--port", "4321"], bundle())),
+        ?assertMatch(<<"4321\nshell\n--apps\nzev\n--eval\n", _/binary>>, read(Root, "invoked")),
+        ?assertEqual(17, zev_cli:run(["release"], bundle())),
+        ?assertMatch([_, ~"as", ~"prod", ~"release", <<>>], binary:split(read(Root, "invoked"), ~"\n", [global]))
+    after
+        ok = file:set_cwd(Cwd),
+        true = os:putenv("PATH", Path)
+    end
+end).
+
 new_project_and_preview_test() ->
     with_dir(fun(Dir) ->
         {Root, Plan} = zev_cli_scaffold:new(bundle(), Dir, "cli_example"),
