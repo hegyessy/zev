@@ -783,7 +783,7 @@ To check libSQL on Apple silicon, start Apple Container and run
 `scripts/test_libsql` from the framework root with OTP 28 and rebar3.
 It starts a pinned, authenticated sqld server on loopback, runs the store,
 pool, scope, inspection and drift tests in separate namespaces and checks
-the [member example](../site/priv/views/docs/adapters.md#libsql).
+the [member example](../site/priv/views/docs/adapters.md).
 The script deletes the disposable server when it exits. No hosted account
 or external database credentials are needed.
 
