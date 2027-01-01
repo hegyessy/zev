@@ -1,5 +1,6 @@
 #!/usr/bin/env escript
 -mode(compile).
+-include("board_pg.hrl").
 main([Action, Dir, Name]) ->
     match = re:run(Name, ~S"^board_[a-f0-9]{32}\z", [{capture, none}]),
     ok = code:add_pathsa(filelib:wildcard("_build/default/lib/*/ebin")),
@@ -18,8 +19,7 @@ main([Action, Dir, Name]) ->
 
 postgres(Action, Dir, Name) ->
     {ok, _} = application:ensure_all_started(zev_postgres),
-    Conn = #{host => "127.0.0.1", port => list_to_integer(os:getenv("BOARD_TEST_PG_PORT")),
-        username => "postgres", password => os:getenv("BOARD_TEST_PG_PASSWORD"), database => "postgres"},
+    Conn = board_connection(os:getenv("BOARD_TEST_PG_PORT")),
     {ok, C} = epgsql:connect(Conn),
     try
         case Action of

@@ -1,4 +1,5 @@
 -module(board_store_tests).
+-include("board_pg.hrl").
 -include_lib("eunit/include/eunit.hrl").
 
 check(Adapter, Database) ->
@@ -62,9 +63,8 @@ postgres_test_() ->
         Port ->
             {timeout, 20, fun() ->
                 {ok, _} = application:ensure_all_started(zev_postgres),
-                Conn = #{host => "127.0.0.1", port => list_to_integer(Port),
-                    username => "postgres", password => os:getenv("BOARD_TEST_PG_PASSWORD"),
-                    database => "postgres"},
+                Conn = board_connection(Port),
+                check_untrusted(Conn),
                 {ok, C} = epgsql:connect(Conn),
                 Name = <<"board_", (binary:encode_hex(crypto:strong_rand_bytes(8), lowercase))/binary>>,
                 {ok, [], []} = epgsql:squery(C, [~"CREATE SCHEMA ", Name]),
@@ -74,4 +74,22 @@ postgres_test_() ->
                     epgsql:close(C)
                 end
             end}
+    end.
+
+check_untrusted(#{ssl_opts := Options} = Conn) ->
+    case os:getenv("BOARD_TEST_PG_WRONG_CA") of
+        false -> ok;
+        Path ->
+            Wrong = lists:keyreplace(cacertfile, 1, Options, {cacertfile, Path}),
+            %% epgsql links the caller to its connection process. Isolate
+            %% the expected TLS shutdown from the rest of the store test.
+            {Pid, Ref} = spawn_monitor(fun() ->
+                process_flag(trap_exit, true),
+                {error, {ssl_negotiation_failed, {tls_alert, {unknown_ca, _}}}} =
+                    epgsql:connect(Conn#{ssl_opts := Wrong, password := "unused"})
+            end),
+            receive
+                {'DOWN', Ref, process, Pid, Why} -> ?assertEqual(normal, Why)
+            after 5000 -> error(tls_check_timeout)
+            end
     end.
