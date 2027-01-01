@@ -197,6 +197,31 @@ fixture_preserves_memory_limits_test() ->
         ?assertEqual(503, maps:get(status, Second))
     end).
 
+%% A test client sends what a browser would, so a configured default port
+%% neither hides a 403 from the tests nor causes one.
+default_port_origin_test() ->
+    dependencies(),
+    ?assertEqual(~"https://app.test", zev_test:origin(zev_test:new(fun(_) -> ok end, ~"https://app.test:443"))),
+    ?assertEqual(~"http://localhost", zev_test:origin(zev_test:new(fun(_) -> ok end, ~"http://localhost:80"))),
+    ?assertEqual(~"https://app.test:8443", zev_test:origin(zev_test:new(fun(_) -> ok end, ~"https://app.test:8443"))),
+    Settings = #{sessions => #{origin => ~"https://app.test:443", namespace => ~"client_test"}},
+    zev_test:with_app(zev_test_client_app, Settings, fun(Client0) ->
+        ?assertEqual(~"https://app.test", zev_test:origin(Client0)),
+        {First, Client} = zev_test:get(Client0, ~"/preferences"),
+        Form = zev_test:form(First, ~"/preferences"),
+        {Saved, _} = zev_test:submit(Client, Form, #{~"name" => ~"Ada"}),
+        ?assertEqual(303, maps:get(status, Saved)),
+        Post = fun(Origin) ->
+            {Response, _} = zev_test:request(Client, post, ~"/preferences", #{
+                headers => #{~"origin" => Origin, ~"content-type" => ~"application/x-www-form-urlencoded"},
+                body => iolist_to_binary(uri_string:compose_query(maps:to_list((maps:get(fields, Form))#{~"name" => ~"Ada"})))}),
+            maps:get(status, Response)
+        end,
+        ?assertEqual(303, Post(~"https://app.test")),
+        ?assertEqual(403, Post(~"https://app.test:443")),
+        ?assertEqual(403, Post(~"https://app.test:8443"))
+    end).
+
 fixture_rejects_registered_memory_store_test() ->
     Settings = #{sessions => #{origin => ~"https://app.test",
         memory => #{name => zev_test_forbidden_store}}},

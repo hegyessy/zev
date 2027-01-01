@@ -58,7 +58,7 @@ Records saved in a database survive ordinary restarts. Browser [sessions](/docs/
 <li>If the terminal requests a restart, stop with <code>q().</code> and run <code>zev server</code> again.</li>
 </ol>
 
-Failed compilation or resource updates keep the last working version. If compilation succeeds but the app cannot start, pages may be unavailable. Fix the error and save to retry.
+Failed compilation or resource updates keep the last working version. A build that runs for more than three minutes is stopped and reported as timed out. If compilation succeeds but the app cannot start, pages may be unavailable. Fix the error and save to retry.
 
 ## Testing & troubleshooting {#testing}
 

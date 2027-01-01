@@ -253,9 +253,15 @@ descendants must be real directories/regular files, without symlinks or special
 files. Ancestors are trusted; the tree must remain unchanged during verification.
 Serving adapters must also verify bytes actually loaded into snapshots.
 
+This is an integrity check, so a file the manifest does not list fails it with
+`{unexpected_file, RelativePath}`. Hidden files count: a `.DS_Store` that macOS
+Finder leaves behind, or a `.git` directory, must be removed before verifying.
+The first unexpected file ends the check; a listed file that is absent is
+`inventory_mismatch`.
+
 Raises `{invalid_asset_manifest, Reason}`. Reasons include `inventory_mismatch`,
 `{not_directory, Path}`, `{unsupported_file, RelativePath}`,
-`{invalid_path, RelativePath}`, `{size_mismatch, RelativePath}`,
+`{unexpected_file, RelativePath}`, `{size_mismatch, RelativePath}`,
 `{hash_mismatch, RelativePath}`, `{file_error, Path, FileReason}`.
 """.
 -spec verify(manifest(), file:filename_all()) -> ok.
@@ -263,7 +269,7 @@ verify(Manifest, Directory) ->
     Index = files(Manifest),
     Root = filename:absname(Directory),
     regular_directory(Root),
-    Found = inventory(Root, <<>>),
+    Found = inventory(Root, <<>>, Index),
     require(lists:sort(Found) =:= lists:sort(maps:keys(Index)), inventory_mismatch),
     maps:foreach(fun(Path, #{sha256 := Expected, bytes := Size}) ->
         Full = filename:join(Root, Path),
@@ -283,7 +289,10 @@ regular_directory(Path) ->
         {error, Reason} -> invalid({file_error, Path, Reason})
     end.
 
-inventory(Root, Parent) ->
+%% The first entry the manifest does not list ends the walk, before the rest of
+%% a tree far larger than the manifest is examined. A manifest cannot list a
+%% hidden name, which makes `.DS_Store` or `.git` unexpected like any other.
+inventory(Root, Parent, Index) ->
     Directory = filename:join(Root, Parent),
     case file:list_dir_all(Directory) of
         {ok, Names} -> lists:flatmap(fun(RawName) ->
@@ -292,11 +301,14 @@ inventory(Root, Parent) ->
                 N -> unicode:characters_to_binary(N)
             end,
             Path = case Parent of <<>> -> Name; _ -> <<Parent/binary, "/", Name/binary>> end,
-            require(safe_path(Path), {invalid_path, Path}),
             Full = filename:join(Root, Path),
             case file:read_link_info(Full) of
-                {ok, #file_info{type = regular}} -> [Path];
-                {ok, #file_info{type = directory}} -> inventory(Root, Path);
+                {ok, #file_info{type = regular}} ->
+                    require(maps:is_key(Path, Index), {unexpected_file, Path}),
+                    [Path];
+                {ok, #file_info{type = directory}} ->
+                    require(safe_path(Path), {unexpected_file, Path}),
+                    inventory(Root, Path, Index);
                 {ok, _} -> invalid({unsupported_file, Path});
                 {error, Reason} -> invalid({file_error, Path, Reason})
             end

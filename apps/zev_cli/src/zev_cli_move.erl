@@ -3,6 +3,7 @@
 -module(zev_cli_move).
 -moduledoc false.
 -compile(warn_missing_doc).
+-include_lib("kernel/include/file.hrl").
 -export([run/4, plan/5]).
 
 run(#{root := Root, build_root := BuildRoot}, Bundle, Options, Rebar) ->
@@ -17,6 +18,7 @@ run(#{root := Root, build_root := BuildRoot}, Bundle, Options, Rebar) ->
                 Entry = zev_cli_files:read(filename:join(Bundle, "priv/templates/registry.config.tpl")),
                 %% Refusals decided by the app's own files come before the first request.
                 Addition = addition(Config, Entry),
+                _ = launchers(Root),
                 Repository = repository(Config, Entry),
                 Target = zev_cli_upgrade:select(published(Repository, Deps),
                     [Tag || #{revision := {tag, Tag}} <- Deps], maps:get(target, Options, undefined)),
@@ -55,10 +57,7 @@ published(Repository, Deps) ->
 
 -doc false.
 plan(Root, Bundle, Deps, Target, Addition) ->
-    Launchers = [{Path, zev_cli_files:read(filename:join(Bundle, Source))} || {Path, Source} <- [
-        {"bin/zev.escript", "priv/bin/zev.escript"},
-        {"bin/tailwind", "priv/templates/tailwind.escript.tpl"}],
-        filelib:is_regular(filename:join(Root, Path))],
+    Launchers = [{Path, zev_cli_files:read(filename:join(Bundle, Source))} || {Path, Source} <- launchers(Root)],
     Original = zev_cli_upgrade:snapshot(Root, [Path || {Path, _} <- Launchers]),
     Rewritten = zev_cli_upgrade:replace(Original, Deps, fun(#{name := Name}) ->
         {Name, Requirement} = zev_cli_deps:dependency(Name, registry, {tag, Target}),
@@ -71,6 +70,24 @@ plan(Root, Bundle, Deps, Target, Addition) ->
             [{N, registry, Target} || #{name := N} <- Deps] of
         true -> {Original, Planned};
         false -> fail("The config script computes or overrides Ze'ev dependencies dynamically. Use literal dependencies before moving.")
+    end.
+
+%% Only the launchers the app already has are replaced.
+launchers(Root) ->
+    [Launcher || {Path, _} = Launcher <- [
+        {"bin/zev.escript", "priv/bin/zev.escript"},
+        {"bin/tailwind", "priv/templates/tailwind.escript.tpl"}],
+        kind(Root, "bin") =:= directory, kind(Root, Path) =:= regular].
+
+%% Like the generators, never write through a link: its target may be a file
+%% outside the app, which the printed plan would not name.
+kind(Root, Path) ->
+    case file:read_link_info(filename:join(Root, Path)) of
+        {ok, #file_info{type = symlink}} ->
+            fail([Path, " is a symbolic link. zev registry replaces the app's launchers and does not write "
+                "through links. Replace the link with a copy of its target, then retry."]);
+        {ok, #file_info{type = Type}} -> Type;
+        {error, _} -> missing
     end.
 
 show(Deps, Target, Original, Planned) ->

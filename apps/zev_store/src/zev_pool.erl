@@ -219,16 +219,19 @@ handle_call(Request, From, #pool{slots = Slots, failure = Reason} = S) ->
         {_, 0, _} -> {reply, {error, Reason}, S};
         {status, _, _} ->
             {reply, {ok, #{idle => length(Idle), borrowed => Active - length(Idle)}}, S};
-        {{wait, Until}, _, _} -> wait_for_store(From, Until, Idle, S);
-        {{borrow, _}, _, []} -> {reply, {error, busy}, S};
-        {{borrow, Until}, _, [Pid | _]} ->
+        {{wait, Until}, _, _} when is_integer(Until) -> wait_for_store(From, Until, Idle, S);
+        {{borrow, Until}, _, []} when is_integer(Until) -> {reply, {error, busy}, S};
+        {{borrow, Until}, _, [Pid | _]} when is_integer(Until) ->
             case now_ms() < Until of
                 false -> {reply, {error, unavailable}, S};
                 true ->
                     Ref = monitor(process, element(1, From)),
                     gen_server:cast(Pid, {borrow, From, Ref}),
                     {noreply, lease(Pid, Ref, S)}
-            end
+            end;
+        %% Anything else is a caller's mistake. Refuse it and keep serving:
+        %% a crash here would take every connection with it.
+        _ -> {reply, {error, invalid_request}, S}
     end.
 
 active(Slots) ->

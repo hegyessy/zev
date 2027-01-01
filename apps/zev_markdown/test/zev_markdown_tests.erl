@@ -42,6 +42,45 @@ unsafe_urls_test_() ->
         <<"<javascript:alert(1)>">>
     ]].
 
+%% CommonMark keeps a % that starts no escape as text. One literal percent
+%% sign in a destination must not fail the document or the collection.
+stray_percent_in_destination_test() ->
+    Html = fun(Source) -> string:trim(maps:get(html, compile(Source)), trailing, "\n") end,
+    ?assertEqual(~B'<p><a href="/sale?label=50%25&amp;ref=1" title="50% off">Sale</a></p>',
+        Html(~B'[Sale](/sale?label=50%&ref=1 "50% off")')),
+    ?assertEqual(~B'<p><a href="/a%25zz">x</a></p>', Html(~"[x](/a%zz)")),
+    ?assertEqual(~B'<p><img src="/chart%25zz.png" alt="Chart" /></p>', Html(~"![Chart](/chart%zz.png)")),
+    ?assertEqual(~B'<p><a href="/a%25zz">x</a></p>', Html(~"[x][ref]\n\n[ref]: /a%zz\n")),
+    ?assertEqual(~B'<p><a href="/a%25zz">x</a></p>', Html(~"[x](/a&percnt;zz)")),
+    contains(Html(~"<https://example.com/50%off>"), ~B'href="https://example.com/50%25off"'),
+    %% Escapes beside the stray % keep their meaning and are written once.
+    ?assertEqual(~B'<p><a href="/a%20b/caf%C3%A9?q=%25zz#c%25">x</a></p>',
+        Html(~"[x](/a%20b/caf%C3%A9?q=%zz#c%)")),
+    ?assertEqual(Html(~"[x](/a%20b)"), binary:replace(Html(~"[x](/a%20b%zz)"), ~"%25zz", <<>>)),
+    %% The scheme check still reads the decoded destination.
+    [?assertError(unsafe_markdown_url, compile(Source)) || Source <- [
+        ~"[x](javascript:alert%zz)", ~"[x](%6aavascript:alert%zz)", ~"[x](java%0Ascript:alert%zz)"]],
+    with_directory(fun(Dir) ->
+        ok = file:write_file(filename:join(Dir, "sale.md"), ~"# Sale\n\n[Sale](/sale?label=50%off)\n"),
+        Prepared = zev_markdown:prepare(Dir, #{}),
+        contains(zev_markdown:render(~"sale", #{}, Prepared), ~B'href="/sale?label=50%25off"')
+    end).
+
+%% Mork writes destinations as UTF-8 text and cannot keep other escaped bytes.
+undecodable_destination_test() ->
+    ?assertError({invalid_markdown_url, ~"/caf%E9"}, compile(~"[Menu](/caf%E9)")),
+    ?assertError({invalid_markdown_url, ~"https://example.com/%FF"}, compile(~"<https://example.com/%FF>")),
+    ?assertError({invalid_markdown_url, ~"/a%C3%zz"}, compile(~"[x](/a%C3%zz)")),
+    Long = <<"/", (binary:copy(~"é", 200))/binary, "%FF">>,
+    Start = <<"/", (binary:copy(~"é", 79))/binary>>,
+    ?assertError({invalid_markdown_url, Start}, compile(<<"[x](", Long/binary, ")">>)),
+    with_directory(fun(Dir) ->
+        File = filename:join(Dir, "menu.md"),
+        ok = file:write_file(File, ~"# Menu\n\n[Menu](/caf%E9)\n"),
+        ?assertError({markdown_load_failed, ~"menu", File, {error, {invalid_markdown_url, ~"/caf%E9"}}},
+            zev_markdown:prepare(Dir, #{}))
+    end).
+
 attribute_entities_test() ->
     Html = maps:get(html, compile(~"""
         [link](https://example.com "&QUOT; onmouseover=&QUOT;bad")
@@ -200,6 +239,44 @@ worker_deadline_test_() -> {timeout, 10, fun() ->
     receive {started, Pid} -> ?assertNot(is_process_alive(Pid))
     after 100 -> error(no_worker) end
 end}.
+
+%% A caller that is killed while a document compiles must not leave the
+%% worker running.
+worker_stops_with_its_caller_test() ->
+    Test = self(),
+    Busy = fun(_) -> Test ! {worker, self()}, receive after infinity -> ok end end,
+    Caller = spawn(fun() -> zev_markdown:compile(~"page", #{frontmatter => Busy}) end),
+    Worker = receive {worker, Pid} -> Pid after 1000 -> error(no_worker) end,
+    Monitor = monitor(process, Worker),
+    exit(Caller, kill),
+    receive {'DOWN', Monitor, process, Worker, _} -> ok
+    after 1000 -> exit(Worker, kill), error(worker_outlived_its_caller) end.
+
+%% A failed worker is an error in the caller, never an exit signal to it.
+worker_failures_return_as_errors_test() ->
+    Outcomes = fun() ->
+        [try zev_markdown:compile(~"page", #{frontmatter => Parse}) catch Class:Reason -> {Class, Reason} end ||
+            Parse <- [
+                fun(_) -> {#{}, ~"# Page\n"} end,
+                fun(_) -> error(boom) end,
+                fun(_) -> exit(stop) end,
+                fun(_) -> throw(stop) end,
+                fun(_) -> exit(self(), kill) end]]
+    end,
+    Expected = [#{html => ~"<h1 id=\"page\">Page</h1>\n", metadata => #{title => ~"Page"}},
+        {error, boom}, {exit, stop}, {throw, stop}, {error, {markdown_worker_failed, killed}}],
+    %% The caller is told in the same way whether or not it traps exits, and
+    %% finds nothing else in its mailbox.
+    [begin
+        {Caller, Monitor} = spawn_monitor(fun() ->
+            process_flag(trap_exit, Trap),
+            Result = Outcomes(),
+            exit({Result, process_info(self(), messages)})
+        end),
+        receive {'DOWN', Monitor, process, Caller, Exit} ->
+            ?assertEqual({Expected, {messages, []}}, Exit)
+        end
+     end || Trap <- [false, true]].
 
 loaded_files_and_limits_test() ->
     with_directory(fun(Dir) ->

@@ -4,7 +4,7 @@
 -moduledoc false.
 -compile(warn_missing_doc).
 -include_lib("kernel/include/file.hrl").
--export([new/2, run/5]).
+-export([new/2, run/5, valid_version/1, valid_hash/1]).
 
 -define(MANIFEST, ".zev-skill-manifest").
 
@@ -67,9 +67,9 @@ bundle_version(Bundle) ->
         {ok, [{application, zev_cli, Props}]} ->
             case proplists:get_value(vsn, Props) of
                 Version when is_list(Version) ->
-                    case re:run(Version, "^[a-zA-Z0-9.+-]+$", [{capture, none}]) of
-                        match -> Version;
-                        _ -> fail("Invalid CLI bundle version.")
+                    case valid_version(Version) of
+                        true -> Version;
+                        false -> fail("Invalid CLI bundle version.")
                     end;
                 _ -> fail("Missing CLI bundle version.")
             end;
@@ -179,9 +179,9 @@ parse_manifest(Data) ->
         [~"zev-skill-v1", <<"cli\t", Version/binary>>, <<"bundle\t", Bundle/binary>> | Lines]
                 when byte_size(Version) > 0 ->
             valid_hash(Bundle),
-            case re:run(Version, "^[a-zA-Z0-9.+-]+$", [{capture, none}]) of
-                match -> ok;
-                _ -> invalid_manifest()
+            case valid_version(Version) of
+                true -> ok;
+                false -> invalid_manifest()
             end,
             case lists:reverse(Lines) of
                 [<<>> | RevEntries] ->
@@ -212,8 +212,14 @@ parse_entry(Line) ->
         _ -> invalid_manifest()
     end.
 
+%% The version is one manifest line, so it must not carry a line break.
+-doc false.
+valid_version(Version) ->
+    re:run(Version, ~S"^[a-zA-Z0-9.+-]+\z", [{capture, none}]) =:= match.
+
+-doc false.
 valid_hash(Hash) ->
-    case re:run(Hash, "^[0-9a-f]{64}$", [{capture, none}]) of
+    case re:run(Hash, ~S"^[0-9a-f]{64}\z", [{capture, none}]) of
         match -> ok;
         _ -> invalid_manifest()
     end.

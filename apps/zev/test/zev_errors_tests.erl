@@ -85,6 +85,33 @@ view_diagnostics_test() ->
         {renderer_prepare_failed, markdown, fieldnotes_markdown, invalid_extension}),
     assert_contains(Prepare, ["markdown", "fieldnotes_markdown", "invalid_extension", "Fix the named renderer", "templates.md"]).
 
+template_load_diagnostics_test() ->
+    Unclosed = zev_errors:format({invalid_template, ~"members/show", {unclosed_section, ~"data.members"}}),
+    assert_contains(Unclosed, ["syntax error", "Template file: members/show.mustache",
+        "no closing {{/data.members}}", "templates.md"]),
+    Crossed = zev_errors:format({invalid_template, ~"team", {unexpected_section_end, ~"data.team"}}),
+    assert_contains(Crossed, ["team.mustache", "{{/data.team}} does not close"]),
+    Tag = zev_errors:format({invalid_template, ~"team", unclosed_tag}),
+    assert_contains(Tag, ["team.mustache", "missing its closing braces"]),
+    Delimiters = zev_errors:format({invalid_template, ~"team", invalid_delimiters}),
+    assert_contains(Delimiters, ["team.mustache", "{{=...=}}"]),
+    Partial = zev_errors:format({invalid_template, ~"team", {missing_partial, ~"components/card"}}),
+    assert_contains(Partial, ["was not loaded", "Template file: team.mustache",
+        "Includes: {{> components/card}}", "Create components/card.mustache", "components.md"]),
+    Unreadable = zev_errors:format({template_file, ~"layouts/site", eacces}),
+    assert_contains(Unreadable, ["could not be read", "Template file: layouts/site.mustache",
+        "File error: eacces", "views.directory"]),
+    Name = zev_errors:format({invalid_template_name, ~"bad name"}),
+    assert_contains(Name, ["unsupported name", "Template file: bad name.mustache", "Rename the file"]),
+    %% Startup wraps a renderer's failure; a template error is explained as itself.
+    lists:foreach(fun({Cause, Message}) ->
+        ?assertEqual(Message,
+            zev_errors:format({renderer_prepare_failed, mustache, zev_mustache, Cause}))
+    end, [{{invalid_template, ~"members/show", {unclosed_section, ~"data.members"}}, Unclosed},
+        {{invalid_template, ~"team", {missing_partial, ~"components/card"}}, Partial},
+        {{template_file, ~"layouts/site", eacces}, Unreadable},
+        {{invalid_template_name, ~"bad name"}, Name}]).
+
 invalid_layout_startup_diagnostic_test() ->
     try zev:config(zev_test_hello_app, #{views => #{layout => "private-layout-name"}}) of
         _ -> ?assert(false)
@@ -119,7 +146,8 @@ manifest_diagnostics_test() ->
         Message = zev_errors:format({invalid_asset_manifest, Cause}),
         assert_contains(Message, ["styles/site.css", "Rebuild the manifest", "hashes and byte counts"])
     end, [{hash_mismatch, <<"styles/site.css">>},
-        {loaded_file_mismatch, <<"styles/site.css">>}, {invalid_path, <<"styles/site.css">>}]),
+        {loaded_file_mismatch, <<"styles/site.css">>}, {invalid_path, <<"styles/site.css">>},
+        {unexpected_file, <<"styles/site.css">>}]),
     Entry = zev_errors:format({invalid_asset_manifest, {missing_entry_target, <<"main">>}}),
     assert_contains(Entry, ["entry: main", "missing_entry_target", "Rebuild"]),
     Base = zev_errors:format({invalid_asset_manifest, invalid_base}),

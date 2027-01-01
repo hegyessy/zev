@@ -22,12 +22,14 @@ Names are relative paths without extension. `zev_files:scan/1` excludes hidden
 entries/descendant symlinks; missing directories yield empty snapshots.
 Options/document format: `compile/2`.
 
-Validates UTF-8; limits source to 1 MiB/file and 16 MiB total. Each monitored
-worker has a bounded heap and five-second timeout. File failures preserve
+Validates UTF-8; limits source to 1 MiB/file and 16 MiB total. Each worker
+has a bounded heap and five-second timeout, and is stopped if the caller is
+killed first. File failures preserve
 exception class and wrap reasons as `{markdown_load_failed, Name, Path, Reason}`.
 Reasons include `markdown_size_limit`, `invalid_markdown_utf8`, `markdown_parse_timeout`,
 `{markdown_worker_failed, ExitReason}`, and `{error, CompileReason}` for worker
-compilation exceptions. Discovery errors precede this wrapper.
+compilation exceptions, such as `{error, {invalid_markdown_url, Start}}`.
+Discovery errors precede this wrapper.
 """.
 prepare(Directory, Options) ->
     validate_options(Options),
@@ -87,26 +89,42 @@ document(Name, #{documents := Docs}) ->
 
 compile_bounded(Source, Options, Mode) ->
     validate_source(Source),
+    case bounded(fun() -> compile_document(Source, Options) end) of
+        {ok, Doc} -> Doc;
+        {error, {Class, Reason}} when Mode =:= file -> error({Class, Reason});
+        {error, {Class, Reason}} -> erlang:raise(Class, Reason, []);
+        {exit, Reason} -> error({markdown_worker_failed, Reason});
+        timeout -> error(markdown_parse_timeout)
+    end.
+
+bounded(Fun) ->
     Parent = self(), Ref = make_ref(),
-    {Pid, Monitor} = spawn_opt(fun() ->
-        Result = try {ok, compile_document(Source, Options)}
-            catch Class:Reason -> {error, {Class, Reason}} end,
-        Parent ! {Ref, Result}
-    end, [monitor, {max_heap_size, #{size => 8 * 1024 * 1024, kill => true, error_logger => false}}]),
+    %% The guard is linked, so it ends with a caller that is killed and stops
+    %% the worker. It exits normally itself: a failed worker reaches the
+    %% caller as this message, never as an exit signal.
+    {Guard, Monitor} = spawn_opt(fun() -> Parent ! {Ref, guarded(Parent, Fun)} end, [link, monitor]),
+    Outcome = receive
+        {Ref, Result} -> erlang:demonitor(Monitor, [flush]), Result;
+        {'DOWN', Monitor, process, Guard, Exit} -> {exit, Exit}
+    end,
+    %% A caller that traps exits finds no message from the guard.
+    unlink(Guard),
+    receive {'EXIT', Guard, _} -> ok after 0 -> ok end,
+    Outcome.
+
+guarded(Parent, Fun) ->
+    process_flag(trap_exit, true),
+    Guard = self(), Ref = make_ref(),
+    Worker = spawn_opt(fun() ->
+        Guard ! {Ref, try {ok, Fun()} catch Class:Reason -> {error, {Class, Reason}} end}
+    end, [link, {max_heap_size, #{size => 8 * 1024 * 1024, kill => true, error_logger => false}}]),
     receive
-        {Ref, {ok, Doc}} -> erlang:demonitor(Monitor, [flush]), Doc;
-        {Ref, {error, {Class, Reason}}} ->
-            erlang:demonitor(Monitor, [flush]),
-            case Mode of
-                file -> error({Class, Reason});
-                direct -> erlang:raise(Class, Reason, [])
-            end;
-        {'DOWN', Monitor, process, Pid, Reason} -> error({markdown_worker_failed, Reason})
+        {Ref, Result} -> Result;
+        {'EXIT', Worker, Reason} -> {exit, Reason};
+        {'EXIT', Parent, Reason} -> exit(Worker, kill), exit(Reason)
     after 5000 ->
-        exit(Pid, kill),
-        receive {'DOWN', Monitor, process, Pid, _} -> ok end,
-        receive {Ref, _} -> ok after 0 -> ok end,
-        error(markdown_parse_timeout)
+        exit(Worker, kill),
+        receive {'EXIT', Worker, _} -> timeout end
     end.
 
 %% Functional compilation is also usable without a running site or loader.
@@ -114,7 +132,9 @@ compile_bounded(Source, Options, Mode) ->
 Compiles developer-owned UTF-8 source into `#{html => Html, metadata => Metadata}`.
 The 1 MiB input limit also applies to the body returned by a custom parser.
 The parser and renderer run together in a separate heap-limited worker with
-a five-second deadline. Callbacks must not rely on the caller's process state.
+a five-second deadline. The worker is stopped if the caller is killed first;
+its failures return as the errors below without sending the caller an exit
+signal. Callbacks must not rely on the caller's process state.
 Failures include `markdown_size_limit`, `invalid_markdown_utf8`,
 `markdown_parse_timeout` and `{markdown_worker_failed, ExitReason}`.
 These per-document limits do not make this a sandbox for visitor content.
@@ -153,10 +173,16 @@ numeric suffixes for repeats. Explicit `{#id}` suffixes require an ASCII letter
 followed by letters, digits, underscores, or hyphens; already-used explicit IDs
 raise `{duplicate_heading_id, Id}`.
 
+In a link or image destination, a `%` that does not start an escape such as
+`%20` is text: the link is kept and that `%` is written as `%25`, so the
+destination `/sale?label=50%off` links to `/sale?label=50%25off`. Escapes must
+decode to UTF-8: `/caf%C3%A9` is accepted and `/caf%E9` is rejected.
+
 Errors: `{unknown_markdown_options, Keys}`, `invalid_trusted_html`, `invalid_linkify`,
 `invalid_frontmatter_parser`, `{invalid_frontmatter_field, Field}` for invalid
-promoted fields, `unsafe_markdown_url` for rejected schemes. Malformed URL
-decoding can fail; parser errors propagate.
+promoted fields, `unsafe_markdown_url` for rejected schemes, and
+`{invalid_markdown_url, Start}` for escapes that are not UTF-8, where `Start`
+is at most the first 80 characters of the destination. Parser errors propagate.
 """.
 compile(Source, Options) when is_binary(Source), is_map(Options) ->
     validate_options(Options),

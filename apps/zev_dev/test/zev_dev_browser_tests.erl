@@ -23,6 +23,44 @@ unchanged_responses_test_() ->
          zev_http:header(<<"content-disposition">>, <<"attachment">>, html()),
          zev_http:header(<<"content-security-policy">>, <<"sandbox; default-src 'none'">>, html())]].
 
+%% `</body>` is also ordinary text in places an HTML parser does not read as
+%% markup. A script tag written there breaks the page's own script or vanishes
+%% into a comment, so only the document's real closing tag counts.
+closing_body_tag_test_() ->
+    [?_test(begin
+        Html = <<Before/binary, Rest/binary>>,
+        #{body := Body} = zev_dev_browser:inject(zev_http:html(Html), ~"GET", ~"v", options()),
+        %% The page is intact around one inserted tag, which sits before `Rest`.
+        ?assertEqual([Before, Rest], re:split(iolist_to_binary(Body),
+            ~B"<script data-events-url=[^>]*></script>\n"))
+    end) || {Before, Rest} <- closing_body_cases()].
+
+closing_body_cases() -> [
+    %% An inline script that mentions the tag in a string, before the real one.
+    {~B|<!doctype html><html><head><script>var end = "</body>";</script></head><body>Page|,
+     ~B|</body></html>|},
+    %% A comment before the real tag, and a comment and a script after it.
+    {~B|<!doctype html><html><body><!-- before </body> -->Page|,
+     ~B|</body><!-- after </body> --></html>|},
+    {~B|<html><body>Page|, ~B|</body><script>render('</body>')</script></html>|},
+    %% Other text an HTML parser does not read as tags.
+    {~B|<html><head><title></body></title><style>a::after { content: "</body>" }</style></head>
+<body><textarea></body></textarea><a title="</body>" data-mark='>'>x</a>|, ~B|</body></html>|},
+    %% Tag names are not case sensitive, and a closing tag may hold white space.
+    {~B|<HTML><HEAD><SCRIPT>var end = "</BODY>";</SCRIPT></HEAD><BODY>Page|, <<"</BODY\n></HTML>">>},
+    {~B|<html><body>one</body>two|, ~B|</body></html>|},
+    %% Inline SVG closes these elements with `/>`: there is no text to skip.
+    {~B|<html><body><svg><style/><title/><script href="a.js"/></svg><p>Page</p>|, ~B|</body></html>|}].
+
+%% Without a closing tag of its own, a document is left alone, as a fragment is.
+no_closing_body_tag_test_() ->
+    [?_assertEqual(Response, zev_dev_browser:inject(Response, ~"GET", ~"v", options())) ||
+        Response <- [zev_http:html(Html) || Html <- [
+            ~B|<!doctype html><html><head><title>Notes</title></head><p>Page|,
+            ~B|<html><script>var end = "</body>";</script><p>Page|,
+            ~B|<html><body>Page<!-- </body></html>|,
+            ~B|<html><body>Page</body|]]].
+
 policy_test() ->
     Policy = zev_dev_browser:policy(<<"default-src 'none'; style-src 'self'; frame-ancestors 'none'; form-action 'self'">>, <<"testnonce">>),
     contains(Policy, <<"script-src-elem 'nonce-testnonce'">>),

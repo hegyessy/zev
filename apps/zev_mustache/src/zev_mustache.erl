@@ -13,8 +13,8 @@ Mustache section context. The built-in `asset` section resolves a literal
 `Ctx.assets.urls` alias and escapes its URL.
 
 Rendering skips map entries whose keys appear nowhere in the template or its
-partials. A tag that selects a function as its value raises an error naming
-the path to it. See `render/3`.
+partials. A tag that selects a function as its value, or shows text that is
+not valid UTF-8, raises an error naming the path to it. See `render/3`.
 """.
 -compile(warn_missing_doc).
 -behaviour(zev_renderer).
@@ -54,12 +54,26 @@ Names omit the extension and use slash-separated ASCII letters, digits,
 underscores, or hyphens. Reads `Name.mustache` beneath trusted `Directory`.
 Partials resolve from that root and must appear in the allowlist.
 
-Errors: `{invalid_template_name, Name}`, `{badmatch, {error, FileReason}}`,
-`{file_not_found, PartialName, enoent}` for missing partials, and
-`{incorrect_format, Reason}` for `bbmustache` syntax errors during parsing.
+Errors name the template as given, without its extension:
+
+- `{invalid_template_name, Name}` for a name outside that form.
+- `{template_file, Name, FileReason}` when the file cannot be read, such as
+  `enoent` for a missing file or `eacces` for one without read permission.
+- `{invalid_template, Name, Reason}` for a mistake in that file's own text,
+  even when another template includes it as a partial. `Reason` is
+  `{unclosed_section, Tag}` for a `{{#Tag}}` or `{{^Tag}}` with no `{{/Tag}}`,
+  `{unexpected_section_end, Tag}` for a `{{/Tag}}` that closes nothing open at
+  that point, `unclosed_tag` for a tag missing its closing braces,
+  `invalid_delimiters` for a malformed `{{=...=}}` tag, or
+  `{missing_partial, Partial}` when `{{> Partial}}` names a template outside the
+  allowlist. `Tag` and `Partial` are binaries as written in the file.
 """.
 load(Directory, Names) ->
     Sources = maps:from_list([{Name, read_template(Directory, Name)} || Name <- Names]),
+    %% bbmustache parses a partial again inside each template that includes it,
+    %% and reports its mistakes there. Checking every file alone first names
+    %% the file to open, in the same order on every run.
+    lists:foreach(fun(Name) -> check(Name, Sources) end, lists:sort(maps:keys(Sources))),
     Reader = fun(_, Name) ->
         case maps:find(iolist_to_binary(Name), Sources) of
             {ok, Source} -> {ok, Source};
@@ -87,6 +101,11 @@ written in decimal, so `{{state.cart.1}}` reads key `1`. When several keys
 share a name the binary wins, then the string, the atom, and the integer. Keys
 of other types, such as tuples, cannot be named. Input text never creates atoms.
 
+A `#` section is skipped, and a `^` section shown, when its value is missing,
+`false`, `undefined`, `null`, `nil`, an empty list, or an empty binary. Every
+other value opens the `#` section, including `0` and an empty map. As a
+variable `undefined`, `null`, and `nil` insert nothing; `false` inserts `false`.
+
 With component middleware, `{{{live}}}` renders the only declared component.
 Use `{{{live.date}}}` for a component named `date`. Only slots used in the
 template render. Each inserts trusted HTML and should appear once. Load the
@@ -98,10 +117,14 @@ section selecting a function raises `{template_lambdas_not_supported, Path}`.
 Selecting an improper list raises `{unsupported_template_value, Path}`.
 A lookup through a function for a nested field treats that field as missing.
 Inserting a whole map as text raises `unsupported_term`.
+A variable showing a binary or string that is not valid UTF-8 raises
+`{template_value_not_utf8, Path}`. The error never includes the bytes.
 `Path` lists the keys and 1-based list positions leading to the value, such as
-`[state, clock]` or `[data, items, 2, price]`. Unused functions and improper
-lists do not raise these errors. Ordinary values are escaped even in triple braces; this does not
-sanitize URLs, scripts, or CSS.
+`[state, clock]` or `[data, items, 2, price]`. When several values a tag can
+name hold the same invalid bytes, `Path` leads to one of them. Unused
+functions, improper lists, and invalid text do not raise these errors, and a
+section may test invalid text without showing it. Ordinary values are escaped
+even in triple braces; this does not sanitize URLs, scripts, or CSS.
 """.
 render(Name, Ctx, #{templates := Templates} = Options) ->
     Template = case maps:find(Name, Templates) of
@@ -131,7 +154,9 @@ render(Name, Ctx, #{templates := Templates} = Options) ->
                 error -> error({unknown_asset, AssetName})
             end
     end,
-    {Bindings, Serialize} = live_slots(Ctx, Bindings1#{~"asset" => Asset}),
+    %% Only a value that cannot be shown pays for finding where it came from.
+    Where = fun(Value) -> where(Value, maps:with([data, state, params, assets], Ctx), Names) end,
+    {Bindings, Serialize} = live_slots(Ctx, Bindings1#{~"asset" => Asset}, Where),
     bbmustache:compile(Guarded, Bindings, [{key_type, binary},
         {value_serializer, Serialize}, {escape_fun, fun(Value) -> Value end}]).
 
@@ -171,7 +196,7 @@ guard([]) -> [].
 
 %% A fresh key distinguishes middleware slots from ordinary template values.
 %% The renderer runs on insertion, never while preparing unused bindings.
-live_slots(#{zev_live := Slots} = Ctx, Bindings) ->
+live_slots(#{zev_live := Slots} = Ctx, Bindings, Where) ->
     Key = make_ref(),
     Named = maps:map(fun(_, Render) -> #{Key => Render} end, Slots),
     Default = case maps:values(Slots) of
@@ -180,26 +205,73 @@ live_slots(#{zev_live := Slots} = Ctx, Bindings) ->
     end,
     Serialize = fun
         (#{Key := Render}) -> iolist_to_binary(Render(Ctx));
-        (Value) -> serialize(Value)
+        (Value) -> serialize(Value, Where)
     end,
     {Bindings#{~"live" => Named#{Key => Default}}, Serialize};
-live_slots(_, Bindings) -> {Bindings, fun serialize/1}.
+live_slots(_, Bindings, Where) -> {Bindings, fun(Value) -> serialize(Value, Where) end}.
 
 %% Escape at insertion, keeping booleans and collections intact for sections.
 %% All variable syntaxes share this rule, including triple braces and ampersands.
-serialize({zev_html, _} = Content) -> iolist_to_binary(zev_view:content(Content));
+serialize({zev_html, _} = Content, _) -> iolist_to_binary(zev_view:content(Content));
 %% A variable tag reached a rejected value: raise its error.
-serialize(Reject) when is_function(Reject, 2) -> Reject(~"", none);
-serialize(Value) ->
-    zev_view:escape(unicode:characters_to_binary(bbmustache:default_value_serializer(Value))).
+serialize(Reject, _) when is_function(Reject, 2) -> Reject(~"", none);
+serialize(Value, Where) ->
+    case unicode:characters_to_binary(bbmustache:default_value_serializer(Value)) of
+        Text when is_binary(Text) -> zev_view:escape(Text);
+        %% Invalid or cut-off UTF-8. Say where the value is, never what it holds.
+        _ -> error({template_value_not_utf8, Where(Value)})
+    end.
+
+%% Values carry no path, and checking each one while preparing bindings would
+%% charge pages that never show it. A failed render instead retraces
+%% normalize/3 through the entries a tag can name, looking for the value. When
+%% the same bytes sit at several such paths, the first one found is reported.
+where(Value, Read, Names) ->
+    case locate(Value, Read, Names, []) of
+        [Path | _] -> Path;
+        [] -> []
+    end.
+
+locate(Value, Value, _, Path) -> [lists:reverse(Path)];
+locate(Value, Map, Names, Path) when is_map(Map) ->
+    [Found || {_, Key, Entry} <- entries(Map, Names),
+        Found <- locate(Value, Entry, Names, [Key | Path])];
+locate(Value, List, Names, Path) when length(List) >= 0 ->
+    [Found || {Index, Item} <- lists:enumerate(List),
+        Found <- locate(Value, Item, Names, [Index | Path])];
+locate(Value, {Key, Entry}, Names, Path) when is_binary(Key) ->
+    locate(Value, Entry, Names, [Key | Path]);
+locate(_, _, _, _) -> [].
 
 read_template(Directory, Name) ->
     case re:run(Name, <<"^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$">>, [{capture, none}]) of
         match -> ok;
         nomatch -> error({invalid_template_name, Name})
     end,
-    {ok, Source} = file:read_file(filename:join(Directory, binary_to_list(<<Name/binary, ".mustache">>))),
-    Source.
+    case file:read_file(filename:join(Directory, binary_to_list(<<Name/binary, ".mustache">>))) of
+        {ok, Source} -> Source;
+        {error, Reason} -> error({template_file, Name, Reason})
+    end.
+
+%% Without a partial reader bbmustache lists the partials a file includes
+%% instead of loading them: see inspect/1 for the record this reads.
+check(Name, Sources) ->
+    Unread = fun(_, _) -> {error, enoent} end,
+    Partials = try bbmustache:parse_binary(map_get(Name, Sources), [{partial_file_reader, Unread}]) of
+        Parsed -> element(3, Parsed)
+    catch error:{incorrect_format, Reason} -> error({invalid_template, Name, syntax(Reason)})
+    end,
+    case [Partial || Partial <- Partials, not is_map_key(Partial, Sources)] of
+        [] -> ok;
+        Missing -> error({invalid_template, Name, {missing_partial, lists:min(Missing)}})
+    end.
+
+%% Callers match this module's documented reasons, not bbmustache's. Its
+%% remaining reasons in 1.12.2 all concern a set-delimiter tag.
+syntax({section_end_tag_not_found, <<"/", Tag/binary>>}) -> {unclosed_section, Tag};
+syntax({section_is_incorrect, Tag}) -> {unexpected_section_end, Tag};
+syntax(unclosed_tag) -> unclosed_tag;
+syntax(_) -> invalid_delimiters.
 
 %% Convert developer-owned keys, never create atoms from template/input text.
 %% Only entries a tag can name are kept and visited: lookups go by name, so
@@ -218,6 +290,9 @@ normalize({Key, Value}, Names, Path) when is_binary(Key) ->
     {Key, normalize(Value, Names, [Key | Path])};
 normalize(Fun, _, Path) when is_function(Fun) -> reject(template_lambdas_not_supported, Path);
 normalize(Improper, _, Path) when is_list(Improper) -> reject(unsupported_template_value, Path);
+%% Erlang code says `undefined` for a value that is absent, as maps:get/3 and
+%% proplists:get_value/2 callers do. bbmustache knows only `null` and `nil`.
+normalize(undefined, _, _) -> null;
 normalize(Value, _, _) -> Value.
 
 fields(Entries, Names, Path) ->

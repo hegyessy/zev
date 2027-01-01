@@ -153,6 +153,16 @@ release_pin_test() -> with_directory(fun(Parent) ->
         {ref, "short"}, {branch, "main"}]]
 end).
 
+commit_pin_ending_in_a_newline_test() -> with_directory(fun(Parent) ->
+    Fixture = recipe_fixture(Parent),
+    {_, Base} = zev_cli_scaffold:new(bundle(), Parent, "release_notes"),
+    Commit = lists:duplicate(40, $a),
+    write_pin(Fixture, {ref, Commit}),
+    ?assertMatch([_ | _], zev_cli_supabase:new(Fixture, "release_notes", #{}, Base)),
+    write_pin(Fixture, {ref, Commit ++ "\n"}),
+    ?assertThrow({cli_error, _}, zev_cli_supabase:new(Fixture, "release_notes", #{}, Base))
+end).
+
 assert_pins(Root) ->
     {ok, [Pin]} = file:consult(filename:join([bundle(), "priv", "supabase", "runtime-pin.term"])),
     [?assertEqual(zev_cli_deps:dependency(Name, registry, Pin), Dep) || {Name, _} = Dep <- dependencies(Root)].

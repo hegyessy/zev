@@ -35,13 +35,11 @@ bare_link(Uri, Context) ->
         _ -> plain(Uri, Context)
     end,
     try check_url(Text) of
-        ok ->
+        _ ->
             Href = uri_string:quote(Text, ":/?#@!$&'()*+,;=%"),
             {inline_html, ~"a", #{~"href" => zev_view:escape(Href)}, [{text, zev_view:escape(Text)}]}
     catch
-        throw:{error, invalid_utf8, _} -> {text, Uri};
-        throw:{error, invalid_percent_encoding, _} -> {text, Uri};
-        error:invalid_markdown_url -> {text, Uri}
+        error:{invalid_markdown_url, _} -> {text, Uri}
     end.
 
 policy({html_block, Raw}, #{trusted := false}) -> {html_block, zev_view:escape(Raw)};
@@ -53,10 +51,9 @@ policy({raw_html, _} = Node, _) -> Node;
 policy({code_span, _} = Node, _) -> Node;
 policy({code, Lang, Text}, Context) -> {code, policy(Lang, Context), Text};
 policy({link_data, Destination, Title}, Context) ->
-    check_url(Destination, Context),
-    {link_data, policy(Destination, Context), policy(Title, Context)};
+    {link_data, destination(Destination, Context), policy(Title, Context)};
 policy({autolink, Uri, Label}, Context) ->
-    check_url({absolute, Uri}, Context),
+    check_url(plain(Uri, Context)),
     {autolink, aliases(Uri), policy(Label, Context)};
 policy(Tuple, Context) when is_tuple(Tuple) ->
     list_to_tuple([policy(V, Context) || V <- tuple_to_list(Tuple)]);
@@ -83,20 +80,45 @@ alias(~"&nvlt;", _) -> <<"&lt;", 16#20D2/utf8>>;
 alias(~"&nvgt;", _) -> <<"&gt;", 16#20D2/utf8>>;
 alias(Escaped, _) -> Escaped.
 
-check_url({anchor, _}, _) -> ok;
-check_url({_, Uri}, Context) -> check_url(plain(Uri, Context)).
+destination({anchor, _} = Anchor, Context) -> policy(Anchor, Context);
+destination({Kind, Uri}, Context) ->
+    Text = plain(Uri, Context),
+    Decoded = check_url(Text),
+    %% Mork stops decoding a destination at a % that starts no escape, then
+    %% writes every %20 in it as %2520. Hand it the checked destination with
+    %% each character spelled out, so that only the stray % becomes %25.
+    Stray = binary:match(Text, ~"%") =/= nomatch andalso
+        re:run(Text, ~B/%(?![0-9a-fA-F]{2})/, [{capture, none}]) =:= match,
+    case Stray of
+        true -> {Kind, uri_string:quote(Decoded)};
+        false -> {Kind, aliases(Uri)}
+    end.
 
+%% Checks the destination as Mork decodes it and returns that: each %XX
+%% escape as its byte, any other % as text.
 check_url(Text) ->
-    Decoded = uri_string:percent_decode(Text),
-    case is_binary(Decoded) of true -> ok; false -> error(invalid_markdown_url) end,
+    Decoded = case binary:match(Text, ~"%") of
+        nomatch -> Text;
+        _ -> percent_decode(Text)
+    end,
     Compact = re:replace(Decoded, ~B/[\x00-\x20\x7f]/, <<>>, [global, {return, binary}]),
     case re:run(Compact, <<"^([^/?#]*):">>, [{capture, [1], binary}]) of
-        nomatch -> ok;
+        nomatch -> Decoded;
         {match, [Scheme]} ->
             case lists:member(string:lowercase(Scheme), [<<"http">>, <<"https">>, <<"mailto">>]) of
-                true -> ok;
+                true -> Decoded;
                 false -> error(unsafe_markdown_url)
             end
+    end.
+
+percent_decode(Text) ->
+    Decoded = re:replace(Text, ~B/%([0-9a-fA-F]{2})/,
+        fun(_, [Hex]) -> <<(binary_to_integer(Hex, 16))>> end, [global, {return, binary}]),
+    %% Mork writes destinations as UTF-8 text, so it would link such escapes
+    %% to a different address. The error carries the start of the destination.
+    case unicode:characters_to_binary(Decoded, utf8, utf8) of
+        Decoded -> Decoded;
+        _ -> error({invalid_markdown_url, string:slice(Text, 0, 80)})
     end.
 
 first_title([{heading, 1, _, _, Inlines} | _], Context) ->

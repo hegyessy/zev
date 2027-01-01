@@ -158,9 +158,34 @@ format_exception(_Class, {unknown_template, Name}, _Stack) ->
         "templates.md");
 format_exception(_Class, {invalid_template_name, Name}, _Stack) ->
     diagnostic("a template has an unsupported name",
-        ["  Template: ", display(Name)],
-        "Use letters, digits, underscores, hyphens, and '/' between folders.",
+        ["  Template file: ", template_file(Name)],
+        "Rename the file. Use letters, digits, underscores, hyphens, and '/' between folders.",
         "templates.md");
+format_exception(_Class, {template_file, Name, Cause}, _Stack) ->
+    diagnostic("a template file could not be read",
+        io_lib:format("  Template file: ~ts\n  File error: ~tp", [template_file(Name), Cause]),
+        "Check that the file exists in views.directory and the application can read it.",
+        "templates.md");
+format_exception(_Class, {invalid_template, Name, {missing_partial, Partial}}, _Stack) ->
+    diagnostic("a template includes another template that was not loaded",
+        ["  Template file: ", template_file(Name), "\n  Includes: {{> ", display(Partial), "}}"],
+        ["Create ", template_file(Partial), " in views.directory, correct the name in the tag, ",
+            "or add it to the renderer's explicit allowlist."],
+        "components.md");
+format_exception(_Class, {invalid_template, Name, Cause}, _Stack) ->
+    diagnostic("a template has a syntax error",
+        ["  Template file: ", template_file(Name), "\n  Problem: ", template_problem(Cause)],
+        ["Correct the tag in that file. Each {{#name}} or {{^name}} section needs a matching ",
+            "{{/name}}, and each tag needs its closing braces."],
+        "templates.md");
+%% The bundle wraps whatever a renderer raises while it loads. A template
+%% error already names its file, so explain that rather than the wrapper.
+format_exception(Class, {renderer_prepare_failed, _, _, {invalid_template_name, _} = Cause}, Stack) ->
+    format_exception(Class, Cause, Stack);
+format_exception(Class, {renderer_prepare_failed, _, _, {template_file, _, _} = Cause}, Stack) ->
+    format_exception(Class, Cause, Stack);
+format_exception(Class, {renderer_prepare_failed, _, _, {invalid_template, _, _} = Cause}, Stack) ->
+    format_exception(Class, Cause, Stack);
 format_exception(_Class, {renderer_prepare_failed, Alias, Module, Cause}, _Stack) ->
     diagnostic("a template engine could not load its resources",
         io_lib:format("  Alias: ~p\n  Module: ~p\n  Reason: ~tp", [Alias, Module, Cause]),
@@ -239,7 +264,7 @@ diagnostic(Summary, Location, Fix, Docs) ->
 manifest_location({Kind, Path}) when Kind =:= invalid_path; Kind =:= invalid_hash;
         Kind =:= invalid_bytes; Kind =:= size_mismatch; Kind =:= hash_mismatch;
         Kind =:= missing_loaded_file; Kind =:= loaded_file_mismatch;
-        Kind =:= unsupported_file; Kind =:= not_directory;
+        Kind =:= unsupported_file; Kind =:= unexpected_file; Kind =:= not_directory;
         Kind =:= invalid_static_directory ->
     io_lib:format("  asset_manifest file: ~ts\n  Validation: ~p", [display(Path), Kind]);
 manifest_location({Kind, Alias}) when Kind =:= invalid_alias; Kind =:= missing_entry_target ->
@@ -272,6 +297,18 @@ option_docs(views) -> "configuration.mustache";
 option_docs(static) -> "configuration.mustache";
 option_docs(app) -> "configuration.mustache";
 option_docs(_) -> "configuration.mustache".
+
+%% Template errors carry the name relative to views.directory, without the
+%% extension. Show the file a developer would open.
+template_file(Name) -> [display(Name), ".mustache"].
+
+template_problem({unclosed_section, Tag}) ->
+    ["the section opened for ", display(Tag), " has no closing {{/", display(Tag), "}}"];
+template_problem({unexpected_section_end, Tag}) ->
+    ["{{/", display(Tag), "}} does not close the section that is open at that point"];
+template_problem(unclosed_tag) -> "a tag is missing its closing braces";
+template_problem(invalid_delimiters) -> "a {{=...=}} tag that changes the delimiters is malformed";
+template_problem(Cause) -> io_lib:format("~tp", [Cause]).
 
 callback_docs(routes) -> "routing.md";
 callback_docs(_) -> "views.md".

@@ -24,8 +24,29 @@ literal_field_text_test() ->
     ?assertEqual({ok, #{~"&#65;" => [~"first", ~"second"]}},
         zev_query:parse(~"%26%2365%3B=first&%26%2365%3B=second", #{duplicates => list})),
     ?assertEqual({error, malformed}, zev_query:parse_form(~"flag")),
-    ?assertEqual({error, duplicate_key}, zev_query:parse(~"a&&b&")),
     ?assertEqual({error, malformed}, zev_query:parse_form(~"a&&b&")).
+
+%% A leading, trailing or doubled `&` holds no pair. Hand-built URLs and some
+%% clients send one; it must not invent an empty key or collide with another.
+empty_pairs_test_() ->
+    A = #{~"a" => ~"1"}, AB = A#{~"b" => ~"2"},
+    [?_assertEqual({Input, {ok, Expected}}, {Input, Parse(Input)}) ||
+        Parse <- [fun zev_query:parse/1, fun zev_query:parse_form/1],
+        {Input, Expected} <- [{~"a=1&", A}, {~"&a=1", A}, {~"a=1&&b=2", AB},
+            {~"&&a=1&&&b=2&&", AB}, {~"&", #{}}, {~"&&", #{}}]] ++
+    [?_assertEqual({ok, #{~"a" => <<>>, ~"b" => <<>>}}, zev_query:parse(~"a&&b&")),
+     ?_assertEqual({ok, #{~"a" => [~"1", ~"2"]}},
+        zev_query:parse(~"&a=1&&a=2&", #{duplicates => list})),
+     %% Real keys keep every rule: `=` is a pair with an empty key.
+     ?_assertEqual({ok, #{<<>> => <<>>, ~"a" => ~"1"}}, zev_query:parse(~"a=1&=")),
+     ?_assertEqual({error, duplicate_key}, zev_query:parse(~"=&a=1&=")),
+     ?_assertEqual({error, duplicate_key}, zev_query:parse(~"a=1&&a=2&")),
+     ?_assertEqual({error, duplicate_key}, zev_query:parse_form(~"a=1&&a=2&")),
+     ?_assertEqual({error, malformed}, zev_query:parse(~"a=1&&b=%")),
+     %% The field limit counts `&`-separated pieces before any is decoded.
+     ?_assertEqual({error, too_many_fields}, zev_query:parse(~"a=1&", #{max_fields => 1})),
+     ?_assertEqual({ok, #{~"a" => ~"1"}}, zev_query:parse(~"a=1&", #{max_fields => 2})),
+     ?_assertEqual({error, too_large}, zev_query:parse(~"a=1&", #{max_bytes => 3}))].
 
 malformed_test_() ->
     [?_assertEqual({error, malformed}, zev_query:parse(Q)) || Q <-
@@ -47,4 +68,8 @@ http_wrapper_test() ->
     ?assertEqual({ok, #{<<"q">> => <<"Ada">>}}, zev_http:query(Ctx)),
     ?assertEqual({error, 414}, zev_http:query(Ctx, #{max_bytes => 1})),
     ?assertEqual({error, 400}, zev_http:query(Ctx, #{max_fields => 0})),
-    ?assertEqual({ok, #{}}, zev_http:query(#{request => #{}})).
+    ?assertEqual({ok, #{}}, zev_http:query(#{request => #{}})),
+    ?assertEqual({ok, #{<<"q">> => <<"Ada">>}},
+        zev_http:query(#{request => #{query_string => <<"q=Ada&">>}})),
+    ?assertEqual({ok, #{<<"q">> => <<"Ada">>, <<"page">> => <<"2">>}},
+        zev_http:query(#{request => #{query_string => <<"&q=Ada&&page=2&">>}})).

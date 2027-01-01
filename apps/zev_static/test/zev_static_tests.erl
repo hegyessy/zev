@@ -83,6 +83,54 @@ invalid_output_and_failed_rebuild_test() ->
         ?assertEqual(<<"Keep me">>, read(Directory, "keep.txt"))
     end).
 
+%% `mkdir public` followed by an export is a natural first attempt.
+empty_directory_test() ->
+    with_directory(fun(Directory) ->
+        ok = file:make_dir(Directory),
+        #{pages := [_, _, _]} = zev_static:export(Directory, entries(), fun render/1),
+        ?assertEqual(ok, zev_static:validate(Directory)),
+        ?assertEqual([], filelib:wildcard(filename:join(filename:dirname(Directory), ".zev-static-*")))
+    end),
+    %% Emptiness is settled when the directory is replaced: a file that arrives
+    %% while pages render is not the exporter's to delete.
+    with_directory(fun(Directory) ->
+        ok = file:make_dir(Directory),
+        ?assertError({cannot_replace_export, {error, _}},
+            zev_static:export(Directory, [{page, ~"/"}], fun(_) ->
+                ok = file:write_file(filename:join(Directory, "notes.txt"), ~"Mine"),
+                ~"<p>Home</p>"
+            end)),
+        ?assertEqual({ok, ["notes.txt"]}, file:list_dir(Directory)),
+        ?assertEqual(~"Mine", read(Directory, "notes.txt"))
+    end).
+
+%% The exporter replaces only what it wrote: anything else is refused by name,
+%% and a manifest from another tool is never quoted in the error.
+foreign_directory_test() ->
+    Foreign = [{"keep.txt", ~"Keep me"},
+        {"zev-static.json", ~"{\"name\":\"another tool\",\"token\":\"hunter2\"}"},
+        {"zev-static.json", ~"not JSON"},
+        {"zev-static.json", ~"{\"format\":\"zev-static-v2\",\"prefix\":\"/\",\"pages\":[],\"assets\":[]}"},
+        {"nested/keep.txt", ~"Keep me"}],
+    lists:foreach(fun({File, Body}) ->
+        with_directory(fun(Directory) ->
+            Path = filename:join(Directory, File),
+            ok = filelib:ensure_dir(Path),
+            ok = file:write_file(Path, Body),
+            Absolute = filename:absname(Directory),
+            ?assertError({not_a_previous_export, Absolute},
+                zev_static:export(Directory, entries(), fun render/1)),
+            ?assertEqual(Body, read(Directory, File)),
+            ?assertNot(filelib:is_regular(filename:join(Directory, "index.html")))
+        end)
+    end, Foreign),
+    with_directory(fun(Directory) ->
+        ok = file:write_file(Directory, ~"A file, not a directory"),
+        ?assertError({not_an_export_directory, _},
+            zev_static:export(Directory, entries(), fun render/1)),
+        ok = file:delete(Directory)
+    end).
+
 validate_artifact_test() ->
     with_directory(fun(Directory) ->
         _ = zev_static:export(Directory, entries(), fun render/1),
@@ -109,7 +157,8 @@ markup_test() ->
         <<"href='/base/a/?x=1&amp;y=2'">>), Result),
     ?assertEqual(#{ids => [<<"A&B">>], links => [<<"#A&B">>]},
         zev_static_html:inspect(<<"<p id='A&amp;B'><a href='#A&#38;B'>Text</a></p>">>)),
-    ?assertError(duplicate_html_id, zev_static_html:inspect(<<"<i id='x'></i><b id='x'></b>">>)).
+    ?assertError({duplicate_html_id, ~"x"},
+        zev_static_html:inspect(~"<i id='y'></i><i id='x'></i><b id='x'></b><b id='y'></b>")).
 
 script_text_test() ->
     Html = <<"<script src='/app.js'>const example = `<a href='/untouched'>`;</script>">>,
@@ -160,15 +209,65 @@ html_asset_styles_test() ->
         ?assertEqual(ok, zev_static:validate(Directory)),
         ?assertEqual(binary:replace(Styled, ~"href=\"/\"", ~"href=\"/project/\""),
             read(Directory, "404.html")),
-        ?assertError({unsupported_export_element, ~"<style>"},
+        ?assertError({unsupported_export_element, ~"/", ~"<style>"},
             zev_static:export(Directory, Entries, Render(~"<style>p { color: red }</style>"))),
-        ?assertError({unsupported_export_attribute, ~"style"},
+        ?assertError({unsupported_export_attribute, ~"/", ~"style"},
             zev_static:export(Directory, Entries, Render(~"<p style='color: red'>Home</p>"))),
         lists:foreach(fun({Html, Error}) ->
             ?assertError(Error, zev_static:export(Directory, Entries,
                 fun(~"/") -> ~"<p>Home</p>"; (~"/404.html") -> Html end))
-        end, [{~"<base href='/'>", {unsupported_export_element, ~"<base href='/'>"}},
-              {~"<img srcset='a.png 2x'>", {unsupported_export_attribute, ~"srcset"}}])
+        end, [{~"<base href='/'>", {unsupported_export_element, ~"/404.html", ~"<base href='/'>"}},
+              {~"<img srcset='a.png 2x'>", {unsupported_export_attribute, ~"/404.html", ~"srcset"}}])
+    end).
+
+%% On a large site, an error that names no page leaves the author to bisect.
+validation_error_names_page_test() ->
+    with_directory(fun(Directory) ->
+        Entries = [{page, ~"/"}, {page, ~"/guides/setup"}, {asset, ~"/404.html"}],
+        Render = fun(Source, Html) -> fun
+            (Path) when Path =:= Source -> Html;
+            (_) -> ~"<p id='main'>Fine</p>"
+        end end,
+        Options = #{prefix => ~"/project"},
+        _ = zev_static:export(Directory, Entries, Render(none, <<>>), Options),
+        Before = read(Directory, "guides/setup/index.html"),
+        lists:foreach(fun({Source, File, Html, Error}) ->
+            ?assertError(Error, zev_static:export(Directory, Entries, Render(Source, Html), Options)),
+            ?assertEqual(Before, read(Directory, "guides/setup/index.html")),
+            ok = file:write_file(filename:join(Directory, File), Html),
+            ?assertError(Error, zev_static:validate(Directory)),
+            _ = zev_static:export(Directory, Entries, Render(none, <<>>), Options)
+        end, [{~"/guides/setup", "guides/setup/index.html",
+                  ~"<h2 id='install'>One</h2><h2 id='use'>Use</h2><h2 id='install'>Two</h2>",
+                  {duplicate_html_id, ~"/project/guides/setup/", ~"install"}},
+              {~"/guides/setup", "guides/setup/index.html", ~"<style>p { color: red }</style>",
+                  {unsupported_export_element, ~"/project/guides/setup/", ~"<style>"}},
+              {~"/guides/setup", "guides/setup/index.html", ~"<img srcset='a.png 2x'>",
+                  {unsupported_export_attribute, ~"/project/guides/setup/", ~"srcset"}},
+              {~"/404.html", "404.html", ~"<p id='a'>One</p><p id='a'>Two</p>",
+                  {duplicate_html_id, ~"/project/404.html", ~"a"}}])
+    end).
+
+%% Every malformed entry is refused before anything is rendered or written.
+entry_shape_test() ->
+    with_directory(fun(Directory) ->
+        Export = fun(Entries) ->
+            zev_static:export(Directory, Entries, fun(_) -> error(rendered) end)
+        end,
+        lists:foreach(fun({Kind, Path}) ->
+            ?assertError({invalid_export_path, Path}, Export([{page, ~"/"}, {Kind, Path}]))
+        end, [{page, ~"/about\n"}, {page, ~"/about/\n"}, {page, ~"\n"}, {page, <<>>},
+              {asset, ~"/robots.txt\n"}, {asset, ~"/.well-known/security.txt\n"}, {asset, <<>>}]),
+        lists:foreach(fun({Entry, Expected}) ->
+            ?assertError({invalid_export_entry, 2, Expected}, Export([{page, ~"/"}, Entry]))
+        end, [{{page, "/about"}, expected_binary_path},
+              {{asset, 'robots.txt'}, expected_binary_path},
+              {{page, [~"/about"]}, expected_binary_path},
+              {{pages, ~"/about"}, expected_page_or_asset},
+              {{~"page", ~"/about"}, expected_page_or_asset},
+              {~"/about", expected_page_or_asset},
+              {{page, ~"/about", #{}}, expected_page_or_asset}]),
+        ?assertNot(filelib:is_dir(Directory))
     end).
 
 letter_case_collision_test() ->
@@ -257,10 +356,10 @@ unreadable_link_test() ->
         end,
         lists:foreach(fun(Link) ->
             ?assertError({unsupported_export_link, ~"/", Link}, Export(Link))
-        end, [~"/#top#again", ~"12:30.html", ~"/#top%zz", ~"/#%E9"]),
+        end, [~"/#top#again", ~"12:30.html", ~"/#top%zz", ~"/#%E9", ~"/%zz", <<"/latin-", 233>>]),
         lists:foreach(fun(Link) ->
             ?assertError({unexported_link, ~"/", Link}, Export(Link))
-        end, [~"/missing", ~"/my page", ~"/café", ~"missing?tags=a|b", <<"/latin-", 233>>]),
+        end, [~"/missing", ~"/my page", ~"/café", ~"missing?tags=a|b"]),
         %% A rewritten link is reported as published, with its space percent-encoded.
         lists:foreach(fun({Link, Published}) ->
             ?assertError({missing_export_anchor, ~"/", Published}, Export(Link))
@@ -270,6 +369,42 @@ unreadable_link_test() ->
             ~"body { background-image: url(images/%zz.png); }"),
         ?assertError({unsupported_export_link, ~"/assets/site.css", ~"images/%zz.png"},
             zev_static:validate(Directory))
+    end).
+
+%% A link resolves the same way when it is rewritten and when it is checked:
+%% hosts serve /icon%402x.png and /icon@2x.png as the same file.
+encoded_link_test() ->
+    with_directory(fun(Directory) ->
+        Entries = [{page, ~"/"}, {page, ~"/about"}, {asset, ~"/assets/icon@2x.png"}],
+        Render = fun(Link) -> fun
+            (~"/") -> <<"<a href=\"", Link/binary, "\">Link</a>">>;
+            (~"/about") -> ~"<h1 id=\"to p\">About</h1><p id=\"café\">Staff</p><p id=\"100%\">All</p>";
+            (~"/assets/icon@2x.png") -> <<0, 1, 2>>
+        end end,
+        lists:foreach(fun(Prefix) ->
+            lists:foreach(fun({Link, Published}) ->
+                _ = zev_static:export(Directory, Entries, Render(Link), #{prefix => Prefix}),
+                contains(read(Directory, "index.html"),
+                    <<"href=\"", Prefix/binary, Published/binary, "\"">>),
+                ?assertEqual(ok, zev_static:validate(Directory))
+            end, [{~"/assets/icon%402x.png", ~"/assets/icon%402x.png"},
+                  {~"assets/%69con@2x.png?v=1", ~"/assets/icon%402x.png?v=1"},
+                  {~"/%61bout#to%20p", ~"/about/#to%20p"},
+                  {~"/about#caf%C3%A9", ~"/about/#caf%C3%A9"},
+                  {~"/about#100%25", ~"/about/#100%25"}]),
+            %% One decoding only: %2540 names a file called icon%402x.png.
+            Unlisted = [~"/my%20page", ~"/caf%C3%A9", ~"/assets/icon%2540x.png", ~"/about%25"],
+            lists:foreach(fun(Link) ->
+                ?assertError({unexported_link, ~"/", Link},
+                    zev_static:export(Directory, Entries, Render(Link), #{prefix => Prefix})),
+                Written = <<Prefix/binary, Link/binary>>,
+                Home = <<Prefix/binary, "/">>,
+                ok = file:write_file(filename:join(Directory, "index.html"),
+                    <<"<a href=\"", Written/binary, "\">Link</a>">>),
+                ?assertError({missing_export_destination, Home, Written},
+                    zev_static:validate(Directory))
+            end, Unlisted)
+        end, [<<>>, ~"/project"])
     end).
 
 entries() -> [{page, <<"/">>}, {page, <<"/articles/first">>}, {page, <<"/articles/second">>},

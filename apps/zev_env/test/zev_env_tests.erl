@@ -53,6 +53,20 @@ secret_display_and_errors_test() -> with_env("secret-sentinel-9281", fun(Name) -
     end
 end).
 
+%% A plain key, or a value revealed twice, is the accident the wrapper covers:
+%% the whole exception, stack frames included, must not repeat the argument.
+reveal_of_a_plain_value_does_not_echo_it_test() ->
+    Marker = ~"secret-sentinel-4417",
+    [begin
+        {Class, Reason, Stack} = try zev_env:reveal(Value) of _ -> error(expected_failure)
+            catch C:R:S -> {C, R, S} end,
+        ?assertEqual({error, invalid_secret}, {Class, Reason}),
+        Printed = iolist_to_binary(io_lib:format("~0tp", [{Class, Reason, Stack}])),
+        ?assertEqual(nomatch, binary:match(Printed, Marker))
+    end || Value <- [Marker, binary_to_list(Marker), {zev_secret, Marker},
+                     {zev_secret, fun(_) -> Marker end}, #{key => Marker}]],
+    ok.
+
 file_sources_test() -> with_env(false, fun(Name) -> with_file(fun(Path) ->
     ok = file:write_file(Path, <<"# Local only\r\nZEV_ENV_TEST_VALUE='hello # world'\r\nEMPTY=\nLITERAL=\"${HOME}\\n\"\n">>),
     Local = zev_env:from_file(Path),
@@ -67,6 +81,25 @@ file_sources_test() -> with_env(false, fun(Name) -> with_file(fun(Path) ->
     ok = file:write_file(Path, <<255>>),
     ?assertError({invalid_env_file, expected_utf8}, zev_env:from_file(Path))
 end) end).
+
+%% Some Windows editors save UTF-8 with a leading byte-order mark.
+leading_byte_order_mark_is_ignored_test() -> with_file(fun(Path) ->
+    Mark = <<16#EF, 16#BB, 16#BF>>,
+    ok = file:write_file(Path, <<Mark/binary, "FIRST=one\r\nSECOND='two'\r\n">>),
+    ?assertEqual(#{~"FIRST" => ~"one", ~"SECOND" => ~"two"}, zev_env:from_file(Path)),
+    ok = file:write_file(Path, <<Mark/binary, "# Local only\nFIRST=one\n">>),
+    ?assertEqual(#{~"FIRST" => ~"one"}, zev_env:from_file(Path)),
+    ok = file:write_file(Path, Mark),
+    ?assertEqual(#{}, zev_env:from_file(Path)),
+    %% Line numbers still count from the first line, and a mark anywhere else
+    %% is part of a name, which makes that line malformed.
+    ok = file:write_file(Path, <<Mark/binary, "FIRST=one\nnot a pair\n">>),
+    ?assertError({invalid_env_file, {line, 2}}, zev_env:from_file(Path)),
+    ok = file:write_file(Path, <<"FIRST=one\n", Mark/binary, "SECOND=two\n">>),
+    ?assertError({invalid_env_file, {line, 2}}, zev_env:from_file(Path)),
+    ok = file:write_file(Path, <<Mark/binary, Mark/binary, "FIRST=one\n">>),
+    ?assertError({invalid_env_file, {line, 1}}, zev_env:from_file(Path))
+end).
 
 secret_files_and_limits_test() -> with_env(false, fun(Name) -> with_file(fun(Path) ->
     os:putenv(Name, Path),

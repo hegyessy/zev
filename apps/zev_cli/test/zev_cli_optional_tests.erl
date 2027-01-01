@@ -372,6 +372,25 @@ optional_setup_preserves_custom_settings_test() -> with_project(fun(Root) ->
     ?assertEqual([], plan(Root, [sessions, data]))
 end).
 
+%% Erlang accepts white space and comments between # and {. New settings go
+%% inside the braces wherever they are, and the module still compiles.
+spaced_map_braces_test() -> with_project(fun(Root) ->
+    Generated = read(Root, "src/cli_example.erl"),
+    Source = binary:replace(Generated, ~"#{ip => Ip, views => #{layout => ~\"layouts/site\"}}",
+        ~"# {ip => Ip, static => #\n        %% Static files.\n        {}, views => #{layout => ~\"layouts/site\"}}"),
+    ?assertNotEqual(Generated, Source),
+    ok = write(Root, "src/cli_example.erl", Source),
+    ok = zev_cli_files:apply(Root, plan(Root, [sessions]), existing, false),
+    ?assertMatch(#{sessions := #{store := memory, origin := development}}, app_config(Root)),
+    ok = zev_cli_files:apply(Root, plan(Root, [live]), existing, false),
+    ?assertMatch(#{static := #{include := [_]}}, app_config(Root)),
+    Collection = zev_cli_optional:collection(Root, "cli_example", posts, #{path => ~"/journal/:slug"}, []),
+    ok = zev_cli_files:apply(Root, Collection, existing, false),
+    ?assertMatch(#{content := #{posts := #{path := ~"/journal/:slug"}}, static := #{include := [_]},
+        sessions := #{store := memory}, views := #{layout := ~"layouts/site"}}, app_config(Root)),
+    ?assertNotEqual(nomatch, binary:match(read(Root, "src/cli_example.erl"), ~"%% Static files.\n"))
+end).
+
 optional_setup_preserves_module_layout_test() -> with_project(fun(Root) ->
     Source = binary:replace(read(Root, "src/cli_example.erl"),
         ~"layout => ~\"layouts/site\"", ~"layout => cli_example_layout"),

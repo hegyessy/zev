@@ -4,7 +4,7 @@
 -moduledoc false.
 -compile(warn_missing_doc).
 -export([run/3, rewrite/3, replace/3, select/3, marker_check/2, checkout_check/1,
-    snapshot/2, checked/1, apply_upgrade/6]).
+    snapshot/2, checked/1, apply_upgrade/6, remote_tags/3]).
 
 run(#{root := Root, build_root := BuildRoot}, Options, Rebar) ->
     try
@@ -15,7 +15,8 @@ run(#{root := Root, build_root := BuildRoot}, Options, Rebar) ->
         Url = maps:get(url, hd(Deps)),
         Tags = case Url of
             registry -> zev_cli_registry:tags(Config);
-            _ -> remote_tags(Root, Url)
+            %% The registry lookup on the other branch has the same deadline.
+            _ -> remote_tags(Root, Url, 15000)
         end,
         Target = select(Tags, [maps:get(tag, D) || D <- Deps], maps:get(target, Options, undefined)),
         case lists:all(fun(D) -> maps:get(tag, D) =:= Target end, Deps) of
@@ -87,24 +88,24 @@ select(Tags, Current, Explicit) ->
         true -> fail("The target is older than a current Ze'ev pin. To go back, restore committed rebar.config, rebar.config.script, and rebar.lock from Git.");
         false -> Target
     end.
-remote_tags(Root, Url) ->
-    case os:find_executable("git") of
+-doc false.
+remote_tags(Root, Url, Timeout) ->
+    Git = case os:find_executable("git") of
         false -> fail("Git is required to list releases. Install Git and retry.");
-        Git ->
-            Port = open_port({spawn_executable, Git}, [binary, exit_status, stderr_to_stdout,
-                {args, ["ls-remote", "--tags", "--", Url]}, {cd, Root}]),
-            {Status, Output} = collect(Port, []),
-            case Status of
-                0 -> [binary_to_list(Tag) || Line <- binary:split(Output, ~"\n", [global]),
-                    [_, <<"refs/tags/", Tag/binary>>] <- [binary:split(Line, ~"\t")],
-                    zev_cli_deps:semver(Tag) =/= error];
-                _ -> fail("Cannot list release tags from the configured repository. Check Git/SSH access to the repository or mirror; run git ls-remote --tags locally to diagnose access errors.")
-            end
+        Exe -> Exe
+    end,
+    case zev_cli_deps:git(Git, ["ls-remote", "--tags", "--", Url], Root, Timeout) of
+        {ok, Output} -> [binary_to_list(Tag) || Line <- binary:split(Output, ~"\n", [global]),
+            [_, <<"refs/tags/", Tag/binary>>] <- [binary:split(Line, ~"\t")],
+            zev_cli_deps:semver(Tag) =/= error];
+        timeout -> fail(io_lib:format("Listing release tags took longer than ~b seconds and was stopped. "
+            "The repository host may be unreachable, or Git may be waiting for an answer, such as an SSH key passphrase, "
+            "that zev upgrade never gives. Run git ls-remote --tags locally to see what it waits for.", [Timeout div 1000]));
+        credentials -> fail("The configured repository needs credentials that Git could not supply without asking, "
+            "and zev upgrade never prompts for them. Sign in first, for example by adding "
+            "your SSH key to ssh-agent or setting up a Git credential helper; confirm with git ls-remote --tags, then retry.");
+        failed -> fail("Cannot list release tags from the configured repository. Check Git/SSH access to the repository or mirror; run git ls-remote --tags locally to diagnose access errors.")
     end.
-collect(Port, Acc) -> receive
-    {Port, {data, Data}} -> collect(Port, [Data | Acc]);
-    {Port, {exit_status, Status}} -> {Status, iolist_to_binary(lists:reverse(Acc))}
-end.
 
 %% Match parsed literal dependency tuples, then replace only the string token
 %% inside {tag, ...} or a version requirement. Tokens supply byte-accurate source spans, preserving even
@@ -193,18 +194,11 @@ apply_upgrade(Root, Original, Planned, Deps, Target, Rebar) ->
         io:format("Updating dependencies with rebar3 upgrade ~s...~n", [Names]),
         case Rebar(Root, ["upgrade", Names], []) of
             0 -> ok;
-            Code -> throw({dependency_failure, Code})
+            Code -> fail(io_lib:format("rebar3 upgrade exited with status ~b", [Code]))
         end
-    catch Class:Reason ->
-        restore(Root, Original),
-        io:format("Dependency update failed (~p:~p). Original config and lock bytes restored; verifying the original build...~n", [Class, Reason]),
-        Verify = try Rebar(Root, ["eunit"], []) catch _:_ -> 1 end,
-        restore(Root, Original),
-        case Verify of
-            0 -> io:format("Original versions build and tests pass.~n");
-            _ -> io:format("Original files are restored, but verification failed. Fix the reported build/access error, then run bin/zev test.~n")
-        end,
-        throw({cli_error, "Upgrade stopped; original dependency files restored."})
+    catch
+        throw:{cli_error, Message} -> roll_back(Root, Original, string:trim(Message, trailing, "."), Rebar);
+        Class:Reason -> roll_back(Root, Original, io_lib:format("unexpected ~p: ~p", [Class, Reason]), Rebar)
     end,
     io:format("Running tests with rebar3 eunit...~n"),
     TestStatus = try Rebar(Root, ["eunit"], []) catch _:_ -> 1 end,
@@ -216,11 +210,52 @@ apply_upgrade(Root, Original, Planned, Deps, Target, Rebar) ->
             [io:format("  ~s~n", [Command]) || Command <- Commands],
             1
     end.
+
+roll_back(Root, Original, Cause, Rebar) ->
+    io:format("Dependency update failed: ~ts.~n", [Cause]),
+    restore(Root, Original),
+    io:format("Original files restored; verifying the original build...~n"),
+    Verify = try Rebar(Root, ["eunit"], []) catch _:_ -> 1 end,
+    %% rebar3 may have rewritten the lock while verifying.
+    restore(Root, Original),
+    case Verify of
+        0 -> io:format("Original versions build and tests pass.~n");
+        _ -> io:format("Original files are restored, but verification failed. Fix the reported build/access error, then run bin/zev test.~n")
+    end,
+    fail("Upgrade stopped; original dependency files restored.").
+
+%% Put back every file that can be put back. One path that cannot be written
+%% must not leave the others upgraded, or hide which ones still are.
+restore(Root, Original) ->
+    Failed = [{Name, Why} || {Name, Value} <- lists:sort(maps:to_list(Original)),
+        {error, Why} <- [write_value(filename:join(Root, Name), Value)]],
+    case Failed of
+        [] -> ok;
+        _ ->
+            Names = [Name || {Name, _} <- Failed],
+            io:format("Rollback is incomplete. Restored to the original: ~ts.~nNot restored: ~ts.~n"
+                "The app now mixes original and upgraded files. Do not build or commit it until every file is restored.~n",
+                [list(lists:sort(maps:keys(Original)) -- Names),
+                    list([io_lib:format("~ts (~p)", [Name, Why]) || {Name, Why} <- Failed])]),
+            %% The original bytes exist only in this process: keep them.
+            try backup(Root, maps:with(Names, Original)) of
+                Commands ->
+                    io:format("The original content was saved. Clear what blocks each path, then run from the app directory:~n"),
+                    [io:format("  ~s~n", [Command]) || Command <- Commands]
+            catch _:_ -> io:format("The original content could not be saved either. Restore those files from Git or a backup.~n")
+            end,
+            fail(["Upgrade stopped with an incomplete rollback. Not restored: ", list(Names), "."])
+    end.
+list([]) -> "none";
+list(Items) -> lists:join(", ", Items).
+
 write_changed(Root, Before, After) ->
-    [write_value(filename:join(Root, N), V) || {N, V} <- maps:to_list(After), V =/= maps:get(N, Before)], ok.
-restore(Root, Files) -> [write_value(filename:join(Root, N), V) || {N, V} <- maps:to_list(Files)], ok.
-write_value(Path, missing) -> case file:delete(Path) of ok -> ok; {error, enoent} -> ok; Error -> error({restore_failed, Path, Error}) end;
-write_value(Path, Data) -> case file:write_file(Path, Data) of ok -> ok; Error -> error({write_failed, Path, Error}) end.
+    [case write_value(filename:join(Root, N), V) of
+        ok -> ok;
+        {error, Why} -> fail(io_lib:format("cannot write ~ts (~p)", [N, Why]))
+    end || {N, V} <- lists:sort(maps:to_list(After)), V =/= maps:get(N, Before)], ok.
+write_value(Path, missing) -> case file:delete(Path) of {error, enoent} -> ok; Result -> Result end;
+write_value(Path, Data) -> file:write_file(Path, Data).
 backup(Root, Original) ->
     Name = ".zev-upgrade-backup-" ++ integer_to_list(erlang:system_time(microsecond)),
     Dir = filename:join(Root, Name), ok = file:make_dir(Dir),

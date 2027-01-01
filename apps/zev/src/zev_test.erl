@@ -31,11 +31,15 @@ Creates an empty client for a compiled handler and exact HTTP(S) origin without
 a trailing slash or path. Starts nothing. Independent calls create independent
 jars even when they share a handler. Invalid arguments raise
 `{invalid_test_client, invalid_handler_or_origin}`.
+
+Like a browser, the client leaves out a scheme's default port:
+`https://app.test:443` sends `origin: https://app.test`.
 """.
 -spec new(zev_web:app(), binary()) -> client().
 new(App, Origin) when is_function(App, 1) ->
     case zev_origin:valid(Origin) of
-        true -> #{app => App, origin => Origin, cookies => #{}};
+        %% Send what a browser would: it never writes a scheme's default port.
+        true -> #{app => App, origin => zev_origin:canonical(Origin), cookies => #{}};
         false -> error({invalid_test_client, invalid_handler_or_origin})
     end;
 new(_, _) -> error({invalid_test_client, invalid_handler_or_origin}).
@@ -234,7 +238,10 @@ follow(Client, #{status := Status} = Response, Limit) when is_integer(Limit), Li
 -spec body(zev_http:response()) -> binary().
 body(#{body := Body}) -> iolist_to_binary(Body).
 
--doc "Returns the configured origin for same-origin test requests.".
+-doc """
+Returns the origin this client sends with same-origin test requests: the
+configured one, without a scheme's default port.
+""".
 -spec origin(client()) -> binary().
 origin(#{origin := Origin}) -> Origin.
 

@@ -1,5 +1,6 @@
 -module(zev_dev_tests).
 -include_lib("eunit/include/eunit.hrl").
+-export([log/2]).
 
 snapshot_test() ->
     Root = filename:join(os:getenv("TMPDIR", "/tmp"), "zev-watch-" ++ integer_to_list(erlang:unique_integer([positive]))),
@@ -29,6 +30,45 @@ snapshot_test() ->
         ?assertNot(maps:is_key(Template, zev_dev:snapshot(Root, Root)))
     after file:del_dir_r(Root)
     end.
+
+%% Build settings are the files the build reads, where it reads them. A file with
+%% one of their names elsewhere in the watched folders is an ordinary file.
+settings_locations_test() ->
+    Root = filename:join(os:getenv("TMPDIR", "/tmp"), "zev-watch-" ++ integer_to_list(erlang:unique_integer([positive]))),
+    App = filename:join(Root, "apps/example"),
+    Settings = [filename:join(Root, "rebar.config"), filename:join(Root, "rebar.lock"),
+        filename:join(App, "rebar.config"), filename:join(App, "src/example.app.src")],
+    Ordinary = [filename:join(App, Name) || Name <- ["priv/public/rebar.lock", "priv/rebar.config",
+        "priv/views/tailwind.config", "priv/templates/example.app.src", "src/nested/example.app.src",
+        "include/rebar.config.script"]],
+    try
+        [begin ok = filelib:ensure_dir(Path), ok = file:write_file(Path, ~"#{}.\n") end || Path <- Settings ++ Ordinary],
+        Snapshot = zev_dev:snapshot(Root, App),
+        [?assertMatch({Path, {settings, _}}, {Path, maps:get(Path, Snapshot)}) || Path <- Settings],
+        [?assertMatch({Path, {resource, _}}, {Path, maps:get(Path, Snapshot)}) || Path <- Ordinary],
+        %% Watched where they would be, so that adding one is noticed.
+        [?assertMatch({Path, {settings, missing}}, {Path, maps:get(Path, Snapshot)}) || Path <-
+            [filename:join(Root, "rebar.config.script"), filename:join(App, "tailwind.config")]],
+        %% Only the project root has a lock file.
+        ?assertNot(maps:is_key(filename:join(App, "rebar.lock"), Snapshot))
+    after file:del_dir_r(Root)
+    end.
+
+%% A public file that happens to be called `rebar.lock` is published like any
+%% other; a change to the project's own `rebar.config` still asks for a restart.
+settings_named_file_elsewhere_test_() ->
+    {timeout, 60, fun() -> watched_fixture(fun settings_named_file_elsewhere/2) end}.
+
+settings_named_file_elsewhere(Root, _) ->
+    {ok, _} = zev_dev:start(zev_dev_fixture, Root, #{browser_reload => false}),
+    Worker = whereis(zev_dev_fixture),
+    Version = zev_resources:version(zev_dev_fixture),
+    ok = file:write_file(filename:join(Root, "priv/public/rebar.lock"), ~"public"),
+    await_version(Version, 800),
+    ?assertMatch(#{result := ready}, zev_dev:status(zev_dev_fixture)),
+    ?assertEqual(Worker, whereis(zev_dev_fixture)),
+    ok = file:write_file(filename:join(Root, "rebar.config"), ~"{deps, []}.\n"),
+    await_status(restart_required, 800).
 
 resource_paths_preserve_state_test_() ->
     [{timeout, 10, fun() -> resource_paths_preserve_state(Format, Layout) end} ||
@@ -401,6 +441,163 @@ watcher_restarts(Root, _) ->
     Third = Restart(Restart(First)),
     ?assertEqual(Supervisor, whereis(zev_dev_sup)),
     ?assert(is_process_alive(Third)),
+    ?assertMatch(#{result := ready}, zev_dev:status(zev_dev_fixture)).
+
+%% rebar3 can block for good, in a hook for instance. The build then has a
+%% deadline, as a Tailwind build has: the program is stopped, the build counts as
+%% failed, and the next save compiles again.
+compile_deadline_test_() ->
+    {timeout, 60, fun() -> watched_fixture(fun compile_deadline/2) end}.
+
+compile_deadline(Root, Temp) ->
+    Source = filename:join(Root, "src/zev_dev_probe.erl"),
+    Rebar = filename:join(Temp, "bin/rebar3"),
+    Block = filename:join(Temp, "block"),
+    Runs = filename:join(Temp, "runs"),
+    ok = filelib:ensure_dir(Rebar),
+    %% Stands in for `rebar3 do clean --apps APP, compile`, run in the project
+    %% root. It blocks while `../block` exists and succeeds otherwise.
+    ok = file:write_file(Rebar, ~"""
+        #!/bin/sh
+        if [ -e ../block ]; then
+            echo $$ > ../block
+            echo blocked >> ../runs
+            exec sleep 300
+        fi
+        echo finished >> ../runs
+        """),
+    ok = file:change_mode(Rebar, 8#755),
+    Path = os:getenv("PATH"),
+    true = os:putenv("PATH", filename:dirname(Rebar) ++ ":" ++ Path),
+    Blocked = fun() ->
+        ok = file:write_file(Block, <<>>),
+        ok = file:write_file(Source, integer_to_binary(erlang:unique_integer())),
+        await(fun() -> file:read_file(Block) =/= {ok, <<>>} end, 800),
+        {ok, OsPid} = file:read_file(Block),
+        ok = file:delete(Block),
+        string:trim(binary_to_list(OsPid))
+    end,
+    Running = fun(OsPid) -> os:cmd("kill -0 " ++ OsPid ++ " 2>/dev/null && echo running") =/= [] end,
+    try
+        {ok, Watcher} = zev_dev:start(zev_dev_fixture, Root, #{browser_reload => false}),
+        First = Blocked(),
+        ?assertMatch(#{result := compiling}, zev_dev:status(zev_dev_fixture)),
+        #{build := #{port := Port, deadline := Deadline}} = sys:get_state(Watcher),
+        Left = erlang:read_timer(Deadline),
+        ?assert(is_integer(Left) andalso Left =< 180000),
+        %% Do not wait three minutes: deliver what the timer is going to send.
+        Watcher ! {build_timeout, Port},
+        await_status(compile_error, 800),
+        ?assertEqual(undefined, erlang:port_info(Port)),
+        await(fun() -> not Running(First) end, 800),
+        ?assertEqual(Watcher, watcher()),
+        %% The next save is compiled, by a build that now finishes.
+        ok = file:write_file(Source, ~"next"),
+        await_status(ready, 800),
+        ?assertEqual({ok, ~"blocked\nfinished\n"}, file:read_file(Runs)),
+        %% Stopping the watcher stops a build that is still running.
+        Second = Blocked(),
+        ?assert(Running(Second)),
+        ok = zev_dev:stop(zev_dev_fixture),
+        await(fun() -> not Running(Second) end, 800)
+    after
+        os:putenv("PATH", Path)
+    end.
+
+%% The watcher applies a build itself, so it cannot answer while the application
+%% is slow to stop or start. The caller gets an answer either way, not an exit.
+status_of_busy_watcher_test_() ->
+    {timeout, 60, fun() -> watched_fixture(fun status_of_busy_watcher/2) end}.
+
+status_of_busy_watcher(Root, _) ->
+    {ok, Watcher} = zev_dev:start(zev_dev_fixture, Root, #{browser_reload => false}),
+    %% A suspended watcher answers no more than one that is restarting the app.
+    ok = sys:suspend(Watcher),
+    ?assertEqual({error, timeout}, zev_dev:status(zev_dev_fixture)),
+    ok = sys:resume(Watcher),
+    ?assertMatch(#{result := ready}, zev_dev:status(zev_dev_fixture)),
+    %% A watcher that goes away while it is being asked is no longer there.
+    ok = sys:suspend(Watcher),
+    Self = self(),
+    spawn_link(fun() -> Self ! {status, zev_dev:status(zev_dev_fixture)} end),
+    await(fun() ->
+        {messages, Messages} = process_info(Watcher, messages),
+        lists:any(fun(Message) -> element(1, Message) =:= '$gen_call' end, Messages)
+    end, 800),
+    exit(Watcher, kill),
+    receive {status, Status} -> ?assertEqual({error, not_found}, Status)
+    after 10000 -> error(no_answer)
+    end.
+
+%% A file that stays unreadable fails every poll, twice a second, in the same
+%% way. That is said once, and again only when the problem changes or returns.
+lasting_problem_is_reported_once_test_() ->
+    {timeout, 60, fun() -> watched_fixture(fun lasting_problem_is_reported_once/2) end}.
+
+lasting_problem_is_reported_once(Root, Temp) ->
+    Priv = filename:join(Root, "priv"),
+    Kept = filename:join(Temp, "priv"),
+    {ok, Watcher} = zev_dev:start(zev_dev_fixture, Root, #{browser_reload => false}),
+    %% No poll may see the folder half way through either change.
+    Paused = fun(Change) -> ok = sys:suspend(Watcher), Change(), ok = sys:resume(Watcher) end,
+    Break = fun() -> Paused(fun() -> ok = file:rename(Priv, Kept), ok = file:write_file(Priv, <<>>) end) end,
+    Restore = fun() -> Paused(fun() -> ok = file:delete(Priv), ok = file:rename(Kept, Priv) end) end,
+    %% Each call is one poll, finished; the watcher's own timer adds more.
+    Polls = fun(Count) ->
+        [begin Watcher ! poll, sys:get_state(Watcher) end || _ <- lists:seq(1, Count)],
+        notices([])
+    end,
+    ok = logger:add_handler(?MODULE, ?MODULE, #{config => self()}),
+    try
+        Break(),
+        ?assertMatch(["Ze'ev dev: could not inspect files" ++ _], Polls(6)),
+        ?assertMatch(#{result := ready}, zev_dev:status(zev_dev_fixture)),
+        Restore(),
+        ?assertMatch(["Ze'ev dev: files can be inspected again" ++ _], Polls(3)),
+        Break(),
+        ?assertMatch(["Ze'ev dev: could not inspect files" ++ _], Polls(3)),
+        Restore(),
+        ?assertEqual(Watcher, watcher())
+    after logger:remove_handler(?MODULE)
+    end.
+
+%% A logger handler: passes the watcher's notices to the test process.
+log(#{msg := {"Ze'ev dev: " ++ _ = Format, _}}, #{config := Test}) -> Test ! {notice, Format};
+log(_, _) -> ok.
+
+notices(Seen) ->
+    receive {notice, Format} -> notices([Format | Seen])
+    after 0 -> lists:reverse(Seen)
+    end.
+
+%% A mistake in the call is reported at the call, by name, before anything starts.
+start_errors_test_() ->
+    {timeout, 60, fun() -> watched_fixture(fun start_errors/2) end}.
+
+start_errors(Root, Temp) ->
+    Start = fun(Options) -> zev_dev:start(zev_dev_fixture, Root, Options) end,
+    ?assertError({invalid_option, dev, options, {unknown_keys, [reload, transport]}},
+        Start(#{transport => sse, reload => true})),
+    ?assertError({invalid_option, dev, options, expected_map}, Start([{browser_reload, false}])),
+    ?assertError({invalid_option, dev, browser_reload, expected_boolean}, Start(#{browser_reload => no})),
+    ?assertError({invalid_option, dev, reload_transport, expected_sse_or_polling},
+        Start(#{reload_transport => websocket})),
+    ?assertError({invalid_option, dev, source_dir, expected_path}, Start(#{source_dir => 42})),
+    %% The folder must be an application's: the one holding its `src`.
+    ?assertError({invalid_option, dev, source_dir, expected_directory_with_src},
+        Start(#{source_dir => filename:join(Root, "src")})),
+    ?assertError({invalid_option, dev, source_dir, expected_directory_with_src},
+        Start(#{source_dir => unicode:characters_to_binary(filename:join(Temp, "missing"))})),
+    %% Without the option, the folder is worked out from the project root.
+    ?assertError({invalid_option, dev, source_dir, expected_directory_with_src},
+        zev_dev:start(zev_dev_fixture, Temp)),
+    ok = application:stop(zev_dev_fixture),
+    ?assertEqual({error, {not_started, zev_dev_fixture}}, Start(#{browser_reload => false})),
+    {ok, _} = application:ensure_all_started(zev_dev),
+    ?assertEqual({error, not_found}, zev_dev:status(zev_dev_fixture)),
+    %% Nothing is left behind to get in the way of the corrected call.
+    {ok, _} = application:ensure_all_started(zev_dev_fixture),
+    {ok, _} = Start(#{browser_reload => false}),
     ?assertMatch(#{result := ready}, zev_dev:status(zev_dev_fixture)).
 
 %% Runs `Fun(Root, Temp)` with the fixture application started from an empty

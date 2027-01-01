@@ -11,7 +11,7 @@ copy(Source, Directory, Schemas) ->
     read(Source, fun(Db) ->
         verify(Db, Schemas),
         create_directory(Directory),
-        case esqlite3:q(Db, "VACUUM INTO ?", [unicode:characters_to_binary(Partial)]) of
+        case query(Db, "VACUUM INTO ?", [unicode:characters_to_binary(Partial)]) of
             [] -> ok;
             _ -> fail("SQLite could not finish the copy. Choose a new destination after checking storage.")
         end
@@ -33,14 +33,26 @@ read(Source, Fun) ->
 %% must never pass as a backup, even if the entire schema could be created.
 verify(Db, Schemas) ->
     maybe
-        [[~"ok"]] ?= esqlite3:q(Db, "PRAGMA integrity_check(1)"),
-        [] ?= esqlite3:q(Db, "SELECT 1 FROM pragma_foreign_key_check LIMIT 1"),
-        [[1]] ?= esqlite3:q(Db, "SELECT 1 FROM _zev_schema LIMIT 1"),
+        [[~"ok"]] ?= query(Db, "PRAGMA integrity_check(1)", []),
+        [] ?= query(Db, "SELECT 1 FROM pragma_foreign_key_check LIMIT 1", []),
+        [[1]] ?= query(Db, "SELECT 1 FROM _zev_schema LIMIT 1", []),
         {ok, _} ?= zev_sqlite_schema:plan(Db, Schemas),
         ok
     else
+        {error, busy} -> busy();
         _ -> fail("SQLite integrity, references or schema checks failed. Use the matching application version.")
     end.
+
+%% A lock held by a running application says nothing about the file. Report
+%% it here, in the words of the other offline commands, so that no caller
+%% can take it for a failed check or a failed copy.
+query(Db, SQL, Args) ->
+    case zev_sqlite:query(Db, SQL, Args) of
+        {error, Code} when Code band 255 =:= 5; Code band 255 =:= 6 -> busy();
+        Result -> Result
+    end.
+
+busy() -> fail("Database busy. Stop other database users before retrying.").
 
 create_directory(Directory) ->
     case file:make_dir(Directory) of

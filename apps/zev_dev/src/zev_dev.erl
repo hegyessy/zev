@@ -9,11 +9,17 @@ restart application workers while preserving VM/dependencies; supported
 template/asset changes refresh site resources without worker restarts.
 
 Compile failures retain running code; resource failures retain working snapshots.
+A `rebar3` or Tailwind run that takes longer than three minutes is stopped and
+counts as a failed build (`compile_error`); the next save builds again.
 A watched file that cannot be read for a moment (an editor replacing it, a
-half-saved `tailwind.config`) is reported and read again on the next poll; a build
+half-saved `tailwind.config`) is reported once and read again on every poll; a build
 finishing at that moment is not applied but repeated once the files read again.
 Restart failure may leave the application stopped: inspect `status/1`/logs.
-Build settings/`.app.src` changes require a full development-server restart.
+Build settings changes require a full development-server restart: the project
+root's `rebar.config`, `rebar.config.script` and `rebar.lock`, the application
+folder's own `rebar.config` and `rebar.config.script` in an umbrella project, its
+`tailwind.config`, and `src/*.app.src`. A file with one of those names anywhere
+else is an ordinary watched file.
 Not a production deployment or hot-upgrade mechanism.
 """.
 -compile(warn_missing_doc).
@@ -21,6 +27,9 @@ Not a production deployment or hot-upgrade mechanism.
 -include_lib("kernel/include/file.hrl").
 -export([start/2, start/3, stop/1, status/1, start_link/3, snapshot/2]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
+
+%% How long one rebar3 or Tailwind run may take before it is stopped.
+-define(BUILD_DEADLINE, 180000).
 
 -doc "Starts a watcher with browser reload enabled over SSE; see `start/3`.".
 start(App, Root) -> start(App, Root, #{}).
@@ -33,17 +42,38 @@ Starts a supervised watcher for an already running application atom.
 - `source_dir`: application directory; defaults to `Root` if it contains `src/`,
   otherwise `Root/apps/APP`.
 
-Starts `zev_dev` dependencies; returns `{ok, Pid}` or supervisor error.
-Source directory must exist; invalid options raise errors. Recompilation requires
-`rebar3` on PATH. End the session with `stop/1`.
+Starts `zev_dev` dependencies; returns `{ok, Pid}`, `{error, {not_started, App}}`
+when the application is not running, or a supervisor error such as
+`{error, {already_started, Pid}}` for a second watcher of one application.
+
+A mistake in `Options` raises `{invalid_option, dev, Key, Reason}` before
+anything starts:
+
+- `options`: `expected_map`, or `{unknown_keys, Keys}` with the sorted keys.
+- `browser_reload`: `expected_boolean`.
+- `reload_transport`: `expected_sse_or_polling`.
+- `source_dir`: `expected_path` for anything but a file name, or
+  `expected_directory_with_src` when the directory, given or worked out from
+  `Root`, has no `src` directory in it.
+
+Recompilation requires `rebar3` on PATH. End the session with `stop/1`.
 """.
-start(App, Root, Options) when is_atom(App), is_map(Options) ->
-    true = maps:without([browser_reload, reload_transport, source_dir], Options) =:= #{},
-    true = is_boolean(maps:get(browser_reload, Options, true)),
-    true = lists:member(maps:get(reload_transport, Options, sse), [sse, polling]),
-    {ok, _} = application:ensure_all_started(zev_dev),
-    supervisor:start_child(zev_dev_sup, #{id => App,
-        start => {?MODULE, start_link, [App, filename:absname(Root), Options]}}).
+start(App, Root, Options) when is_atom(App) ->
+    ok = zev_options:allowed(Options, [browser_reload, reload_transport, source_dir], dev),
+    ok = zev_options:require(is_boolean(maps:get(browser_reload, Options, true)),
+        dev, browser_reload, expected_boolean),
+    ok = zev_options:require(lists:member(maps:get(reload_transport, Options, sse), [sse, polling]),
+        dev, reload_transport, expected_sse_or_polling),
+    _ = source(App, path(Root), Options),
+    %% Checked here as well as in the watcher: the supervisor wraps a failure to
+    %% start in its own report of the child, which hides the reason.
+    case lists:keymember(App, 1, application:which_applications()) of
+        true ->
+            {ok, _} = application:ensure_all_started(zev_dev),
+            supervisor:start_child(zev_dev_sup, #{id => App,
+                start => {?MODULE, start_link, [App, filename:absname(Root), Options]}});
+        false -> {error, {not_started, App}}
+    end.
 -doc """
 Stops/removes the watcher, disables browser reload, and cleans any active build
 without stopping the application. Returns `ok` or supervisor error, including
@@ -55,14 +85,25 @@ stop(App) ->
         Error -> Error
     end.
 -doc """
-Returns `#{app => App, source => Directory, result => State}` or
-`{error, not_found}`. States: `ready`, `compiling`, `compile_error`, `resource_error`,
-`startup_error`, `reload_error`, `restart_required`. Describes the last operation,
-not server health; inspect logs for causes. Requires a running `zev_dev` supervisor.
+Returns `#{app => App, source => Directory, result => State}`, or
+`{error, not_found}` when no watcher is running for `App`. States: `ready`,
+`compiling`, `compile_error`, `resource_error`, `startup_error`, `reload_error`,
+`restart_required`. Describes the last operation, not server health; inspect logs
+for causes.
+
+Returns `{error, timeout}` when the watcher does not answer within five seconds.
+It applies a build itself, so it is busy while the application stops and starts
+again; ask again later. Requires a running `zev_dev` supervisor.
 """.
 status(App) ->
     case lists:keyfind(App, 1, supervisor:which_children(zev_dev_sup)) of
-        {App, Pid, _, _} when is_pid(Pid) -> gen_server:call(Pid, status);
+        {App, Pid, _, _} when is_pid(Pid) ->
+            try gen_server:call(Pid, status)
+            catch
+                exit:{timeout, _} -> {error, timeout};
+                %% Stopped, or being restarted, between the lookup and the call.
+                exit:_ -> {error, not_found}
+            end;
         _ -> {error, not_found}
     end.
 -doc false.
@@ -73,19 +114,13 @@ start_link(App, Root, Options) ->
 init({App, Root, Options}) ->
     process_flag(trap_exit, true),
     true = lists:keymember(App, 1, application:which_applications()),
-    %% The CLI knows the selected app folder. Keep the traditional defaults for
-    %% callers starting a watcher directly in a flat or umbrella project.
-    DefaultSource = case filelib:is_dir(filename:join(Root, "src")) of
-        true -> Root;
-        false -> filename:join([Root, "apps", atom_to_list(App)])
-    end,
-    Source = path(maps:get(source_dir, Options, DefaultSource)),
-    true = filelib:is_dir(filename:join(Source, "src")),
+    Source = source(App, Root, Options),
     Ebin = filename:join(code:lib_dir(App), "ebin"),
     %% Starting must not depend on every file being readable at this instant;
     %% without a snapshot, the first poll that reads the files sets the baseline.
-    Initial = try snapshot(Root, Source, App) catch Class:Reason ->
-        notice("could not inspect files (~p:~tp); retrying.", [Class, Reason]), undefined
+    {Initial, Problem} = try {snapshot(Root, Source, App), undefined} catch Class:Reason ->
+        notice("could not inspect files (~p:~tp); retrying.", [Class, Reason]),
+        {undefined, {Class, Reason}}
     end,
     Modules = [M || {M, _, _} <- beams(Ebin)],
     %% Keep the last working app callable while its build artifacts are rebuilt.
@@ -98,16 +133,26 @@ init({App, Root, Options}) ->
     timer(),
     {ok, #{app => App, root => Root, source => Source, ebin => Ebin,
         modules => Modules, initial => Initial, applied => Initial, seen => Initial, pending => undefined,
-        build => undefined, result => ready, browser => Browser}}.
+        build => undefined, result => ready, browser => Browser, problem => Problem}}.
 
 -doc false.
 handle_call(status, _, State) -> {reply, maps:with([result, app, source], State), State}.
 -doc false.
 handle_cast(_, State) -> {noreply, State}.
 -doc false.
-handle_info(poll, State) ->
-    Next = try poll(State) catch Class:Reason ->
-        notice("could not inspect files (~p:~tp); retrying.", [Class, Reason]), State
+%% A file that stays unreadable fails every poll in the same way. Say so once,
+%% and again when the problem changes, instead of twice a second.
+handle_info(poll, #{problem := Problem} = State) ->
+    Next = try poll(State) of
+        Polled when Problem =:= undefined -> Polled;
+        Polled ->
+            notice("files can be inspected again.", []),
+            Polled#{problem => undefined}
+    catch
+        Class:Reason when {Class, Reason} =:= Problem -> State;
+        Class:Reason ->
+            notice("could not inspect files (~p:~tp); retrying.", [Class, Reason]),
+            State#{problem => {Class, Reason}}
     end,
     timer(),
     {noreply, Next};
@@ -151,6 +196,14 @@ handle_info({tailwind_timeout, Port}, #{build := #{kind := tailwind, port := Por
     zev_tailwind:cancel(Build),
     notice("Tailwind compilation timed out; keeping the last working page and styles.", []),
     {noreply, State#{build => undefined, result => compile_error}};
+%% A rebar3 that never finishes (a hook waiting for input, say) would otherwise
+%% leave the watcher compiling for good, with every later save ignored.
+handle_info({build_timeout, Port}, #{build := #{kind := erlang, port := Port, tailwind := Tailwind}} = State) ->
+    stop_port(Port),
+    discard_tailwind(Tailwind),
+    notice("compilation timed out after ~b seconds and was stopped; the running app is unchanged. Save again to retry.",
+        [?BUILD_DEADLINE div 1000]),
+    {noreply, State#{build => undefined, result => compile_error}};
 handle_info(_, State) -> {noreply, State}.
 -doc false.
 terminate(_, #{browser := Browser, build := Build}) ->
@@ -158,11 +211,29 @@ terminate(_, #{browser := Browser, build := Build}) ->
     case Build of
         #{kind := tailwind} -> zev_tailwind:cancel(Build);
         #{kind := erlang, port := Port, tailwind := Tailwind} ->
-            try port_close(Port) catch error:badarg -> ok end,
+            stop_port(Port),
             discard_tailwind(Tailwind);
         _ -> ok
     end,
     ok.
+
+%% The CLI knows the selected app folder. Keep the traditional defaults for
+%% callers starting a watcher directly in a flat or umbrella project.
+source(App, Root, Options) ->
+    Source = case Options of
+        #{source_dir := Directory} ->
+            Name = try unicode:characters_to_list(Directory) catch error:badarg -> invalid end,
+            ok = zev_options:require(is_list(Name), dev, source_dir, expected_path),
+            filename:absname(Name);
+        #{} ->
+            case filelib:is_dir(filename:join(Root, "src")) of
+                true -> Root;
+                false -> filename:join([Root, "apps", atom_to_list(App)])
+            end
+    end,
+    ok = zev_options:require(filelib:is_dir(filename:join(Source, "src")),
+        dev, source_dir, expected_directory_with_src),
+    Source.
 
 timer() -> erlang:send_after(500, self(), poll).
 notice(Format, Args) -> logger:notice("Ze'ev dev: " ++ Format, Args).
@@ -217,7 +288,7 @@ tailwind(Snap, #{source := Source} = State) ->
     try
         {module, zev_tailwind} = code:ensure_loaded(zev_tailwind),
         #{port := Port} = Build = zev_tailwind:start(Source),
-        erlang:send_after(180000, self(), {tailwind_timeout, Port}),
+        erlang:send_after(?BUILD_DEADLINE, self(), {tailwind_timeout, Port}),
         State#{build => Build#{kind => tailwind, snapshot => Snap}, result => compiling}
     catch Class:Reason ->
         notice("Tailwind could not start (~p:~tp); keeping the last working page and styles.", [Class, Reason]),
@@ -298,7 +369,35 @@ compile(Snap, #{root := Root, app := App, modules := Modules} = State, Tailwind)
                 %% a second edit in the same second, even though our hashes notice it.
                 {args, ["do", "clean", "--apps", atom_to_list(App) ++ ",", "compile"]}, {cd, Root},
                 {env, case Tailwind of none -> []; _ -> [{"ZEV_TAILWIND_SKIP", "1"}] end}]),
-            State#{build => #{kind => erlang, port => Port, snapshot => Snap, tailwind => Tailwind}, result => compiling}
+            Deadline = erlang:send_after(?BUILD_DEADLINE, self(), {build_timeout, Port}),
+            State#{build => #{kind => erlang, port => Port, deadline => Deadline, snapshot => Snap,
+                tailwind => Tailwind}, result => compiling}
+    end.
+
+%% Closing a port only closes the program's input and output. The program itself
+%% has to be stopped as well, or a blocked rebar3 outlives the watcher.
+stop_port(Port) ->
+    case erlang:port_info(Port, os_pid) of
+        {os_pid, Pid} ->
+            {Exe, Args} = case os:type() of
+                {win32, _} -> {os:find_executable("taskkill"), ["/PID", integer_to_list(Pid), "/T", "/F"]};
+                _ -> {os:find_executable("kill"), ["-TERM", integer_to_list(Pid)]}
+            end,
+            %% Without the program, or if it cannot be started, closing the
+            %% port below is all that can be done. The watcher must not fail.
+            try Exe =/= false andalso
+                    stopped(open_port({spawn_executable, Exe}, [exit_status, stderr_to_stdout, {args, Args}]))
+            catch error:_ -> ok
+            end;
+        undefined -> ok
+    end,
+    try port_close(Port) catch error:badarg -> ok end,
+    ok.
+stopped(Killer) ->
+    receive
+        {Killer, {data, _}} -> stopped(Killer);
+        {Killer, {exit_status, _}} -> ok
+    after 2000 -> try port_close(Killer) catch error:badarg -> ok end
     end.
 
 reload(#{app := App, ebin := Ebin, modules := Previous, seen := Snap} = State, LoadCode) ->
@@ -363,7 +462,12 @@ snapshot(Root0, Source0, App) ->
             {error, Reason} -> error({watch_directory, Path, Reason})
         end
     end, Directories) ++ resource_files(App, Source),
-    Settings = [filename:join(Root, N) || N <- ["rebar.config", "rebar.config.script", "rebar.lock"]],
+    %% Build settings are these files and no others: a `rebar.lock` saved under
+    %% `priv/public` is a public file. In an umbrella project the application's
+    %% folder has a `rebar.config` of its own beside the project's.
+    Settings = [filename:join(Root, "rebar.lock"), Tailwind | [filename:join(Dir, N) ||
+        Dir <- [Root, Source], N <- ["rebar.config", "rebar.config.script"]]],
+    Src = filename:join(Source, "src"),
     Output = case HasTailwind of
         true ->
             {module, zev_tailwind} = code:ensure_loaded(zev_tailwind),
@@ -371,8 +475,8 @@ snapshot(Root0, Source0, App) ->
             filename:join(Source, Relative);
         false -> undefined
     end,
-    maps:from_list([{P, {kind(P), digest(P)}} ||
-        P <- lists:usort(Files ++ Settings ++ [Tailwind]), P =/= Output]).
+    maps:from_list([{P, {kind(P, Settings, Src), digest(P)}} ||
+        P <- lists:usort(Files ++ Settings), P =/= Output]).
 
 resource_files(App, Source) ->
     Default = [filename:join(Source, "priv/public")],
@@ -407,10 +511,9 @@ digest(Path) ->
         {ok, _} -> ignored;
         {error, Reason} -> error({watch_file, Path, Reason})
     end.
-kind(Path) ->
-    Name = filename:basename(Path),
-    case lists:member(Name, ["rebar.config", "rebar.config.script", "rebar.lock", "tailwind.config"])
-        orelse lists:suffix(".app.src", Name) of
+kind(Path, Settings, Src) ->
+    case lists:member(Path, Settings) orelse
+            (filename:dirname(Path) =:= Src andalso lists:suffix(".app.src", Path)) of
         true -> settings;
         false -> case filename:extension(Path) of
             ".erl" -> source;

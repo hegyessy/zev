@@ -11,7 +11,9 @@ listener errors with `early_error_headers/1`. Both validate options on construct
 -export([middleware/1, early_error_headers/1]).
 
 -doc """
-Requires nonempty `origins`: exact pathless HTTP(S) origins. Defaults:
+Requires nonempty `origins`: exact pathless HTTP(S) origins. An entry that
+writes its scheme's default port (`https://spa.test:443`) allows the same
+origin without it, which is what browsers send. Defaults:
 `methods => [<<"GET">>, <<"HEAD">>, <<"POST">>]`,
 `headers => [<<"content-type">>, <<"x-csrf-token">>]`, `credentials => false`.
 Methods are uppercase binary tokens; header names lowercase binary tokens,
@@ -70,7 +72,8 @@ policy(Options) ->
     require(is_list(Methods) andalso Methods =/= [] andalso lists:all(fun method/1, Methods),
         methods, expected_nonempty_method_list),
     require(is_list(Headers) andalso lists:all(fun header_name/1, Headers), headers, expected_header_list),
-    #{origins => Origins, methods => Methods, headers => Headers, credentials => Credentials}.
+    #{origins => lists:map(fun zev_origin:canonical/1, Origins), methods => Methods,
+      headers => Headers, credentials => Credentials}.
 
 origin_headers(Origin, Origins, Credentials) ->
     case lists:member(Origin, Origins) of

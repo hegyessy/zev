@@ -5,7 +5,9 @@
 %% Installed at PREFIX/bin/zev beside PREFIX/src and PREFIX/priv.
 main(Args) ->
     {ok, Cwd} = file:get_cwd(),
-    case {Args, project(Cwd)} of
+    %% What counts as a project is defined once, in the CLI's own source.
+    load(zev_cli_files),
+    case {Args, zev_cli_files:project_root(Cwd)} of
         {["new" | _], _} -> bundled(Args);
         %% Doctor must work even when the pinned CLI cannot bootstrap or compile.
         {["doctor" | _], _} ->
@@ -15,17 +17,6 @@ main(Args) ->
         {["registry" | _], _} -> bundled(Args);
         {_, none} -> bundled(Args);
         {_, Root} -> local(Root, Args)
-    end.
-
-project(Dir) ->
-    case file:read_file_info(filename:join(Dir, ".zev")) of
-        {ok, _} -> Dir;
-        {error, enoent} ->
-            case filename:dirname(Dir) of
-                Dir -> none;
-                Parent -> project(Parent)
-            end;
-        {error, Reason} -> fail(io_lib:format("Cannot inspect ~s/.zev: ~p", [Dir, Reason]))
     end.
 
 local(Root, Args) ->
@@ -61,16 +52,16 @@ installed_version() ->
 bundle() -> filename:dirname(filename:dirname(filename:absname(escript:script_name()))).
 
 bundled(Args) ->
-    Bundle = bundle(),
-    %% Compile this small, independent CLI in memory, as the project launcher does.
-    %% This also avoids tying the installed command to one Erlang compiler version.
-    lists:foreach(fun(Module) ->
-        Source = filename:join([Bundle, "src", atom_to_list(Module) ++ ".erl"]),
-        case compile:file(Source, [binary, report_errors, report_warnings, warnings_as_errors]) of
-            {ok, Module, Beam} -> {module, Module} = code:load_binary(Module, Source, Beam);
-            _ -> halt(1)
-        end
-    end, [zev_cli_files, zev_cli_scaffold, zev_cli]),
-    halt(zev_cli:run(Args, Bundle)).
+    lists:foreach(fun load/1, [zev_cli_scaffold, zev_cli]),
+    halt(zev_cli:run(Args, bundle())).
+
+%% Compile this small, independent CLI in memory, as the project launcher does.
+%% This also avoids tying the installed command to one Erlang compiler version.
+load(Module) ->
+    Source = filename:join([bundle(), "src", atom_to_list(Module) ++ ".erl"]),
+    case compile:file(Source, [binary, report_errors, report_warnings, warnings_as_errors]) of
+        {ok, Module, Beam} -> {module, Module} = code:load_binary(Module, Source, Beam);
+        _ -> halt(1)
+    end.
 
 fail(Message) -> io:format(standard_error, "zev: ~ts~n", [Message]), halt(1).

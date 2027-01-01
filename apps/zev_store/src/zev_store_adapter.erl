@@ -17,6 +17,7 @@ declarations preserves the same indexes.
 Selections combine predicates with AND. A search matches a literal,
 case-sensitive substring in any listed text field, ignoring nulls. Nulls sort last in both directions.
 Only eq/ne with null test for absence. Other comparisons exclude null rows.
+An `in` list can be empty. It then matches no row.
 For `{related, Mode, Local, Table, Remote, Filters}`, match a non-null
 local value to the remote key. `any` needs at least one matching row
 satisfying all filters. `none` succeeds when no row qualifies. Test

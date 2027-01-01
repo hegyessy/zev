@@ -1,9 +1,10 @@
-%% Shared, OTP-only inspection of the app's trusted rebar configuration.
+%% Shared, OTP-only inspection of the app's trusted rebar configuration, and
+%% the one way the CLI asks Git about a dependency's repository.
 -module(zev_cli_deps).
 -moduledoc false.
 -compile(warn_missing_doc).
 -export([read_config/1, read_config/2, inspect/1, inspect/2, inspect_setup/2, semver/1, compare/2, is_zev/1, framework_dep/1,
-    dependency/3]).
+    dependency/3, git/4, command/5]).
 
 read_config(Root) -> read_config(Root, #{}).
 read_config(Root, Overrides) ->
@@ -154,3 +155,51 @@ identifiers([A | As], [B | Bs]) ->
         _ -> order(A, B)
     end,
     case C of eq -> identifiers(As, Bs); _ -> C end.
+
+%% Git must never wait for a person here. The terminal prompt is off, and the
+%% deadline bounds everything else: an unreachable host, an SSH passphrase
+%% prompt, or an askpass program that waits. Askpass itself stays as the
+%% developer set it, because editors and build servers supply credentials
+%% through it without asking anyone. Git still selects its configured SSH
+%% command, key and mirrors.
+git(Exe, Args, Cwd, Timeout) ->
+    Env = [{"GIT_TERMINAL_PROMPT", "0"}, {"GCM_INTERACTIVE", "never"}, {"LC_ALL", "C"}],
+    Quiet = ["-c", "credential.interactive=false"],
+    case command(Exe, Quiet ++ Args, Cwd, Env, Timeout) of
+        {0, Output} -> {ok, Output};
+        {timeout, _} -> timeout;
+        {_, Output} ->
+            %% Git's and SSH's own words for access they could not get unasked.
+            %% The output can hold a URL's credentials, so it is only matched.
+            Asked = ~S"terminal prompts disabled|could not read (Username|Password)|interactivity has been disabled|Authentication failed|Permission denied[ (,]|returned error: 40[13]",
+            case re:run(Output, Asked, [{capture, none}]) of
+                match -> credentials;
+                nomatch -> failed
+            end
+    end.
+
+command(Exe, Args, Cwd, Env, Timeout) ->
+    try
+        Port = open_port({spawn_executable, Exe}, [binary, exit_status, stderr_to_stdout,
+            {args, Args}, {cd, Cwd}, {env, Env}]),
+        collect(Port, [], erlang:monotonic_time(millisecond) + Timeout)
+    catch _:_ -> {error, <<>>} end.
+collect(Port, Acc, Deadline) ->
+    receive
+        {Port, {data, Data}} -> collect(Port, [Data | Acc], Deadline);
+        {Port, {exit_status, Status}} -> {Status, iolist_to_binary(lists:reverse(Acc))}
+    after max(0, Deadline - erlang:monotonic_time(millisecond)) ->
+        %% Closing a pipe alone can leave a blocked SSH child; terminate its owner.
+        case erlang:port_info(Port, os_pid) of
+            {os_pid, Pid} -> terminate(Pid);
+            _ -> ok
+        end,
+        try port_close(Port) catch error:badarg -> ok end, {timeout, <<>>}
+    end.
+terminate(Pid) ->
+    case os:find_executable("kill") of
+        false -> ok;
+        Exe ->
+            P = open_port({spawn_executable, Exe}, [exit_status, {args, ["-TERM", integer_to_list(Pid)]}]),
+            receive {P, {exit_status, _}} -> ok after 1000 -> try port_close(P) catch error:badarg -> ok end, ok end
+    end.

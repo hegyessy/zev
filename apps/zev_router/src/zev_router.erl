@@ -187,7 +187,8 @@ Matches an uppercase binary method and incoming path. Returns:
 `{ok, Target, Params}` with decoded binary keys/values, `not_found`,
 `{method_not_allowed, AllowedMethods}`, or `{error, bad_path}`. Allowed methods
 are sorted, adding HEAD when GET exists. Literal paths win before methods;
-method mismatch never retries a parameter route.
+method mismatch never retries a parameter route. A method that is not a binary
+is a method no route declares, as a path that is not a binary is a bad path.
 
 Paths must start with `/`, contain valid percent escapes, and stay within 8192
 bytes/128 segments. Rejects dot segments, decoded separators, and controls.
@@ -196,7 +197,9 @@ Pass no `?query`/`#fragment`. Trailing slashes matter; parameters reject empty s
 -spec match(router(), binary(), binary()) ->
     {ok, term(), #{binary() => binary()}} |
     {method_not_allowed, [binary()]} | not_found | {error, bad_path}.
-match(Router, Method, Path) when is_binary(Method) ->
+%% No guard on the method: a failed head would raise function_clause with the
+%% compiled router, handler closures included, in the frame.
+match(Router, Method, Path) ->
     case path_segments(Path) of
         {ok, Segments} ->
             case lookup(Router, Segments, []) of

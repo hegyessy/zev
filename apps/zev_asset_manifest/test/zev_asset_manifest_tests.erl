@@ -119,10 +119,48 @@ verify_test() -> temporary(fun(Root) ->
     ?assertError({invalid_asset_manifest, {size_mismatch, ~"app.js"}}, zev_asset_manifest:verify(M, Root)),
     write(filename:join(Root, "app.js"), ~"export {};\n"),
     write(filename:join(Root, "extra.js"), <<>>),
-    ?assertError({invalid_asset_manifest, inventory_mismatch}, zev_asset_manifest:verify(M, Root)),
+    ?assertError({invalid_asset_manifest, {unexpected_file, ~"extra.js"}}, zev_asset_manifest:verify(M, Root)),
     ok = file:delete(filename:join(Root, "extra.js")),
     ok = file:delete(filename:join(Root, "media/icon.svg")),
     ?assertError({invalid_asset_manifest, inventory_mismatch}, zev_asset_manifest:verify(M, Root))
+end).
+
+%% Verification is an integrity check: a file the manifest does not list fails
+%% it by name, and a hidden file such as Finder's .DS_Store counts.
+unexpected_file_test() -> temporary(fun(Root) ->
+    M = zev_asset_manifest:decode(golden()),
+    write(filename:join(Root, "app.js"), ~"export {};\n"),
+    write(filename:join(Root, "media/icon.svg"), ~"<svg/>"),
+    lists:foreach(fun(Name) ->
+        write(filename:join(Root, Name), ~"junk"),
+        ?assertError({invalid_asset_manifest, {unexpected_file, Name}}, zev_asset_manifest:verify(M, Root)),
+        ok = file:delete(filename:join(Root, Name))
+    end, [~".DS_Store", ~"media/.DS_Store", ~"media/Thumbs.db", ~"media/icon copy.svg", ~"app.js.map"]),
+    lists:foreach(fun(Name) ->
+        ok = file:make_dir(filename:join(Root, Name)),
+        ?assertError({invalid_asset_manifest, {unexpected_file, Name}}, zev_asset_manifest:verify(M, Root)),
+        ok = file:del_dir(filename:join(Root, Name))
+    end, [~".git", ~"media/.cache"]),
+    ?assertEqual(ok, zev_asset_manifest:verify(M, Root))
+end).
+
+%% The first unlisted file ends the walk: a directory far larger than the
+%% manifest is not listed and examined in full before verification fails.
+unexpected_file_stops_walk_test() -> temporary(fun(Root) ->
+    M = zev_asset_manifest:decode(golden()),
+    write(filename:join(Root, "app.js"), ~"export {};\n"),
+    write(filename:join(Root, "media/icon.svg"), ~"<svg/>"),
+    Extra = 500,
+    [write(filename:join([Root, "cache", integer_to_list(N)]), <<>>) || N <- lists:seq(1, Extra)],
+    Examined = {file, read_link_info, 1},
+    _ = erlang:trace_pattern(Examined, true, [call_count]),
+    try
+        ?assertError({invalid_asset_manifest, {unexpected_file, <<"cache/", _/binary>>}},
+            zev_asset_manifest:verify(M, Root)),
+        {call_count, Count} = erlang:trace_info(Examined, call_count),
+        ?assert(Count < Extra div 10)
+    after erlang:trace_pattern(Examined, false, [call_count])
+    end
 end).
 
 symlink_test() -> temporary(fun(Root) ->

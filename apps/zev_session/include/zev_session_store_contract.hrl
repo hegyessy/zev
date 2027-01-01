@@ -11,6 +11,10 @@ tests(Start) -> [
     fixture(Start, #{}, fun(S) -> overlap(S, write, write, 409) end),
     fixture(Start, #{}, fun(S) -> overlap(S, read, clear, 409) end),
     fixture(Start, #{}, fun(S) -> overlap(S, read, renew, 409) end),
+    fixture(Start, #{}, fun(S) -> overlap(S, write, clear, 409) end),
+    fixture(Start, #{}, fun(S) -> overlap(S, renew, clear, 409) end),
+    fixture(Start, #{}, fun(S) -> overlap(S, clear, clear, 200) end),
+    fixture(Start, #{}, fun(S) -> overlap(S, clear, renew, 200) end),
     fixture(Start, #{max_sessions => 1}, fun capacity/1),
     fixture(Start, #{max_data_bytes => 64}, fun size_limit/1),
     fixture(Start, #{idle_timeout_ms => 30}, fun idle_expiry/1),
@@ -108,7 +112,13 @@ overlap(S, Late, Early, Status) ->
     Response = receive {Slow, #{status := _} = Reply} -> Reply after 5000 -> error(timeout) end,
     ?assertEqual(Status, maps:get(status, Response)),
     ?assertEqual(Status =:= 200, maps:get(body, Response) =:= ~"late"),
-    ?assertNot(maps:is_key(cookies, Response)),
+    %% A clear asks only that the session it loaded be gone. When Early already
+    %% removed it, Late's clear has what it asked for and removes the cookie, as
+    %% a second logout sent after the first does. Nothing else sets a cookie.
+    case {Late, Status} of
+        {clear, 200} -> ?assertMatch(#{cookies := #{~"__Host-zev_app" := {<<>>, #{max_age := 0}}}}, Response);
+        _ -> ?assertNot(maps:is_key(cookies, Response))
+    end,
     %% Whatever Late returned, only Early's change is stored.
     Current = case Early of renew -> cookie(Won); _ -> Cookie end,
     Expected = case Early of clear -> undefined; _ -> ~"early" end,

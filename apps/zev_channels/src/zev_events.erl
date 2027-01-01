@@ -109,9 +109,12 @@ init([]) ->
     true = is_integer(Channel) andalso Channel > 0 andalso Channel =< Limit,
     PerId = application:get_env(zev_channels, max_subscribers_per_identity, max(1, min(32, Channel div 2))),
     true = is_integer(PerId) andalso PerId > 0 andalso PerId =< Channel,
+    %% Queued requests name topics and identities. Keep the mailbox out of
+    %% crash reports, crash dumps and traces. Its length stays readable.
+    process_flag(sensitive, true),
     %% A manual restart of this child alone leaves pg running. Remove the
     %% old hub's memberships before any surviving subscriber can rejoin.
-    lists:foreach(fun(Topic) ->
+    membership(fun(Topic) ->
         pg:leave(zev_events_pg, Topic, pg:get_local_members(zev_events_pg, Topic))
     end, pg:which_local_groups(zev_events_pg)),
     _ = ets:new(?MODULE, [named_table, protected, {read_concurrency, true}]),
@@ -126,7 +129,7 @@ handle_call({subscribe, Topics, Class}, {Pid, _}, #{limit := Limit, subscribers 
         {false, true} ->
             Flag = atomics:new(1, []),
             true = ets:insert(?MODULE, {Pid, Flag}),
-            lists:foreach(fun(T) -> ok = pg:join(zev_events_pg, T, Pid) end, Topics),
+            membership(fun(T) -> ok = pg:join(zev_events_pg, T, Pid) end, Topics),
             Next = zev_presence:put(Pid, {Flag, Topics, Class}, Subscribers),
             {reply, {ok, Flag, self()}, account(Class, 1, State#{subscribers => Next})}
     end;
@@ -134,9 +137,9 @@ handle_call({replace, Flag, Topics}, {Pid, _}, #{subscribers := Subscribers} = S
         when length(Topics) > 0, length(Topics) =< 16 ->
     case zev_presence:find(Pid, Subscribers) of
         {ok, {Flag, Old, Class}} ->
-            lists:foreach(fun(T) -> ok = pg:join(zev_events_pg, T, Pid) end, Topics -- Old),
+            membership(fun(T) -> ok = pg:join(zev_events_pg, T, Pid) end, Topics -- Old),
             %% pg may already have removed a caller that died during the switch.
-            lists:foreach(fun(T) -> pg:leave(zev_events_pg, T, Pid) end, Old -- Topics),
+            membership(fun(T) -> pg:leave(zev_events_pg, T, Pid) end, Old -- Topics),
             Next = zev_presence:put(Pid, {Flag, Topics, Class}, Subscribers),
             {reply, ok, State#{subscribers => Next}};
         _ -> {reply, {error, unavailable}, State}
@@ -153,6 +156,15 @@ handle_info(Message, #{subscribers := Subscribers} = State) ->
         ignore -> {noreply, State}
     end.
 
+%% A call to a pg scope that is gone exits with that call, topic and subscriber
+%% included, as the reason, and a crash report adds every queued request. The
+%% supervisor restarts both processes after either exit, so stop with a reason
+%% that is not reported as a crash and names no subscription.
+membership(Change, Topics) ->
+    try lists:foreach(Change, Topics)
+    catch exit:_ -> exit({shutdown, membership_unavailable})
+    end.
+
 available(direct, _) -> true;
 available({channel, Id}, #{counts := Counts, channel_count := N, channel_limit := Max, per_identity := PerId}) ->
     N < Max andalso maps:get(Id, Counts, 0) < PerId;
@@ -166,5 +178,8 @@ account({channel, Id}, Delta, #{counts := Counts, channel_count := N} = State) -
     end,
     State#{counts := Next, channel_count := N + Delta}.
 
+%% Topics and identities are often built from account identifiers. Redact
+%% every field, as the channel worker does: the state, the last message, the
+%% reason and any messages an operator logged with sys:log/2.
 -doc false.
-format_status(Status) -> Status#{state => redacted, message => redacted, reason => redacted}.
+format_status(Status) -> maps:map(fun(_, _) -> redacted end, Status).

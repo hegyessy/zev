@@ -81,6 +81,64 @@ template_path_validation_test() ->
     ?assertError({invalid_template_name, <<"../secret">>},
         zev_mustache:load(".", [<<"../secret">>])).
 
+%% A template that cannot be loaded is named, whichever template includes it.
+load_errors_name_the_template_test() ->
+    with_templates(#{
+        "page" => ~"<ul>{{#data.items}}{{> rows/item}}{{/data.items}}</ul>",
+        "rows/item" => ~"<li>{{name}}</li>",
+        "unclosed" => ~"{{#data.items}}{{name}}",
+        "uses_unclosed" => ~"{{> unclosed}}",
+        "crossed" => ~"{{#data.a}}{{#data.b}}{{/data.a}}{{/data.b}}",
+        "stray" => ~"text{{/data.a}}",
+        "half_tag" => ~"Hello {{data.name",
+        "delimiters" => ~"{{=<% %>}}",
+        "orphan" => ~"{{> rows/missing}}",
+        "uses_orphan" => ~"{{> orphan}}"
+    }, fun(Dir) ->
+        Good = [~"page", ~"rows/item"],
+        Loaded = zev_mustache:load(Dir, Good),
+        ?assertEqual(lists:sort(Good), lists:sort(zev_mustache:templates(Loaded))),
+        ?assertEqual(~"<ul><li>Ada</li></ul>", zev_mustache:render(~"page",
+            #{data => #{items => [#{name => ~"Ada"}]}}, Loaded)),
+        ?assertError({template_file, ~"absent", enoent}, zev_mustache:load(Dir, [~"absent"])),
+        Unclosed = {invalid_template, ~"unclosed", {unclosed_section, ~"data.items"}},
+        ?assertError(Unclosed, zev_mustache:load(Dir, [~"unclosed"])),
+        %% The including template sorts first and is still not the one named.
+        ?assertError(Unclosed, zev_mustache:load(Dir, [~"uses_unclosed", ~"unclosed"])),
+        ?assertError({invalid_template, ~"crossed", {unexpected_section_end, ~"data.a"}},
+            zev_mustache:load(Dir, [~"crossed"])),
+        ?assertError({invalid_template, ~"stray", {unexpected_section_end, ~"data.a"}},
+            zev_mustache:load(Dir, [~"stray"])),
+        ?assertError({invalid_template, ~"half_tag", unclosed_tag},
+            zev_mustache:load(Dir, [~"half_tag"])),
+        ?assertError({invalid_template, ~"delimiters", invalid_delimiters},
+            zev_mustache:load(Dir, [~"delimiters"])),
+        Orphan = {invalid_template, ~"orphan", {missing_partial, ~"rows/missing"}},
+        ?assertError(Orphan, zev_mustache:load(Dir, [~"orphan"])),
+        ?assertError(Orphan, zev_mustache:load(Dir, [~"uses_orphan", ~"orphan"])),
+        %% A partial outside the allowlist is missing even when its file exists.
+        ?assertError({invalid_template, ~"page", {missing_partial, ~"rows/item"}},
+            zev_mustache:load(Dir, [~"page"])),
+        ?assertError({invalid_template, _, _}, zev_mustache:discover(Dir))
+    end),
+    %% A folder may be named like a template file; it is reported as unreadable.
+    with_templates(#{"folder.mustache/inner" => ~"text"}, fun(Dir) ->
+        ?assertError({template_file, ~"folder", eisdir}, zev_mustache:load(Dir, [~"folder"]))
+    end).
+
+with_templates(Files, Fun) ->
+    Dir = filename:join(os:getenv("TMPDIR", "/tmp"),
+        "zev-mustache-" ++ integer_to_list(erlang:unique_integer([positive]))),
+    try
+        maps:foreach(fun(Name, Source) ->
+            File = filename:join(Dir, Name ++ ".mustache"),
+            ok = filelib:ensure_dir(File),
+            ok = file:write_file(File, Source)
+        end, Files),
+        Fun(Dir)
+    after file:del_dir_r(Dir)
+    end.
+
 explicit_fragment_inputs_test() ->
     Source = <<"{{data.secret}}|{{content}}|{{state.site}}|{{params.id}}|{{assets.css}}|"
         "{{data.label}}|{{{data.label}}}|{{&data.label}}|{{data.article}}|{{data.content}}">>,
@@ -100,7 +158,7 @@ all_variable_syntaxes_escape_text_test_() ->
         {<<"<b>&\"'">>, <<"&lt;b&gt;&amp;&quot;&#39;|&lt;b&gt;&amp;&quot;&#39;|&lt;b&gt;&amp;&quot;&#39;">>},
         {"<b>", <<"&lt;b&gt;|&lt;b&gt;|&lt;b&gt;">>},
         {false, <<"false|false|false">>}, {42, <<"42|42|42">>},
-        {1.25, <<"1.25|1.25|1.25">>}, {null, <<"||">>}, {nil, <<"||">>},
+        {1.25, <<"1.25|1.25|1.25">>}, {null, <<"||">>}, {nil, <<"||">>}, {undefined, <<"||">>},
         {fragment(), <<"<b>safe</b>|<b>safe</b>|<b>safe</b>">>}
     ]].
 
@@ -112,6 +170,21 @@ sections_keep_original_types_test() ->
         <<"{{#data.items}}{{name}} {{/data.items}}{{#data.absent}}wrong{{/data.absent}}"
           "{{^data.absent}}empty{{/data.absent}}">>,
         #{items => [#{name => <<"<Ada>">>}, #{name => <<"&Bob">>}], absent => false})).
+
+%% `undefined` is absent like `null` and `nil`: what maps:get(Key, Map, undefined)
+%% returns for a missing value hides a section and shows its inverted one.
+absent_and_present_values_test_() ->
+    Source = ~"{{#data.value}}shown{{/data.value}}{{^data.value}}hidden{{/data.value}}",
+    Absent = [undefined, null, nil, false, [], "", <<>>],
+    Present = [true, 0, 0.0, ~"text", 'Undefined', #{}, [undefined], {2027, 1, 1}],
+    [?_assertEqual(~"hidden", render_source(Source, #{value => Value})) || Value <- Absent] ++
+    [?_assertEqual(~"shown", render_source(Source, #{value => Value})) || Value <- Present] ++
+    [?_assertEqual(~"hidden", render_source(Source, #{})),
+        ?_assertEqual(~"hidden", render_source(Source, [{~"value", undefined}])),
+        %% Fields of an absent value are missing, and an absent list item shows nothing.
+        ?_assertEqual(~"none|[a][]", render_source(
+            ~"{{^data.user.name}}none{{/data.user.name}}|{{#data.rows}}[{{.}}]{{/data.rows}}",
+            #{user => undefined, rows => [~"a", undefined]}))].
 
 lambdas_rejected_test() ->
     ?assertError({template_lambdas_not_supported, [data, value]}, render_source(
@@ -184,6 +257,68 @@ improper_list_fails_with_its_path_test_() ->
         || Source <- [~"{{state.pair}}", ~"{{#state.pair}}x{{/state.pair}}",
             ~"{{^state.pair}}x{{/state.pair}}"]].
 
+%% Text that is not UTF-8 fails where a variable shows it. The error gives the
+%% path to the value and, with its stack trace, none of the bytes.
+invalid_utf8_fails_with_its_path_test_() ->
+    Latin1 = <<"Zo", 235, " private-bytes">>,
+    CutOff = <<"private-bytes Zo", 195>>,
+    Row = ~"{{name}};",
+    Reader = fun(_, ~"row") -> {ok, Row} end,
+    Partial = bbmustache:parse_binary(~"{{#data.rows}}{{> row}}{{/data.rows}}",
+        [{partial_file_reader, Reader}]),
+    Parsed = fun(Source) -> bbmustache:parse_binary(Source) end,
+    Live = #{zev_live => #{~"date" => fun(_) -> ~"<i>live</i>" end}},
+    Cases = [
+        {Parsed(~"{{data.name}}"), #{data => #{name => Latin1}}, [data, name]},
+        {Parsed(~"{{{data.name}}}"), #{data => #{name => Latin1}}, [data, name]},
+        {Parsed(~"{{&data.name}}"), #{data => #{name => Latin1}}, [data, name]},
+        {Parsed(~"{{data.name}}"), #{data => #{name => CutOff}}, [data, name]},
+        {Parsed(~"{{data.name}}"), #{data => #{name => ["private-bytes ", <<235>>]}}, [data, name]},
+        {Parsed(~"{{data.name}}"), #{data => #{name => "private-bytes" ++ [16#D800]}}, [data, name]},
+        {Parsed(~"{{state.cart.7.label}}"), #{state => #{cart => #{7 => #{"label" => Latin1}}}},
+            [state, cart, 7, "label"]},
+        {Parsed(~"{{#data.tags}}{{.}} {{/data.tags}}"), #{data => #{tags => [~"fine", Latin1]}},
+            [data, tags, 2]},
+        {Partial, #{data => #{rows => [#{name => ~"Ada"}, #{~"name" => Latin1}]}},
+            [data, rows, 2, ~"name"]},
+        {Parsed(~"{{#data}}{{name}}{{/data}}"), #{data => [{~"name", Latin1}]}, [data, 1, ~"name"]},
+        {Parsed(~"{{{live}}}{{params.id}}"), Live#{params => #{id => Latin1}}, [params, id]},
+        {Parsed(~"{{assets.urls.logo}}"), #{assets => #{urls => #{~"logo" => Latin1}}},
+            [assets, urls, ~"logo"]}
+    ],
+    [fun() ->
+        try zev_mustache:render(~"test", Ctx, Options) of
+            Body -> error({rendered, Body})
+        catch error:Reason:Stack ->
+            ?assertEqual({template_value_not_utf8, Path}, Reason),
+            ?assertEqual(nomatch, binary:match(term_to_binary(Stack), ~"private-bytes"))
+        end
+    end || {Template, Ctx, Path} <- Cases,
+        Loaded <- [#{templates => #{~"test" => Template}}],
+        %% The bundle prepares the asset snapshot once, ahead of any request.
+        Options <- [Loaded, zev_mustache:with_assets(Loaded, maps:get(assets, Ctx, #{}))]].
+
+%% Only showing the value fails: testing it in a section, or never reaching
+%% it, renders as before and does no work to find a path.
+unshown_invalid_utf8_renders_test() ->
+    Latin1 = <<"Zo", 235>>,
+    State = #{name => Latin1, names => [Latin1], other => ~"shown"},
+    Source = <<"{{#state.name}}named{{/state.name}}{{^state.name}}unnamed{{/state.name}}|"
+        "{{#state.names}}item{{/state.names}}|{{#state.missing}}{{state.name}}{{/state.missing}}|"
+        "{{state.other}}">>,
+    Session = trace:session_create(?MODULE, self(), []),
+    try
+        Where = {zev_mustache, where, 3},
+        1 = trace:function(Session, Where, true, [call_count]),
+        ?assertEqual(~"named|item||shown", render_state(Source, State)),
+        ?assertEqual({call_count, 0}, trace:info(Session, Where, call_count)),
+        ?assertError({template_value_not_utf8, [state, name]},
+            render_state(~"{{state.other}} {{state.name}}", State)),
+        ?assertEqual({call_count, 1}, trace:info(Session, Where, call_count))
+    after
+        trace:session_destroy(Session)
+    end.
+
 %% A tag names an integer key by its decimal text, and a string key by its text.
 integer_and_string_keys_test() ->
     State = #{cart => #{1 => ~"widget", -2 => ~"refund", 30 => #{name => ~"<kettle>"}},
@@ -234,7 +369,8 @@ unread_state_adds_no_work_test() ->
         Calls(~"Welcome, {{state.visitor}}.", Large)),
     ?assertMatch({~"widget", Count} when Count < 20, Calls(~"{{state.cart.7.name}}", Large)).
 
-%% Supported data renders byte for byte as it did before unread values were skipped.
+%% Supported data renders byte for byte as it did before unread values were skipped,
+%% except that `undefined` now inserts nothing, as `null` and `nil` do.
 supported_data_is_unchanged_test() ->
     Page = <<"<h1>{{data.title}}</h1>\n"
         "{{#data.items}}\n  {{> row}}\n{{/data.items}}\n"
@@ -259,7 +395,7 @@ supported_data_is_unchanged_test() ->
         state => #{site => #{~"name" => ~"Fieldnotes"}}, params => #{id => 7}},
     ?assertEqual(<<"<h1>Team &lt;1&gt;</h1>\n  <li>Ada (lead)\n  </li>\n"
         "  <li>Bob &amp; co (guest)\n    inactive\n</li>\n<p>missing</p>\nonoff\n"
-        "42 1.5 |undefined|chars|Fieldnotes|7\npaired [a][b]\n">>,
+        "42 1.5 ||chars|Fieldnotes|7\npaired [a][b]\n">>,
         zev_mustache:render(~"page", Ctx, Options)).
 
 render_state(Source, State) ->

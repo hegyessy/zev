@@ -2,7 +2,7 @@
 -module(zev_origin).
 -moduledoc false.
 -compile(warn_missing_doc).
--export([valid/1, loopback/1, matches/2]).
+-export([valid/1, canonical/1, loopback/1, matches/2]).
 
 valid(Origin) when is_binary(Origin), byte_size(Origin) =< 2048 ->
     try uri_string:parse(Origin) of
@@ -21,6 +21,18 @@ valid_host(Host) ->
     (re:run(Host, ~B/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\z/, [{capture, none}]) =:= match
      orelse case inet:parse_ipv6_address(binary_to_list(Host)) of {ok, _} -> true; _ -> false end).
 valid_port(Port) -> is_integer(Port) andalso Port > 0 andalso Port =< 65535.
+
+%% The one spelling a browser sends for a valid origin: the port as a plain
+%% number, and no port at all when it is the scheme's default. Every configured
+%% origin passes through here once, so `matches/2` and the allowlists can keep
+%% comparing request bytes exactly. Request headers are never rewritten.
+canonical(Origin) ->
+    Parts = uri_string:parse(Origin),
+    Default = case Parts of #{scheme := <<"https">>} -> 443; _ -> 80 end,
+    uri_string:recompose(case Parts of
+        #{port := Default} -> maps:remove(port, Parts);
+        _ -> Parts
+    end).
 
 loopback(Origin) ->
     valid(Origin) andalso case uri_string:parse(Origin) of

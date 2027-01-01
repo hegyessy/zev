@@ -4,7 +4,7 @@ A session lets your app remember a browser between requests. Here a form and a J
 
 Start with the preferences page from [Forms](/docs/forms#add). It already has sessions set up. In another generated app, run `bin/zev add sessions --dry-run` from the app folder, then `bin/zev add sessions` and `bin/zev build`.
 
-The session [origin](/docs/glossary#origin) must match the scheme, host and port you open in the browser. Setup generates `origin => development`, which follows the local server's printed address unless you set `APP_ORIGIN`. A packaged app needs an explicit origin. See [configuration](/docs/configuration#sessions).
+The session [origin](/docs/glossary#origin) must match the scheme, host and port you open in the browser. A browser leaves out the usual port of a scheme, so `https://app.example.com:443` is the same origin as `https://app.example.com`. Setup generates `origin => development`, which follows the local server's printed address unless you set `APP_ORIGIN`. A packaged app needs an explicit origin. See [configuration](/docs/configuration#sessions).
 
 With the server stopped, add the API routes. This short module keeps the form's explicit origin of `http://127.0.0.1:4000`. If you're following the Fieldnotes tutorial, use [the full application module](/docs/fieldnotes-sessions#api) to preserve your other routes.
 
@@ -82,6 +82,7 @@ A page can send several requests at once, and a visitor can have two tabs open. 
 | Saves a value, or renews the session | Another request saves a value | 409. The other request's value is kept. |
 | Reads or saves | Another request clears or renews the session, as sign-out and sign-in do | 409. |
 | Reads or saves | The session expires | 409. |
+| Clears the session, as sign-out does | Another request clears or renews it, or it expires | This request's own response, with the cookie removed. A double-clicked sign-out still reaches its redirect. If the other request renewed the session, as a sign-in in a second tab does, the renewed session stays signed in. |
 | Opens an event stream | Another request saves a value | 409. A stream stays open only while the session it read is unchanged. |
 
 Two requests that only read never conflict. Reading means `zev_session:get/3`, `zev_session:token/1` or `zev_session:ensure/1`. Saving means `zev_session:put/3` or `zev_session:delete/2`.

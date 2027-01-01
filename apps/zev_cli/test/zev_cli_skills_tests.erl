@@ -201,6 +201,26 @@ invalid_manifest_test() -> with_fixture(fun(Bundle, Root) ->
     ?assertThrow({cli_error, _}, zev_cli_skills:run(Bundle, Root, remove, codex, false))
 end).
 
+%% The version becomes one line of the manifest; a line break would split it.
+bundle_version_ending_in_a_newline_test() -> with_fixture(fun(Bundle, _) ->
+    put(Bundle, "src/zev_cli.app.src", ~B"""
+        {application, zev_cli, [{vsn, "0.2.0\n"}]}.
+
+        """),
+    ?assertThrow({cli_error, "Invalid CLI bundle version."}, zev_cli_skills:new(Bundle, codex))
+end).
+
+%% A manifest is split into lines before these checks, so no line reaches them
+%% with a newline today. They are called directly to keep that from mattering.
+manifest_version_ending_in_a_newline_test() ->
+    ?assert(zev_cli_skills:valid_version(~"0.2.0-rc.1+build")),
+    ?assertNot(zev_cli_skills:valid_version(~"0.2.0\n")).
+
+manifest_hash_ending_in_a_newline_test() ->
+    Hash = binary:copy(~"0a", 32),
+    ?assertEqual(ok, zev_cli_skills:valid_hash(Hash)),
+    ?assertThrow({cli_error, _}, zev_cli_skills:valid_hash(<<Hash/binary, "\n">>)).
+
 bundle_symlink_rejected_test() -> with_fixture(fun(Bundle, Root) ->
     Outside = filename:join(filename:dirname(Root), "bundle-outside"),
     ok = file:make_dir(Outside),

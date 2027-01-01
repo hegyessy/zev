@@ -17,6 +17,8 @@ Reads also allow up to 128 predicates across filters and scopes. Count each
 relationship, nested predicate and searched field once. A single `in` list
 is one predicate. Pages reserve one comparison for the ID and three for each
 sort key before it, even on the first page.
+A summary returns up to 1664 columns: the grouping key and at most 1663
+entries in `select`.
 Over-budget queries return `{error, invalid_query}`.
 """.
 -compile(warn_missing_doc).
@@ -46,6 +48,18 @@ inner filters. `none` requires that no such row exists. With empty filters
 these test whether the relationship has any rows at all.
 Relationship filters may nest up to 16 levels. Deeper queries return
 `{error, invalid_query}` before reaching the adapter.
+
+`{Field, in, Values}` matches rows whose field equals one of the values.
+An empty list matches no row, so a list the application computed needs no
+special case. `all/3` then returns `{ok, []}`, `page/3` an empty page with
+`next => done` and `summarize/3` `{ok, []}`. Inside `none`, an empty list
+excludes nothing.
+
+Only `eq` and `ne` accept `null`. They test whether the field is set. Every
+other comparison skips rows where the field is null, including `ne` with a
+value: `{returned, ne, Day}` leaves out loans with no return date. To
+include them, read `{returned, eq, null}` in a second query and combine the
+two lists. Use `snapshot/2` when both must show the same moment.
 """.
 -type filters() :: map() | [{atom(), eq | ne | lt | lte | gt | gte | in, term()}
                            | {atom(), any | none, filters()}].

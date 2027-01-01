@@ -40,7 +40,7 @@ Start the address at the beginning of the text, after whitespace or after an ope
 
 ## Limits {#limits}
 
-Use Markdown for developer-owned files. Visitor-written Markdown is unsupported. Embedded HTML is escaped by default. Enabling `trusted_html` lets HTML through without sanitizing it. Links may be relative, anchors, `http`, `https` or `mailto`.
+Use Markdown for developer-owned files. Visitor-written Markdown is unsupported. Embedded HTML is escaped by default. Enabling `trusted_html` lets HTML through without sanitizing it. Links may be relative, anchors, `http`, `https` or `mailto`. A percent sign in a link address that is not part of an escape such as `%20` stays a percent sign: `[Sale](/sale?label=50%off)` links to `/sale?label=50%25off`. Escapes must spell UTF-8 text, so write `/caf%C3%A9` or `/café`. An address such as `/caf%E9` stops loading with `invalid_markdown_url`, the file and the start of that address.
 
 Headings receive generated IDs. Use `## Heading {#my-id}` to keep an anchor stable when its wording changes. Loading allows 1 MiB per file, 16 MiB in total and five seconds per file. Link-heavy pages can reach the time or memory limit before the size limit. Break up very long lines and split large pages.
 

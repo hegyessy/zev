@@ -12,7 +12,7 @@
 
 run(Bundle) ->
     {ok, Cwd} = file:get_cwd(),
-    Rows = inspect(filename:absname(Bundle), project(Cwd)),
+    Rows = inspect(filename:absname(Bundle), zev_cli_files:project_root(Cwd)),
     lists:foreach(fun({State, Label, Detail}) ->
         io:format("~s ~-24ts ~ts~n", [mark(State), Label, Detail])
     end, Rows),
@@ -216,12 +216,6 @@ storage_rows({plain, _, Settings}) ->
     end;
 storage_rows(_) -> [].
 
-project(Dir) ->
-    case filelib:is_file(filename:join(Dir, ".zev")) of
-        true -> Dir;
-        false -> case filename:dirname(Dir) of Dir -> none; Parent -> project(Parent) end
-    end.
-
 project_cli(Root) ->
     Checkout = filename:join(Root, "apps/zev_cli"),
     case filelib:is_regular(filename:join(Checkout, "src/zev_cli.app.src")) of
@@ -381,7 +375,7 @@ tool(Name, true) ->
         false -> {error, Label, "missing on PATH"};
         Exe ->
             Args = case Name of "rebar3" -> ["version"]; _ -> ["--version"] end,
-            case command(Exe, Args, "/", [{"REBAR_CONFIG", "/dev/null"},
+            case zev_cli_deps:command(Exe, Args, "/", [{"REBAR_CONFIG", "/dev/null"},
                     {"REBAR_GLOBAL_CONFIG_DIR", "/"}], 10000) of
                 {0, Output} -> {ok, Label, [first_line(Output), "  ", Exe]};
                 _ -> {error, Label, ["cannot run version check  ", Exe]}
@@ -438,38 +432,14 @@ git(URLs, Root) ->
 git_check(Exe, URL, Root) ->
     %% Let Git select its configured SSH command/key, including core.sshCommand,
     %% GIT_SSH and GIT_SSH_COMMAND. The deadline bounds even an SSH prompt.
-    Env = [{"GIT_TERMINAL_PROMPT", "0"}, {"GCM_INTERACTIVE", "never"}],
-    case command(Exe, ["-c", "credential.interactive=false", "ls-remote", "--", URL, "HEAD"], Root, Env, 10000) of
-        {0, _} -> {ok, "Git access", ["ok (configured Git mirrors honored)  ", redact(URL)]};
-        {timeout, _} -> {error, "Git access", ["timed out after 10s  ", redact(URL)]};
-        _ -> {error, "Git access", ["failed; check Git network/authentication separately  ", redact(URL)]}
+    case zev_cli_deps:git(Exe, ["ls-remote", "--", URL, "HEAD"], Root, 10000) of
+        {ok, _} -> {ok, "Git access", ["ok (configured Git mirrors honored)  ", redact(URL)]};
+        timeout -> {error, "Git access", ["timed out after 10s  ", redact(URL)]};
+        credentials -> {error, "Git access", ["needs credentials Git could not supply without asking; "
+            "doctor never prompts  ", redact(URL)]};
+        failed -> {error, "Git access", ["failed; check Git network/authentication separately  ", redact(URL)]}
     end.
 redact(URL) ->
     %% Do not include URL credentials, query tokens, or raw Git/SSH error output.
     Clean = re:replace(URL, "(://)[^/@]+@", "\\1[redacted]@", [global, {return, list}]),
     hd(string:split(hd(string:split(Clean, "?")), "#")).
-command(Exe, Args, Cwd, Env, Timeout) ->
-    try
-        Port = open_port({spawn_executable, Exe}, [binary, exit_status, stderr_to_stdout,
-            {args, Args}, {cd, Cwd}, {env, Env}]),
-        collect(Port, [], erlang:monotonic_time(millisecond) + Timeout)
-    catch _:_ -> {error, <<>>} end.
-collect(Port, Acc, Deadline) ->
-    receive
-        {Port, {data, Data}} -> collect(Port, [Data | Acc], Deadline);
-        {Port, {exit_status, Status}} -> {Status, iolist_to_binary(lists:reverse(Acc))}
-    after max(0, Deadline - erlang:monotonic_time(millisecond)) ->
-        %% Closing a pipe alone can leave a blocked SSH child; terminate its owner.
-        case erlang:port_info(Port, os_pid) of
-            {os_pid, Pid} -> terminate(Pid);
-            _ -> ok
-        end,
-        try port_close(Port) catch error:badarg -> ok end, {timeout, <<>>}
-    end.
-terminate(Pid) ->
-    case os:find_executable("kill") of
-        false -> ok;
-        Exe ->
-            P = open_port({spawn_executable, Exe}, [exit_status, {args, ["-TERM", integer_to_list(Pid)]}]),
-            receive {P, {exit_status, _}} -> ok after 1000 -> try port_close(P) catch error:badarg -> ok end, ok end
-    end.

@@ -48,14 +48,24 @@ names a scheme or starts with `//` is external and is never parsed, so an addres
 browsers accept, such as a Google Fonts URL containing `|`, passes through as
 written. Every other link is local: bytes a URI cannot contain, such as a space
 or a non-ASCII letter, are percent-encoded before lookup, and a link that still
-cannot be read raises `{unsupported_export_link, Source, Link}`. Rewrites and
+cannot be read raises `{unsupported_export_link, Source, Link}`. A percent-encoded
+link names the entry it decodes to, once: `/assets/icon%402x.png` reaches
+`{asset, ~"/assets/icon@2x.png"}`, exactly as `validate/1` reads it. Rewrites and
 inspects `href`, `src`, `poster`, `action` in pages and in assets named `.html`
 or `.htm`, such as `{asset, ~"/404.html"}`. CSS `url(...)` destinations are checked
 but not rewritten. Base/style elements and `srcset`/`style` attributes raise
-`{unsupported_export_element, Tag}` or `{unsupported_export_attribute, Name}`
-during validation. An HTML asset, such as a self-contained error page, may use a
-`style` element or attribute: it is written as rendered, and `url(...)` inside it
-is neither rewritten nor checked.
+`{unsupported_export_element, Source, Tag}` or
+`{unsupported_export_attribute, Source, Name}` during validation, and a repeated
+`id` raises `{duplicate_html_id, Source, Id}`. There, `Source` is the public URL
+of the page at fault, such as `/project/about/`. An HTML asset, such as a
+self-contained error page, may use a `style` element or attribute: it is written
+as rendered, and `url(...)` inside it is neither rewritten nor checked.
+
+Every entry is `{page, Path}` or `{asset, Path}` with a binary path. Any other
+term raises `{invalid_export_entry, Position, Expected}` before anything is
+rendered: `Position` counts entries from 1, and `Expected` is
+`expected_binary_path`, as for the string in `{page, "/about"}`, or
+`expected_page_or_asset`, as for `{pages, ~"/about"}`.
 
 Two entries whose paths differ only in letter case, such as `/About` and
 `/about`, raise `{export_path_case_collision, First, Second}` on every operating
@@ -64,17 +74,27 @@ inline script, or tag too large to scan (about 10 MB) raises
 `{export_scan_limit, Source, Reason}`, where `Reason` is the `re:run/3` error,
 instead of leaving the links after it unchecked.
 
-Existing output must be a directory with a readable manifest of the expected
-format. Sibling staging preserves previous output on rendering/validation failure.
-Publication moves it aside, then replaces it; replacement failure attempts
-restoration and reports the backup path. Requires a trusted writable filesystem.
+The output directory may be absent, empty, or a previous export: a directory
+with a readable manifest of the expected format. Replacing an export deletes
+every file in it, so any other directory raises
+`{not_a_previous_export, AbsolutePath}` and is left untouched; the error never
+quotes another tool's manifest. Sibling staging preserves previous output on
+rendering/validation failure. Publication moves a previous export aside, then
+replaces it. An empty directory is removed only while it is still empty: a file
+that arrives during rendering raises `{cannot_replace_export, {error, eexist}}`
+and stays. Replacement failure attempts restoration and reports the backup path.
+Requires a trusted writable filesystem.
 
-Errors: `{invalid_export_path, Path}`, `{reserved_export_path, Path}`,
+Errors: `{invalid_export_entry, Position, Expected}`,
+`{invalid_export_path, Path}`, `{reserved_export_path, Path}`,
 `duplicate_export_destination`, `{export_path_case_collision, First, Second}`,
 `{invalid_path_prefix, Prefix}`, `{unexported_link, Source, Link}`,
 `{unsupported_export_link, Source, Link}`, `{export_scan_limit, Source, Reason}`,
-`{not_an_export_directory, AbsolutePath}`,
-`{cannot_replace_export, RenameResult}`,
+`{unsupported_export_element, Source, Tag}`,
+`{unsupported_export_attribute, Source, Name}`, `{duplicate_html_id, Source, Id}`,
+`{not_an_export_directory, AbsolutePath}` for an output path that is not a
+directory, `{not_a_previous_export, AbsolutePath}`,
+`{cannot_replace_export, FileResult}`,
 `{cannot_publish_export, RenameResult, BackupPath}`. File failures can raise
 `{badmatch, {error, FileReason}}`; renderer errors propagate. Unknown option
 keys raise `{badmatch, Keys}`. See `validate/1` for link errors.
@@ -88,12 +108,7 @@ export(Directory, Entries, Render, Options) ->
 
 build(Directory, Manifest, Render) ->
     Output = filename:absname(unicode:characters_to_list(Directory)),
-    case file:read_link_info(Output) of
-        {error, enoent} -> ok;
-        {ok, #file_info{type = directory}} ->
-            #{format := <<"zev-static-v1">>} = manifest(Output);
-        _ -> error({not_an_export_directory, Output})
-    end,
+    Existing = existing(Output),
     Stage = filename:join(filename:dirname(Output),
         ".zev-static-" ++ integer_to_list(erlang:system_time(nanosecond))),
     ok = filelib:ensure_dir(filename:join(Stage, "site/index.html")),
@@ -103,13 +118,37 @@ build(Directory, Manifest, Render) ->
     try
         ok = render(Site, Manifest, Render),
         ok = validate(Site, Manifest),
-        ok = publish(Site, Output, Backup),
+        ok = publish(Existing, Site, Output, Backup),
         Manifest
     after file:del_dir_r(Stage)
     end.
 
-publish(Site, Output, Backup) ->
-    case file:rename(Output, Backup) of
+%% Replacing an export deletes its files, so only a directory this exporter
+%% wrote qualifies. Its manifest is the proof; another tool's is never quoted.
+existing(Output) ->
+    case file:read_link_info(Output) of
+        {error, enoent} -> absent;
+        {ok, #file_info{type = directory}} ->
+            case file:list_dir_all(Output) of
+                {ok, []} -> empty;
+                _ ->
+                    try manifest(Output) of
+                        #{format := <<"zev-static-v1">>} -> export;
+                        _ -> error({not_a_previous_export, Output})
+                    catch error:_ -> error({not_a_previous_export, Output})
+                    end
+            end;
+        _ -> error({not_an_export_directory, Output})
+    end.
+
+publish(Existing, Site, Output, Backup) ->
+    %% An empty directory is removed, not moved aside: removal fails once it
+    %% holds a file, so nothing the exporter did not write is ever deleted.
+    Cleared = case Existing of
+        empty -> file:del_dir(Output);
+        _ -> file:rename(Output, Backup)
+    end,
+    case Cleared of
         ok -> ok;
         {error, enoent} -> ok;
         Error -> error({cannot_replace_export, Error})
@@ -117,13 +156,16 @@ publish(Site, Output, Backup) ->
     case file:rename(Site, Output) of
         ok -> _ = file:del_dir_r(Backup), ok;
         Error2 ->
-            _ = file:rename(Backup, Output),
+            _ = case Existing of
+                empty -> file:make_dir(Output);
+                _ -> file:rename(Backup, Output)
+            end,
             error({cannot_publish_export, Error2, Backup})
     end.
 
 plan(Entries, Prefix) ->
     Root = zev_router:path(Prefix, <<"/">>, #{}),
-    Prepared = [entry(Entry, Prefix) || Entry <- Entries],
+    Prepared = [entry(Entry, Prefix, Position) || {Position, Entry} <- lists:enumerate(Entries)],
     Files = [maps:get(file, E) || {_, E} <- Prepared],
     Sources = [maps:get(source, E) || {_, E} <- Prepared],
     case length(Files) =:= length(lists:usort(Files)) andalso
@@ -142,13 +184,13 @@ plan(Entries, Prefix) ->
     #{format => <<"zev-static-v1">>, prefix => Root,
         pages => [E || {page, E} <- Prepared], assets => [E || {asset, E} <- Prepared]}.
 
-entry({Kind, Path}, Prefix) when Kind =:= page; Kind =:= asset ->
+entry({Kind, Path}, Prefix, _) when (Kind =:= page orelse Kind =:= asset), is_binary(Path) ->
     %% Concrete ASCII paths, with neither route parameters nor encoded filenames.
     CheckedPath = case {Kind, Path} of
         {asset, <<"/.well-known/", Rest/binary>>} -> <<"/well-known/", Rest/binary>>;
         _ -> Path
     end,
-    case re:run(CheckedPath, <<"^/(?:[A-Za-z0-9_@-][A-Za-z0-9_.@-]*(?:/[A-Za-z0-9_@-][A-Za-z0-9_.@-]*)*/?)?$">>,
+    case re:run(CheckedPath, <<"^/(?:[A-Za-z0-9_@-][A-Za-z0-9_.@-]*(?:/[A-Za-z0-9_@-][A-Za-z0-9_.@-]*)*/?)?\\z">>,
             [{capture, none}]) of
         match -> ok;
         nomatch -> error({invalid_export_path, Path})
@@ -164,7 +206,11 @@ entry({Kind, Path}, Prefix) when Kind =:= page; Kind =:= asset ->
         true -> error({reserved_export_path, Path});
         false -> ok
     end,
-    {Kind, #{source => Path, url => zev_router:path(Prefix, Canonical, #{}), file => File}}.
+    {Kind, #{source => Path, url => zev_router:path(Prefix, Canonical, #{}), file => File}};
+%% Name a malformed entry by its place in the list, never by its contents.
+entry({Kind, _}, _, Position) when Kind =:= page; Kind =:= asset ->
+    error({invalid_export_entry, Position, expected_binary_path});
+entry(_, _, Position) -> error({invalid_export_entry, Position, expected_page_or_asset}).
 
 page_path(Path) ->
     case binary:last(Path) of $/ -> Path; _ -> <<Path/binary, "/">> end.
@@ -194,6 +240,8 @@ public_link(Source, Value, Mapping) ->
             end
     end.
 
+%% Rewriting and checking share this one reading of a link, so a destination
+%% that passes one passes the other.
 local_link(Source, Value) ->
     %% A link naming its own scheme or host is external and need not parse:
     %% browsers accept addresses uri_string rejects, such as `|` in a query.
@@ -202,7 +250,10 @@ local_link(Source, Value) ->
         nomatch ->
             case uri_string:resolve(encoded(Value), <<"https://static.invalid", Source/binary>>) of
                 {error, _, _} -> error({unsupported_export_link, Source, Value});
-                Resolved -> uri_string:parse(Resolved)
+                Resolved ->
+                    %% Decoded once, like the published URLs validate/2 looks up.
+                    #{path := Path} = Parts = uri_string:parse(Resolved),
+                    Parts#{path := link_text(Source, Value, Path)}
             end
     end.
 
@@ -236,7 +287,11 @@ against a trusted manifest; HTML fragments must match page IDs. Pages and assets
 named `.html` or `.htm` are inspected as HTML. External links are not fetched.
 HTML attributes/restrictions: `export/4`.
 
-Errors: `duplicate_html_id`, `{missing_export_destination, SourceUrl, Link}`,
+The errors below name the public URL of the file at fault, such as `/project/about/`.
+Errors: `{duplicate_html_id, SourceUrl, Id}` for the first `id` a document repeats,
+`{unsupported_export_element, SourceUrl, Tag}`,
+`{unsupported_export_attribute, SourceUrl, Name}`,
+`{missing_export_destination, SourceUrl, Link}`,
 `{missing_export_anchor, SourceUrl, Link}`, `{unsupported_export_link, SourceUrl, Link}`
 for a local link that cannot be read, such as one with a malformed `%` escape,
 `{export_scan_limit, SourceUrl, Reason}`; missing/non-regular files and malformed
@@ -273,8 +328,7 @@ validate(Directory, #{pages := Pages, assets := Assets}) ->
 check_link(Source, Value, Files, Documents) ->
     case local_link(Source, Value) of
         external -> ok;
-        #{path := Raw} = Parts ->
-            Path = link_text(Source, Value, Raw),
+        #{path := Path} = Parts ->
             case maps:is_key(Path, Files) of
                 true -> ok;
                 false -> error({missing_export_destination, Source, Value})
@@ -307,8 +361,10 @@ html(File) ->
 %% The scanner sees markup, not where it came from; name the file here.
 scanned(Source, Scan) ->
     try Scan()
-    catch error:{export_scan_limit, Reason}:Stack ->
-        erlang:raise(error, {export_scan_limit, Source, Reason}, Stack)
+    catch error:{Kind, Detail}:Stack when Kind =:= export_scan_limit;
+            Kind =:= unsupported_export_element; Kind =:= unsupported_export_attribute;
+            Kind =:= duplicate_html_id ->
+        erlang:raise(error, {Kind, Source, Detail}, Stack)
     end.
 
 read(Path) ->

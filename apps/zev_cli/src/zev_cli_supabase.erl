@@ -54,7 +54,7 @@ runtime_pin(Bundle) ->
     [Pin] = terms(asset(Bundle, "runtime-pin.term")),
     case Pin of
         {ref, Ref} when is_list(Ref) ->
-            case re:run(Ref, ~S"^[0-9a-f]{40}$", [{capture, none}]) of
+            case re:run(Ref, ~S"^[0-9a-f]{40}\z", [{capture, none}]) of
                 match -> Pin;
                 _ -> fail("The Supabase recipe needs a reviewed full commit pin.")
             end;

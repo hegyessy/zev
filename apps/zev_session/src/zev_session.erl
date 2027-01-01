@@ -26,6 +26,11 @@ letters/digits/underscores/hyphens), and exact pathless HTTP(S) `origin`.
 Defaults: `development_http => false`, `same_site => lax`, `errors => text`.
 Alternatives: `same_site => strict | none`, `errors => json`.
 
+Write the origin as the browser shows it. A scheme's default port may be
+written or left out: `https://app.test:443` and `https://app.test` are one
+origin, as are `http://localhost:80` and `http://localhost`. Any other port is
+part of the origin.
+
 Normal operation requires HTTPS: Secure, HttpOnly, Path=/ cookie named
 `__Host-zev_<namespace>`. `development_http => true` permits only loopback HTTP,
 names it `zev_dev_<namespace>`, omits Secure, and forbids `same_site => none`.
@@ -67,6 +72,10 @@ cleared, renewed or expired. A request that only reads and is overlapped by a
 save keeps its own response; its touch is skipped because that save already
 extended the session. A stream in that position still gets 409: its guard is
 bound to the version it read, so it could not stay open.
+
+A clear is the one commit that a missing session satisfies. The second of
+two overlapping logouts keeps its own response and removes the cookie, as it
+would have had it arrived after the first.
 """.
 -spec middleware(options()) -> zev_http:middleware().
 middleware(Options) ->
@@ -157,6 +166,8 @@ renew(Data, Response) when is_map(Data) -> queue({renew, Data}, Response).
 -doc """
 Queues revocation and cookie removal, e.g. logout. Later saves/touches cannot
 restore the old session; business work already performed is not undone.
+Clearing a session that an overlapping request already cleared or renewed, or
+that expired meanwhile, succeeds: the response is kept and the cookie removed.
 A subsequent put/delete/renew raises `session_change_after_clear` at commit;
 repeated clear/ensure preserve pending revocation.
 """.
@@ -234,8 +245,10 @@ config(Options) ->
     end,
     Name = case Dev of true -> <<"zev_dev_", Namespace/binary>>;
                             false -> <<"__Host-zev_", Namespace/binary>> end,
-    Config#{cookie => Name, cookie_options => #{path => <<"/">>, secure => not Dev,
-        http_only => true, same_site => Site}}.
+    %% CSRF and callback checks compare this with the bytes a browser sends.
+    Config#{origin => zev_origin:canonical(Origin), cookie => Name,
+        cookie_options => #{path => <<"/">>, secure => not Dev,
+            http_only => true, same_site => Site}}.
 
 require(Test, Key, Reason) -> zev_options:require(Test, sessions, Key, Reason).
 
@@ -314,7 +327,14 @@ write_action(_) -> write.
 
 persist(clear, _, #{fresh := true}) -> {ok, clear};
 persist(clear, _, #{config := Config, key := Key}) ->
-    case store(Config, {revoke, Key}) of ok -> {ok, clear}; Error -> Error end;
+    case store(Config, {revoke, Key}) of
+        ok -> {ok, clear};
+        %% A revoke conflicts only because the key is no longer live: another
+        %% request cleared or renewed it, or it expired. A clear asks for no
+        %% more than that, exactly as when this cookie arrives after the fact.
+        {error, conflict} -> {ok, clear};
+        Error -> Error
+    end;
 persist(read, _, #{fresh := true}) -> {ok, none};
 persist(renew, Data, #{fresh := false, config := Config, key := Key, snapshot := #{version := V}}) ->
     NewId = random(),

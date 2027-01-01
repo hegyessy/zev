@@ -52,6 +52,18 @@ bad_paths_test_() ->
             <<"/a b">>, <<"/", (binary:copy(<<"a">>, 8192))/binary>>,
             iolist_to_binary(lists:duplicate(129, <<"/a">>))]].
 
+%% A method that is not a binary is a method no route declares. It gets one of
+%% the documented answers rather than an exception that holds the router.
+non_binary_method_test_() ->
+    Marker = ~"TARGET-MARKER",
+    R = zev_router:compile([{~"GET", ~"/", {Marker, fun() -> Marker end}},
+                            {~"POST", ~"/items/:id", Marker}]),
+    [[?_assertEqual({method_not_allowed, [~"GET", ~"HEAD"]}, zev_router:match(R, Method, ~"/")),
+      ?_assertEqual({method_not_allowed, [~"POST"]}, zev_router:match(R, Method, ~"/items/1")),
+      ?_assertEqual(not_found, zev_router:match(R, Method, ~"/missing")),
+      ?_assertEqual({error, bad_path}, zev_router:match(R, Method, "/"))]
+     || Method <- [get, 'GET', "GET", undefined, 1, [~"GET"], {~"GET"}]].
+
 configuration_errors_test() ->
     ?assertError({duplicate_route, <<"GET">>}, zev_router:compile([
         {<<"GET">>, <<"/:a">>, first}, {<<"GET">>, <<"/:b">>, second}])),

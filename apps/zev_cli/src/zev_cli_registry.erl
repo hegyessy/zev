@@ -17,11 +17,13 @@ tags(Config) ->
 
 %% An unpublished package has no versions.
 tags(Config, Package) ->
-    #{repo_url := Url, repo_public_key := Key} = repository(Config),
+    #{repo_url := Url, repo_public_key := Pem} = repository(Config),
+    %% The key is the app's own text: report it before asking the registry.
+    Key = public_key(Pem),
     Name = atom_to_binary(Package),
     case fetch(binary_to_list(iolist_to_binary([string:trim(Url, trailing, "/"), "/packages/", Name]))) of
         missing -> [];
-        Body -> ["v" ++ binary_to_list(V) || V <- decode(Body, Key, Name),
+        Body -> ["v" ++ binary_to_list(V) || V <- versions(Body, Key, Name),
             zev_cli_deps:semver(<<"v", V/binary>>) =/= error]
     end.
 
@@ -160,16 +162,42 @@ check_size(_, _) -> too_large().
 
 %% A registry file is gzipped protobuf: a signed envelope around a package,
 %% https://github.com/hexpm/specifications/blob/main/registry-v2.md
-decode(Body, PublicKey, Name) ->
+decode(Body, Pem, Name) -> versions(Body, public_key(Pem), Name).
+
+%% Each step fails for its own reason and says so. No message repeats the key
+%% or the response: either may be private, and a response is untrusted text.
+versions(Body, Key, Name) ->
+    check_size(byte_size(Body), ?WIRE_LIMIT),
+    {Payload, Signature} = try envelope(gunzip(Body))
+        catch error:_ -> fail("The package registry did not answer with a registry index; a proxy or sign-in page may have answered instead. Check repo_url in rebar.config and your network. Nothing was changed.")
+    end,
+    %% A signature this key cannot even check is not a signature by this key.
+    case try public_key:verify(Payload, sha512, Signature, Key) catch error:_ -> false end of
+        true -> ok;
+        false -> fail("The package registry response is not signed by repo_public_key in rebar.config. Nothing was changed.")
+    end,
     try
-        check_size(byte_size(Body), ?WIRE_LIMIT),
-        {Payload, Signature} = envelope(gunzip(Body)),
-        [Entry] = public_key:pem_decode(PublicKey),
-        true = public_key:verify(Payload, sha512, Signature, public_key:pem_entry_decode(Entry)),
         Package = fields(Payload),
-        [Name] = values(2, Package), [~"zev"] = values(3, Package),
-        [Version || Release <- values(1, Package), Version <- values(1, fields(Release))]
-    catch error:_ -> fail("The package registry response is not signed by repo_public_key in rebar.config. Nothing was changed.") end.
+        {values(2, Package), values(3, Package),
+            [Version || Release <- values(1, Package), Version <- values(1, fields(Release))]}
+    of
+        {[Name], [~"zev"], Versions} -> Versions;
+        _ -> fail("The package registry answered with the signed index of another package or repository. Check repo_url in rebar.config. Nothing was changed.")
+    catch error:_ ->
+        fail("The package registry index is signed by repo_public_key, but this zev cannot read its contents. Install the current zev CLI, then retry. Nothing was changed.")
+    end.
+
+%% One PEM entry holding a public key: the two forms a signature can be
+%% checked with. Anything else, such as a private key or a certificate, never
+%% verified a response before either.
+public_key(Pem) ->
+    try
+        [{Type, _, not_encrypted} = Entry] = public_key:pem_decode(Pem),
+        true = Type =:= 'SubjectPublicKeyInfo' orelse Type =:= 'RSAPublicKey',
+        public_key:pem_entry_decode(Entry)
+    catch error:_ ->
+        fail("repo_public_key in rebar.config is malformed: it must be one PEM public key, copied whole with its BEGIN and END lines. Restore the hex entry, for example from the rebar.config of an app made with zev new. Nothing was changed.")
+    end.
 
 gunzip(Body) ->
     Z = zlib:open(),

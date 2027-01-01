@@ -1,5 +1,9 @@
 -module(zev_events_tests).
 -include_lib("eunit/include/eunit.hrl").
+-export([log/2]).
+
+%% Applications often build topics and identities from account identifiers.
+-define(MARKER, ~"SUBSCRIPTION-MARKER").
 
 replace_keeps_one_wakeup_across_topics_test() -> with_fresh_channels(fun() ->
     {Pid, Monitor} = subscriber(),
@@ -172,6 +176,130 @@ crash_resets_subscriptions(Child) -> with_fresh_channels(fun() ->
         after pg:demonitor(zev_events_pg, ScopeRef) end
     after exit(Pid, kill), demonitor(Monitor, [flush]) end
 end).
+
+%% What an operator reads from a running notifier: no topic, no identity.
+status_shows_no_subscription_test() -> with_fresh_channels(fun() ->
+    {Pid, Monitor} = subscriber(),
+    try
+        {ok, _, Hub} = zev_events:subscribe([{account, ?MARKER}]),
+        assert_private(sys:get_status(Hub)),
+        %% With message logging switched on, the formatted part of the status
+        %% still repeats nothing. OTP returns the raw debug options beside it.
+        ok = sys:log(Hub, true),
+        {ok, _, Hub} = command(Pid, fun() ->
+            zev_events:subscribe_channel([{room, ?MARKER}], {user, ?MARKER})
+        end),
+        {status, Hub, {module, gen_server}, [_, running, _, _, Formatted]} = sys:get_status(Hub),
+        assert_private(Formatted)
+    after stop_subscriber(Pid, Monitor) end
+end).
+
+%% Every field a terminate report prints, including logged messages.
+format_status_redacts_every_field_test() ->
+    Request = {subscribe, [{room, ?MARKER}], {channel, {user, ?MARKER}}},
+    Status = #{state => #{counts => #{{user, ?MARKER} => 1}},
+        message => {'$gen_call', {self(), make_ref()}, Request},
+        reason => {noproc, {gen_server, call, [zev_events_pg, {join_local, {room, ?MARKER}, self()}]}},
+        log => [{in, Request}]},
+    Formatted = zev_events:format_status(Status),
+    ?assertEqual(lists:sort(maps:keys(Status)), lists:sort(maps:keys(Formatted))),
+    assert_private(Formatted).
+
+%% pg is gone and the supervisor has not yet stopped the notifier. pg exits
+%% with its own call, topic and subscriber included, and a crash report would
+%% add every queued request. Nothing logged may repeat a topic or an identity.
+lost_membership_logs_no_subscription_test() -> with_fresh_channels(fun() ->
+    Hub = whereis(zev_events),
+    Sup = whereis(zev_channels_sup),
+    Pg = whereis(zev_events_pg),
+    [HubRef, PgRef] = [monitor(process, P) || P <- [Hub, Pg]],
+    true = erlang:suspend_process(Sup),
+    {Reason, Events} = try
+        logged(fun() ->
+            true = erlang:suspend_process(Hub),
+            exit(Pg, kill),
+            receive {'DOWN', PgRef, process, Pg, _} -> ok after 1000 -> error(pg_alive) end,
+            %% The first request reaches pg; the others wait in the mailbox.
+            Callers = [spawn_monitor(fun() ->
+                zev_events:subscribe_channel([{room, ?MARKER, N}], {user, ?MARKER})
+            end) || N <- [1, 2, 3]],
+            wait_for_queue(Hub, 3, 100),
+            true = erlang:resume_process(Hub),
+            Exit = receive {'DOWN', HubRef, process, Hub, R} -> R after 1000 -> error(hub_alive) end,
+            [receive {'DOWN', Ref, process, Caller, _} -> ok after 1000 -> error(caller_alive) end
+                || {Caller, Ref} <- Callers],
+            %% Let the supervisor report the exit before the capture ends.
+            true = erlang:resume_process(Sup),
+            wait_for_restart(Hub, 100),
+            Exit
+        end)
+    after catch erlang:resume_process(Sup) end,
+    ?assertNotEqual([], Events),
+    assert_private(Events),
+    assert_private([logger_formatter:format(Event, #{}) || Event <- Events]),
+    ?assertEqual({shutdown, membership_unavailable}, Reason),
+    %% The notifier works again after the restart.
+    ?assertMatch({ok, _, _}, zev_events:subscribe([{account, ?MARKER}]))
+end).
+
+%% A crash report and a crash dump print the mailbox of an ordinary process,
+%% and a trace shows each request as it arrives. The length stays readable.
+queued_requests_cannot_be_read_test() -> with_fresh_channels(fun() ->
+    Hub = whereis(zev_events),
+    true = erlang:suspend_process(Hub),
+    {Caller, Ref} = spawn_monitor(fun() ->
+        zev_events:subscribe_channel([{room, ?MARKER}], {user, ?MARKER})
+    end),
+    try
+        wait_for_queue(Hub, 1, 100),
+        ?assertEqual({messages, []}, process_info(Hub, messages)),
+        assert_private(process_info(Hub, [messages, dictionary, backtrace]))
+    after
+        true = erlang:resume_process(Hub),
+        receive {'DOWN', Ref, process, Caller, _} -> ok after 1000 -> error(caller_alive) end
+    end
+end).
+
+wait_for_queue(_, _, 0) -> error(requests_not_queued);
+wait_for_queue(Pid, Length, N) ->
+    case process_info(Pid, message_queue_len) of
+        {message_queue_len, Length} -> ok;
+        _ -> receive after 5 -> wait_for_queue(Pid, Length, N - 1) end
+    end.
+
+wait_for_restart(_, 0) -> error(notifier_not_restarted);
+wait_for_restart(Old, N) ->
+    case whereis(zev_events) of
+        Pid when is_pid(Pid), Pid =/= Old -> _ = sys:get_state(Pid), ok;
+        _ -> receive after 5 -> wait_for_restart(Old, N - 1) end
+    end.
+
+assert_private(Term) ->
+    Text = unicode:characters_to_binary(io_lib:format("~0tp", [Term])),
+    ?assertEqual(nomatch, binary:match(Text, ?MARKER)).
+
+%% Collect the raw log events of every process while Fun runs. The expected
+%% errors stay off the console.
+logged(Fun) ->
+    Console = case logger:get_handler_config(default) of
+        {ok, #{level := Level}} -> Level;
+        _ -> none
+    end,
+    _ = logger:set_handler_config(default, level, none),
+    ok = logger:add_handler(?MODULE, ?MODULE, #{level => all, config => self()}),
+    try Fun() of
+        Result -> {Result, logged()}
+    after
+        ok = logger:remove_handler(?MODULE),
+        _ = logger:set_handler_config(default, level, Console)
+    end.
+
+logged() -> receive {log, Event} -> [Event | logged()] after 0 -> [] end.
+
+%% Logger handlers run in the process that logs.
+log(Event, #{config := Owner}) ->
+    Owner ! {log, Event},
+    ok.
 
 with_fresh_channels(Fun) ->
     Running = application:stop(zev_channels) =:= ok,

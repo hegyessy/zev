@@ -35,6 +35,9 @@ form_parsing_test_() ->
             {<<>>, {ok, #{}}},
             {<<"name=">>, {ok, #{<<"name">> => <<>>}}},
             {<<"name">>, {error, 400}},
+            {<<"name=Ada&">>, {ok, #{<<"name">> => <<"Ada">>}}},
+            {<<"&name=Ada&&team=R%26D">>, {ok, #{<<"name">> => <<"Ada">>, <<"team">> => <<"R&D">>}}},
+            {<<"name=Ada&&flag">>, {error, 400}},
             {<<"name=%2520">>, {ok, #{<<"name">> => <<"%20">>}}},
             {binary:copy(<<"x">>, 65537), {error, 413}}
         ]].

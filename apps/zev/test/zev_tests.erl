@@ -46,6 +46,33 @@ configuration_precedence_test() ->
         ?assertEqual(0, maps:get(port, zev:config(zev_test_hello_app, #{port => 0})))
     end).
 
+%% A platform may export PORT with nothing in it. That is not a port: it is
+%% the variable not being set, so `config/0` or the default still applies.
+blank_port_is_unset_test_() ->
+    [?_test(with_port(Blank, fun() ->
+        ?assertEqual(4040, maps:get(port, zev:config(zev_test_config_app))),
+        ?assertEqual(8080, maps:get(port, zev:config(zev_test_hello_app))),
+        ?assertEqual(6060, maps:get(port, zev:config(zev_test_hello_app, #{port => 6060})))
+    end)) || Blank <- ["", " ", "\t", " \n", "\r\n"]].
+
+padded_port_is_accepted_test_() ->
+    [?_test(with_port(Padded, fun() ->
+        ?assertEqual(5050, maps:get(port, zev:config(zev_test_config_app)))
+    end)) || Padded <- [" 5050", "5050 ", "\t5050\n", " 5050\r\n"]].
+
+%% PORT ranks above `config/0`, so a value that is not a port stops startup
+%% even when the app declares one. Only an explicit override bypasses it.
+malformed_port_test_() ->
+    [?_test(with_port(Bad, fun() ->
+        ?assertError({invalid_option, config, 'PORT', expected_integer}, zev:config(zev_test_hello_app)),
+        ?assertError({invalid_option, config, 'PORT', expected_integer}, zev:config(zev_test_config_app)),
+        ?assertEqual(6060, maps:get(port, zev:config(zev_test_config_app, #{port => 6060})))
+    end)) || Bad <- ["not-a-port", "80 80", "8080x", "0x50", "8080.0", "eighty", " - "]] ++
+    [?_test(with_port(" 70000 ", fun() ->
+        ?assertError({invalid_option, config, port, {expected_integer_range, 0, 65535}},
+            zev:config(zev_test_hello_app))
+    end))].
+
 handler_idle_configuration_test() ->
     ?assertEqual(15000, maps:get(idle_timeout_ms, zev:config(zev_test_hello_app))),
     ?assertEqual(23000, maps:get(idle_timeout_ms,

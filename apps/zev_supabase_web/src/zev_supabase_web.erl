@@ -55,7 +55,8 @@ Provider mode: required publishable `client` and `authority` (local atom or
 `max_bearer_checks` setting (default 32) limits simultaneous bearer checks
 per connection. Excess requests receive 503 without waiting. Account flows also require
 `callback_url`: fixed absolute HTTPS URL (HTTP only on loopback), with path,
-without credentials/query/fragment, matching the browser origin.
+without credentials/query/fragment, matching the browser origin. A scheme's
+default port may be written or left out on either.
 
 Local mode accepts exactly secret `client` and `verify`, a username/password
 function returning `{ok, NonemptyBinaryUserId}`, `error` or `{error, unavailable}`.
@@ -475,7 +476,8 @@ callback_origin(Callback) ->
             zev_options:require(zev_origin:valid(Origin) andalso
                 (Scheme =:= ~"https" orelse zev_origin:loopback(Origin)),
                 supabase_web, callback_url, expected_callback_url),
-            Origin;
+            %% Compared with the session origin, which is stored in this form.
+            zev_origin:canonical(Origin);
         _ -> zev_options:require(false, supabase_web, callback_url, expected_callback_url)
     end.
 

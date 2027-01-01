@@ -3,6 +3,10 @@
 -compile(warn_missing_doc).
 -export([compile/3, page/4, summary/3]).
 
+%% PostgreSQL returns at most 1664 columns and SQLite 2000. A summary has
+%% one for the grouping key and one for each selected value.
+-define(MAX_COLUMNS, 1664).
+
 -doc false.
 compile(#{fields := Fields} = Spec, Schemas, Query) when is_map(Query) ->
     Order = maps:get(order_by, Query, []),
@@ -91,8 +95,8 @@ stable(Key, Order) ->
 -doc false.
 summary(#{fields := Fields} = Spec, Schemas,
         #{group_by := Group, select := Select} = Query)
-        when is_map(Select), map_size(Select) > 0, not is_map_key(Group, Select),
-             not is_map_key(include, Query) ->
+        when is_map(Select), map_size(Select) > 0, map_size(Select) < ?MAX_COLUMNS,
+             not is_map_key(Group, Select), not is_map_key(include, Query) ->
     Types = Fields#{id => #{type => integer}},
     Order = maps:get(order_by, Query, []),
     Filter = maps:without([group_by, select, order_by], Query),
@@ -217,7 +221,8 @@ predicate(Types, {K, Op, Value}) when is_map_key(K, Types) ->
     case {Op, Value} of
         {eq, null} -> true;
         {ne, null} -> true;
-        {in, [_|_] = Vs} -> valid_list(fun(V) -> zev_model:valid(Type, V) end, Vs);
+        %% An application can compute an empty list. It matches no row.
+        {in, Vs} -> valid_list(fun(V) -> zev_model:valid(Type, V) end, Vs);
         _ -> lists:member(Op, [eq, ne, lt, lte, gt, gte]) andalso zev_model:valid(Type, Value)
     end;
 predicate(_, _) -> false.

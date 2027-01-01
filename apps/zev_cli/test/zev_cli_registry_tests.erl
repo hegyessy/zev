@@ -18,6 +18,42 @@ untrusted_responses_test() ->
         {Body, Other}, {Body, ~"not a key"}, {~"<html>", Public},
         {signed(Private, ~"other", [~"0.10.0"]), Public}]].
 
+%% A wrong key, a page that is not an index, and a real signature mismatch
+%% are three different repairs, so each is reported as what it is.
+failures_are_told_apart_test() ->
+    {Private, Public} = key(), {_, Other} = key(),
+    #'RSAPrivateKey'{modulus = N, publicExponent = E} = Private,
+    Pem = fun(Type, Key) -> public_key:pem_encode([public_key:pem_entry_encode(Type, Key)]) end,
+    Body = signed(Private, ~"zev", [~"0.10.0"]),
+    %% The published key is written this way, not as SubjectPublicKeyInfo.
+    Pkcs1 = Pem('RSAPublicKey', #'RSAPublicKey'{modulus = N, publicExponent = E}),
+    ?assertEqual([~"0.10.0"], zev_cli_registry:decode(Body, Pkcs1, ~"zev")),
+    Page = ~"<html><body>Sign in to the guest network</body></html>",
+    %% A field kind this reader does not know, inside a correctly signed index.
+    Newer = iolist_to_binary([bytes(2, ~"zev"), bytes(3, ~"zev"), <<(9 bsl 3 bor 5), 1, 2, 3, 4>>]),
+    Cases = [
+        {"repo_public_key in rebar.config is malformed", Body, ~"not a key"},
+        {"repo_public_key in rebar.config is malformed", Body, Pem('RSAPrivateKey', Private)},
+        {"repo_public_key in rebar.config is malformed", Body, <<Public/binary, Public/binary>>},
+        {"did not answer with a registry index", Page, Public},
+        {"did not answer with a registry index", zlib:gzip(Page), Public},
+        {"is not signed by repo_public_key", Body, Other},
+        {"is not signed by repo_public_key", zlib:gzip([bytes(1, ~"changed"), bytes(2, ~"not a signature")]), Public},
+        {"signed index of another package or repository", signed(Private, ~"other", [~"0.10.0"]), Public},
+        {"this zev cannot read its contents", zlib:gzip([bytes(1, Newer), bytes(2, public_key:sign(Newer, sha512, Private))]), Public}],
+    [begin
+        Message = refusal(fun() -> zev_cli_registry:decode(Response, Key, ~"zev") end),
+        ?assertNotEqual({Expected, nomatch}, {Expected, string:find(Message, Expected)}),
+        %% Neither the key nor the response is repeated to the terminal.
+        [?assertEqual(nomatch, string:find(Message, Leak)) || Leak <- ["-----", "Sign in", "html", "not a key"]]
+    end || {Expected, Response, Key} <- Cases],
+    %% The key is the app's own text, so it is reported without a request:
+    %% this registry is a closed loopback port that cannot answer.
+    Closed = [{hex, [{repos, [#{name => ~"zev", repo_url => ~"http://127.0.0.1:1/none", repo_public_key => ~"not a key"}]}]}],
+    ?assertNotEqual(nomatch, string:find(refusal(fun() -> zev_cli_registry:tags(Closed, zev) end), "is malformed")).
+
+refusal(Fun) -> try Fun() of _ -> error(accepted) catch throw:{cli_error, Message} -> Message end.
+
 response_limits_test() ->
     {Private, Public} = key(),
     TooLarge = fun(Body) ->
