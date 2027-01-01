@@ -54,12 +54,26 @@ Names omit the extension and use slash-separated ASCII letters, digits,
 underscores, or hyphens. Reads `Name.mustache` beneath trusted `Directory`.
 Partials resolve from that root and must appear in the allowlist.
 
-Errors: `{invalid_template_name, Name}`, `{badmatch, {error, FileReason}}`,
-`{file_not_found, PartialName, enoent}` for missing partials, and
-`{incorrect_format, Reason}` for `bbmustache` syntax errors during parsing.
+Errors name the template as given, without its extension:
+
+- `{invalid_template_name, Name}` for a name outside that form.
+- `{template_file, Name, FileReason}` when the file cannot be read, such as
+  `enoent` for a missing file or `eacces` for one without read permission.
+- `{invalid_template, Name, Reason}` for a mistake in that file's own text,
+  even when another template includes it as a partial. `Reason` is
+  `{unclosed_section, Tag}` for a `{{#Tag}}` or `{{^Tag}}` with no `{{/Tag}}`,
+  `{unexpected_section_end, Tag}` for a `{{/Tag}}` that closes nothing open at
+  that point, `unclosed_tag` for a tag missing its closing braces,
+  `invalid_delimiters` for a malformed `{{=...=}}` tag, or
+  `{missing_partial, Partial}` when `{{> Partial}}` names a template outside the
+  allowlist. `Tag` and `Partial` are binaries as written in the file.
 """.
 load(Directory, Names) ->
     Sources = maps:from_list([{Name, read_template(Directory, Name)} || Name <- Names]),
+    %% bbmustache parses a partial again inside each template that includes it,
+    %% and reports its mistakes there. Checking every file alone first names
+    %% the file to open, in the same order on every run.
+    lists:foreach(fun(Name) -> check(Name, Sources) end, lists:sort(maps:keys(Sources))),
     Reader = fun(_, Name) ->
         case maps:find(iolist_to_binary(Name), Sources) of
             {ok, Source} -> {ok, Source};
@@ -198,8 +212,30 @@ read_template(Directory, Name) ->
         match -> ok;
         nomatch -> error({invalid_template_name, Name})
     end,
-    {ok, Source} = file:read_file(filename:join(Directory, binary_to_list(<<Name/binary, ".mustache">>))),
-    Source.
+    case file:read_file(filename:join(Directory, binary_to_list(<<Name/binary, ".mustache">>))) of
+        {ok, Source} -> Source;
+        {error, Reason} -> error({template_file, Name, Reason})
+    end.
+
+%% Without a partial reader bbmustache lists the partials a file includes
+%% instead of loading them: see inspect/1 for the record this reads.
+check(Name, Sources) ->
+    Unread = fun(_, _) -> {error, enoent} end,
+    Partials = try bbmustache:parse_binary(map_get(Name, Sources), [{partial_file_reader, Unread}]) of
+        Parsed -> element(3, Parsed)
+    catch error:{incorrect_format, Reason} -> error({invalid_template, Name, syntax(Reason)})
+    end,
+    case [Partial || Partial <- Partials, not is_map_key(Partial, Sources)] of
+        [] -> ok;
+        Missing -> error({invalid_template, Name, {missing_partial, lists:min(Missing)}})
+    end.
+
+%% Callers match this module's documented reasons, not bbmustache's. Its
+%% remaining reasons in 1.12.2 all concern a set-delimiter tag.
+syntax({section_end_tag_not_found, <<"/", Tag/binary>>}) -> {unclosed_section, Tag};
+syntax({section_is_incorrect, Tag}) -> {unexpected_section_end, Tag};
+syntax(unclosed_tag) -> unclosed_tag;
+syntax(_) -> invalid_delimiters.
 
 %% Convert developer-owned keys, never create atoms from template/input text.
 %% Only entries a tag can name are kept and visited: lookups go by name, so

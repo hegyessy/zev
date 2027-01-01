@@ -81,6 +81,64 @@ template_path_validation_test() ->
     ?assertError({invalid_template_name, <<"../secret">>},
         zev_mustache:load(".", [<<"../secret">>])).
 
+%% A template that cannot be loaded is named, whichever template includes it.
+load_errors_name_the_template_test() ->
+    with_templates(#{
+        "page" => ~"<ul>{{#data.items}}{{> rows/item}}{{/data.items}}</ul>",
+        "rows/item" => ~"<li>{{name}}</li>",
+        "unclosed" => ~"{{#data.items}}{{name}}",
+        "uses_unclosed" => ~"{{> unclosed}}",
+        "crossed" => ~"{{#data.a}}{{#data.b}}{{/data.a}}{{/data.b}}",
+        "stray" => ~"text{{/data.a}}",
+        "half_tag" => ~"Hello {{data.name",
+        "delimiters" => ~"{{=<% %>}}",
+        "orphan" => ~"{{> rows/missing}}",
+        "uses_orphan" => ~"{{> orphan}}"
+    }, fun(Dir) ->
+        Good = [~"page", ~"rows/item"],
+        Loaded = zev_mustache:load(Dir, Good),
+        ?assertEqual(lists:sort(Good), lists:sort(zev_mustache:templates(Loaded))),
+        ?assertEqual(~"<ul><li>Ada</li></ul>", zev_mustache:render(~"page",
+            #{data => #{items => [#{name => ~"Ada"}]}}, Loaded)),
+        ?assertError({template_file, ~"absent", enoent}, zev_mustache:load(Dir, [~"absent"])),
+        Unclosed = {invalid_template, ~"unclosed", {unclosed_section, ~"data.items"}},
+        ?assertError(Unclosed, zev_mustache:load(Dir, [~"unclosed"])),
+        %% The including template sorts first and is still not the one named.
+        ?assertError(Unclosed, zev_mustache:load(Dir, [~"uses_unclosed", ~"unclosed"])),
+        ?assertError({invalid_template, ~"crossed", {unexpected_section_end, ~"data.a"}},
+            zev_mustache:load(Dir, [~"crossed"])),
+        ?assertError({invalid_template, ~"stray", {unexpected_section_end, ~"data.a"}},
+            zev_mustache:load(Dir, [~"stray"])),
+        ?assertError({invalid_template, ~"half_tag", unclosed_tag},
+            zev_mustache:load(Dir, [~"half_tag"])),
+        ?assertError({invalid_template, ~"delimiters", invalid_delimiters},
+            zev_mustache:load(Dir, [~"delimiters"])),
+        Orphan = {invalid_template, ~"orphan", {missing_partial, ~"rows/missing"}},
+        ?assertError(Orphan, zev_mustache:load(Dir, [~"orphan"])),
+        ?assertError(Orphan, zev_mustache:load(Dir, [~"uses_orphan", ~"orphan"])),
+        %% A partial outside the allowlist is missing even when its file exists.
+        ?assertError({invalid_template, ~"page", {missing_partial, ~"rows/item"}},
+            zev_mustache:load(Dir, [~"page"])),
+        ?assertError({invalid_template, _, _}, zev_mustache:discover(Dir))
+    end),
+    %% A folder may be named like a template file; it is reported as unreadable.
+    with_templates(#{"folder.mustache/inner" => ~"text"}, fun(Dir) ->
+        ?assertError({template_file, ~"folder", eisdir}, zev_mustache:load(Dir, [~"folder"]))
+    end).
+
+with_templates(Files, Fun) ->
+    Dir = filename:join(os:getenv("TMPDIR", "/tmp"),
+        "zev-mustache-" ++ integer_to_list(erlang:unique_integer([positive]))),
+    try
+        maps:foreach(fun(Name, Source) ->
+            File = filename:join(Dir, Name ++ ".mustache"),
+            ok = filelib:ensure_dir(File),
+            ok = file:write_file(File, Source)
+        end, Files),
+        Fun(Dir)
+    after file:del_dir_r(Dir)
+    end.
+
 explicit_fragment_inputs_test() ->
     Source = <<"{{data.secret}}|{{content}}|{{state.site}}|{{params.id}}|{{assets.css}}|"
         "{{data.label}}|{{{data.label}}}|{{&data.label}}|{{data.article}}|{{data.content}}">>,
