@@ -17,7 +17,11 @@ origin without it, which is what browsers send. Defaults:
 `methods => [<<"GET">>, <<"HEAD">>, <<"POST">>]`,
 `headers => [<<"content-type">>, <<"x-csrf-token">>]`, `credentials => false`.
 Methods are uppercase binary tokens; header names lowercase binary tokens,
-excluding `*`. Unknown/invalid settings raise `{invalid_option, cors, Key, Reason}`.
+excluding `*`. Use `expose_headers` for a list of lowercase response header
+names visible to allowed origins on ordinary responses. Set `max_age` to
+a nonnegative number of seconds for successful preflights. Browsers can
+cap the lifetime. Both headers are omitted by default.
+Unknown/invalid settings raise `{invalid_option, cors, Key, Reason}`.
 
 OPTIONS with `access-control-request-method` is preflight: allowed origin/method/
 headers return 204 with allow headers; rejection returns JSON 403. Requested
@@ -26,15 +30,16 @@ header comparison is case-insensitive. Ordinary requests call the handler with
 by requested method/headers. Echo allowed origins; `credentials => true` adds
 `access-control-allow-credentials: true`.
 """.
+-spec middleware(map()) -> zev_http:middleware().
 middleware(Options) ->
     #{origins := Origins, methods := Methods, headers := Headers,
-      credentials := Credentials} = policy(Options),
+      credentials := Credentials, expose := Expose, cache := Cache} = policy(Options),
     fun(#{request := #{method := Method, headers := RequestHeaders}} = Ctx, Next) ->
         Origin = maps:get(<<"origin">>, RequestHeaders, undefined),
         Allowed = lists:member(Origin, Origins),
         Preflight = Method =:= <<"OPTIONS">> andalso maps:is_key(<<"access-control-request-method">>, RequestHeaders),
         Response = case {Preflight, Allowed} of
-            {true, true} -> preflight(RequestHeaders, Methods, Headers);
+            {true, true} -> preflight(RequestHeaders, Methods, Headers, Cache);
             {true, false} -> denied();
             {false, _} -> zev_diagnostics:recover(maps:get(request, Ctx), fun() -> Next(Ctx) end)
         end,
@@ -42,7 +47,9 @@ middleware(Options) ->
             true -> [<<"Origin">>, <<"Access-Control-Request-Method">>, <<"Access-Control-Request-Headers">>];
             false -> [<<"Origin">>]
         end),
-        maps:fold(fun zev_http:header/3, Varied, origin_headers(Origin, Origins, Credentials))
+        Extra = case Allowed andalso not Preflight of true -> Expose; false -> #{} end,
+        maps:fold(fun zev_http:header/3, Varied,
+            maps:merge(Extra, origin_headers(Origin, Origins, Credentials)))
     end.
 
 %% Transport errors have no application context. Only the validated Origin
@@ -53,6 +60,7 @@ binary request headers and returning `vary: Origin`, plus allow-origin and
 optional allow-credentials for exact allowed origins. Decorates transport errors
 before middleware; no preflight validation or response construction.
 """.
+-spec early_error_headers(map()) -> fun((map()) -> #{binary() => binary()}).
 early_error_headers(Options) ->
     #{origins := Origins, credentials := Credentials} = policy(Options),
     fun(RequestHeaders) ->
@@ -61,7 +69,7 @@ early_error_headers(Options) ->
     end.
 
 policy(Options) ->
-    zev_options:allowed(Options, [origins, methods, headers, credentials], cors),
+    zev_options:allowed(Options, [origins, methods, headers, credentials, expose_headers, max_age], cors),
     Origins = zev_options:required(Options, origins, cors),
     require(is_list(Origins) andalso Origins =/= [] andalso lists:all(fun zev_origin:valid/1, Origins),
         origins, expected_nonempty_origin_list),
@@ -72,8 +80,21 @@ policy(Options) ->
     require(is_list(Methods) andalso Methods =/= [] andalso lists:all(fun method/1, Methods),
         methods, expected_nonempty_method_list),
     require(is_list(Headers) andalso lists:all(fun header_name/1, Headers), headers, expected_header_list),
+    Expose = maps:get(expose_headers, Options, []),
+    require(is_list(Expose) andalso lists:all(fun header_name/1, Expose),
+        expose_headers, expected_header_list),
+    Extra = case Expose of
+        [] -> #{};
+        _ -> #{~"access-control-expose-headers" => join(Expose)}
+    end,
+    Cache = case maps:find(max_age, Options) of
+        error -> #{};
+        {ok, Seconds} ->
+            require(is_integer(Seconds) andalso Seconds >= 0, max_age, expected_nonnegative_integer),
+            #{~"access-control-max-age" => integer_to_binary(Seconds)}
+    end,
     #{origins => lists:map(fun zev_origin:canonical/1, Origins), methods => Methods,
-      headers => Headers, credentials => Credentials}.
+      headers => Headers, credentials => Credentials, expose => Extra, cache => Cache}.
 
 origin_headers(Origin, Origins, Credentials) ->
     case lists:member(Origin, Origins) of
@@ -88,12 +109,12 @@ origin_headers(Origin, Origins, Credentials) ->
 
 require(Test, Key, Reason) -> zev_options:require(Test, cors, Key, Reason).
 
-preflight(Request, Methods, Headers) ->
+preflight(Request, Methods, Headers, Cache) ->
     Method = maps:get(<<"access-control-request-method">>, Request),
     Requested = requested_headers(maps:get(<<"access-control-request-headers">>, Request, <<>>)),
     case lists:member(Method, Methods) andalso Requested =/= invalid andalso
         lists:all(fun(H) -> lists:member(H, Headers) end, Requested) of
-        true -> zev_http:response(204, #{
+        true -> zev_http:response(204, Cache#{
             <<"access-control-allow-methods">> => join(Methods),
             <<"access-control-allow-headers">> => join(Headers)}, <<>>);
         false -> denied()
