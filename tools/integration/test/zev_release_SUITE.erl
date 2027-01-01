@@ -11,7 +11,7 @@ fixture(Fun) -> zev_tool_files:temporary(fun(Root) ->
     Source = ct:get_config(root),
     [zev_tool_files:copy(filename:join(Source, N), filename:join(Root, N)) ||
         N <- ["apps", "docs", "examples", "experiments", "scripts", "tools", "README.md", "CHANGELOG.md",
-            "LICENSE", "rebar.lock", ".gitignore"]],
+            "AGENTS.md", "LICENSE", "rebar.lock", ".gitignore"]],
     Fun(Root)
 end).
 prepare(Root) ->
