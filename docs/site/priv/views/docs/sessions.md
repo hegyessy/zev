@@ -36,6 +36,24 @@ For a frontend on another origin, add `zev_cors` to dependencies and runtime app
 
 Cookies shared across sites need `same_site => none` and HTTPS, and browser privacy settings can still refuse them.
 
+### Share sessions with Redis or Valkey {#redis}
+
+**Source preview.** When requests can reach different app servers, give each server its own connection to the same Redis 7 or Valkey 8 primary. The primary checks expiry and versions and switches identifiers during login. Each server can then read the same preferences.
+
+Try it locally with OTP 28 and a Ze'ev checkout containing `apps/zev_session_redis`. To test the adapter in isolation, install `redis-server` or `valkey-server`. From the checkout root run `scripts/test_session_redis redis-server` or `scripts/test_session_redis valkey-server`. Expect EUnit to pass. The script starts and removes its own server on a private Unix socket.
+
+For the preferences app above, start a dedicated local server on loopback port 6379 with eviction disabled. From `fieldnotes/`, create `_checkouts/` and copy the checkout's `apps/zev_session_redis` directory into it. Add the atom `zev_session_redis` to `deps` in `rebar.config` and to `applications` in `src/fieldnotes.app.src`. This local override is for testing and cannot be locked for distribution.
+
+In `src/fieldnotes.erl`, export `children/0`, add the worker below and replace `config/0`. Keep the routes. Ze'ev supervises the named connection, which the store uses for each request.
+
+@snippet sessions_redis "src/fieldnotes.erl · worker and settings"
+
+Start `bin/zev server --port 4000`, save a display name and restart just the app. Reload preferences in the same browser. The name should remain. Switching from memory starts fresh sessions.
+
+Use the same prefix and limits on all app servers. Reserve a different prefix per environment. Only trusted applications should write to the store. For remote connections, configure authenticated, verified TLS on [eredis](https://hexdocs.pm/eredis/eredis.html). Keep session data, credentials and server logs private.
+
+Expiry uses the primary's clock. A successful write can be lost during failover or when restoring old data, including a sign-out. Change to a fresh prefix on every app server before resuming traffic in that case. See `h(zev_session_redis).` in an Erlang shell for required commands and limits.
+
 ## Limits {#limits}
 
 By default, a session expires after 30 minutes idle or 8 hours in total. An expired identifier loads an empty session. The memory store loses its sessions on restart. [Durable sessions](/docs/durable-sessions) preserve unexpired sessions on disk.
