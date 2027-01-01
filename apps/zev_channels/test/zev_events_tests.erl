@@ -242,6 +242,24 @@ lost_membership_logs_no_subscription_test() -> with_fresh_channels(fun() ->
     ?assertMatch({ok, _, _}, zev_events:subscribe([{account, ?MARKER}]))
 end).
 
+%% A crash report and a crash dump print the mailbox of an ordinary process,
+%% and a trace shows each request as it arrives. The length stays readable.
+queued_requests_cannot_be_read_test() -> with_fresh_channels(fun() ->
+    Hub = whereis(zev_events),
+    true = erlang:suspend_process(Hub),
+    {Caller, Ref} = spawn_monitor(fun() ->
+        zev_events:subscribe_channel([{room, ?MARKER}], {user, ?MARKER})
+    end),
+    try
+        wait_for_queue(Hub, 1, 100),
+        ?assertEqual({messages, []}, process_info(Hub, messages)),
+        assert_private(process_info(Hub, [messages, dictionary, backtrace]))
+    after
+        true = erlang:resume_process(Hub),
+        receive {'DOWN', Ref, process, Caller, _} -> ok after 1000 -> error(caller_alive) end
+    end
+end).
+
 wait_for_queue(_, _, 0) -> error(requests_not_queued);
 wait_for_queue(Pid, Length, N) ->
     case process_info(Pid, message_queue_len) of

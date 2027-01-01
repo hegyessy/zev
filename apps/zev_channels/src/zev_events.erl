@@ -109,6 +109,9 @@ init([]) ->
     true = is_integer(Channel) andalso Channel > 0 andalso Channel =< Limit,
     PerId = application:get_env(zev_channels, max_subscribers_per_identity, max(1, min(32, Channel div 2))),
     true = is_integer(PerId) andalso PerId > 0 andalso PerId =< Channel,
+    %% Queued requests name topics and identities. Keep the mailbox out of
+    %% crash reports, crash dumps and traces. Its length stays readable.
+    process_flag(sensitive, true),
     %% A manual restart of this child alone leaves pg running. Remove the
     %% old hub's memberships before any surviving subscriber can rejoin.
     membership(fun(Topic) ->
