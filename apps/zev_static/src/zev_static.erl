@@ -51,9 +51,12 @@ or a non-ASCII letter, are percent-encoded before lookup, and a link that still
 cannot be read raises `{unsupported_export_link, Source, Link}`. A percent-encoded
 link names the entry it decodes to, once: `/assets/icon%402x.png` reaches
 `{asset, ~"/assets/icon@2x.png"}`, exactly as `validate/1` reads it. Rewrites and
-inspects `href`, `src`, `poster`, `action` in pages and in assets named `.html`
+inspects `href`, `src`, `poster`, `action`, `formaction`, `cite`, `xlink:href` and
+`object` elements’ `data` in pages and in assets named `.html`
 or `.htm`, such as `{asset, ~"/404.html"}`. CSS `url(...)` destinations are checked
-but not rewritten. Base/style elements and `srcset`/`style` attributes raise
+but not rewritten. Other syntax such as meta refresh, quoted CSS imports and
+bare strings in `image-set()` is outside the scanner. Base/style elements
+and `srcset`/`imagesrcset`/`style` attributes raise
 `{unsupported_export_element, Source, Tag}` or
 `{unsupported_export_attribute, Source, Name}` during validation, and a repeated
 `id` raises `{duplicate_html_id, Source, Id}`. There, `Source` is the public URL
@@ -287,7 +290,8 @@ manifest(Directory) ->
 Returns `ok` after checking declared regular files and local HTML/CSS destinations
 against a trusted manifest; HTML fragments must match page IDs. Pages and assets
 named `.html` or `.htm` are inspected as HTML. External links are not fetched.
-HTML attributes/restrictions: `export/4`.
+See `export/4` for supported HTML attributes. Validation checks file type
+for binary assets. It reads HTML and CSS individually and retains links and IDs.
 
 The errors below name the public URL of the file at fault, such as `/project/about/`.
 Errors: `{duplicate_html_id, SourceUrl, Id}` for the first `id` a document repeats,
@@ -305,20 +309,21 @@ validate(Directory) -> validate(Directory, manifest(Directory)).
 validate(Directory, #{pages := Pages, assets := Assets}) ->
     Entries = Pages ++ Assets,
     %% Hosts serve /icon%402x.png and /icon@2x.png as the same file.
-    Files = maps:from_list([{decoded(Url), read(filename:join(Directory, binary_to_list(File)))} ||
+    %% Keep paths and link metadata only. Binary assets need no content scan.
+    Files = maps:from_list([{decoded(Url), regular(filename:join(Directory, binary_to_list(File)))} ||
         #{url := Url, file := File} <- Entries]),
     true = map_size(Files) =:= length(Entries),
-    Documents = #{Url => scanned(Url, fun() -> zev_static_html:inspect(Body, Kind) end) ||
+    Documents = #{Url => inspect_document(Url, maps:get(Url, Files), Kind) ||
         {Kind, Listed} <- [{page, Pages}, {asset, Assets}],
         #{url := Encoded, file := File} <- Listed, html(File),
-        Url <- [decoded(Encoded)], Body <- [maps:get(Url, Files)]},
+        Url <- [decoded(Encoded)]},
     maps:foreach(fun(Url, #{links := Links}) ->
         lists:foreach(fun(Link) -> check_link(Url, Link, Files, Documents) end, Links)
     end, Documents),
     lists:foreach(fun(#{url := Url, file := File}) ->
         case filename:extension(File) of
             <<".css">> ->
-                Css = maps:get(decoded(Url), Files),
+                Css = read(maps:get(decoded(Url), Files)),
                 Pattern = ~B/url\(\s*['"]?([^\s)'"]+)/,
                 lists:foreach(fun([_, {At, Size}]) ->
                     check_link(Url, binary:part(Css, At, Size), Files, #{})
@@ -327,6 +332,12 @@ validate(Directory, #{pages := Pages, assets := Assets}) ->
         end
     end, Assets),
     ok.
+
+inspect_document(Url, Path, Kind) ->
+    Body = read(Path),
+    #{links := Links, ids := Ids} = scanned(Url, fun() -> zev_static_html:inspect(Body, Kind) end),
+    %% Sub-binaries must not retain their complete HTML pages.
+    #{links => lists:map(fun binary:copy/1, Links), ids => lists:map(fun binary:copy/1, Ids)}.
 
 check_link(Source, Value, Files, Documents) ->
     case local_link(Source, Value) of
@@ -370,9 +381,12 @@ scanned(Source, Scan) ->
         erlang:raise(error, {Kind, Source, Detail}, Stack)
     end.
 
-read(Path) ->
+regular(Path) ->
     {ok, #file_info{type = regular}} = file:read_link_info(Path),
-    {ok, Body} = file:read_file(Path),
+    Path.
+
+read(Path) ->
+    {ok, Body} = file:read_file(regular(Path)),
     Body.
 
 write(Directory, Relative, Body) ->

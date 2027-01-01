@@ -446,3 +446,16 @@ with_directory(Fun) ->
     Directory = filename:join("_build", "static-test-" ++ integer_to_list(erlang:unique_integer([positive]))),
     ok = filelib:ensure_dir(filename:join(filename:dirname(Directory), "placeholder")),
     try Fun(Directory) after file:del_dir_r(Directory) end.
+
+additional_url_attributes_test() ->
+    with_directory(fun(Directory) ->
+        Entries = [{page, ~"/"}, {asset, ~"/file"}],
+        Markup = ~B|<button FORMACTION=/file>Go</button><q cite="/file"></q><use xlink:href="/file"/><OBJECT DATA="/file"></OBJECT><span data="/skip"></span>|,
+        Render = fun(~"/") -> Markup; (~"/file") -> <<255>> end,
+        zev_static:export(Directory, Entries, Render, #{prefix => ~"/site"}),
+        Body = read(Directory, "index.html"),
+        ?assertEqual(4, length(binary:matches(Body, ~"/site/file"))),
+        ?assertNotEqual(nomatch, binary:match(Body, ~B|data="/skip"|)),
+        ok = file:write_file(filename:join(Directory, "index.html"), ~B|<link imagesrcset="/file">|),
+        ?assertError({unsupported_export_attribute, ~"/site/", ~"imagesrcset"}, zev_static:validate(Directory))
+    end).

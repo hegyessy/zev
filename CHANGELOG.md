@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Static exports rewrite and check `formaction`, `cite`, `xlink:href` and object data. Validation refuses `imagesrcset` and no longer loads every binary asset into memory.
+
 - Asset manifests accept case-insensitive localhost base URLs and distinguish malformed JSON from values of the wrong shape.
 
 - Passkey forms acquire a fresh answer on each attempt, preserve the submitter and run normal form validation and submit listeners. Invalid registration arguments now raise `{invalid_option, passkey, Key, Reason}`.
