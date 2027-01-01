@@ -18,6 +18,10 @@ authorize({Table, Role}, _, Action) ->
     ets:lookup_element(Table, allowed, 2) andalso
         case Action of {request, _} -> Role =:= editor; _ -> true end.
 
+init(_, _, #{decline := true}) -> {error, not_a_member};
+init(_, _, #{block := Observer}) ->
+    Observer ! {waiting, self()},
+    receive unblock -> {error, unexpected} end;
 init({Table, _}, Topic, Options) ->
     {ok, {Table, Topic}, Options#{topics => [Topic]}}.
 
@@ -525,3 +529,11 @@ private_worker_test() ->
             ?assertMatch({message_queue_len, N} when N >= 1, process_info(Worker, message_queue_len))
         after sys:resume(Worker) end
     after zev_channels:leave(Worker) end.
+
+join_failure_test_() -> {timeout, 10, fun() ->
+    T = setup(),
+    ?assertEqual({error, not_a_member}, zev_channels:join(?MODULE, {T, reader}, T, #{decline => true})),
+    ?assertEqual({error, timeout}, zev_channels:join(?MODULE, {T, reader}, T, #{block => self()})),
+    receive {waiting, Worker} -> down(Worker)
+    after 1000 -> error(missing_join) end
+end}.
