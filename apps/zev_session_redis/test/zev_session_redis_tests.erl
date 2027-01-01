@@ -22,19 +22,27 @@ invalid_test() ->
     ?assertEqual({error, unavailable}, call(S, {load, key(1)})).
 
 failure_test() ->
-    %% Simulate a client that has accepted a command but lost its reply.
+    Map = term_to_binary(#{}),
+    lists:foreach(fun single_request/1, [lost_reply, {error, ~"secret backend error"},
+        {ok, [~"1", token(), <<Map/binary, 0>>]}, {ok, [~"1", token(), term_to_binary([])]}]).
+
+single_request(Reply) ->
+    %% Count requests even after a caller times out on an ambiguous write.
     Owner = self(),
     Client = spawn_link(fun Loop() ->
         receive
             {'$gen_call', From, _} ->
                 Owner ! received,
-                gen_server:reply(From, {error, ~"secret backend error"}),
+                case Reply of
+                    lost_reply -> ok;
+                    _ -> gen_server:reply(From, Reply)
+                end,
                 Loop();
             stop -> ok
         end
     end),
-    S = store(Client, ~"shop", #{}),
-    ?assertEqual({error, unavailable}, create(S, 1)),
+    {_, S, _} = store(Client, ~"shop", #{timeout => 30}),
+    ?assertEqual({error, unavailable}, zev_session_redis:request(S, {create, key(1), #{}, token()})),
     Monitor = monitor(process, Client),
     Client ! stop,
     receive {'DOWN', Monitor, process, Client, normal} -> ok end,
@@ -52,7 +60,7 @@ contract_test_() ->
         _ -> tests(fun start/1) ++ [
             fixture(fun start/1, #{}, fun collision/1),
             fixture(fun start/1, #{max_sessions => 1, idle_timeout_ms => 50}, fun expire_capacity/1),
-            fun two_clients/0, fun failed_renewal/0]
+            fun two_clients/0, fun browser/0, fun failed_renewal/0]
     end.
 
 client() ->
@@ -92,18 +100,45 @@ two_clients() ->
         ?assertMatch([not_found, {ok, _}], lists:sort([call(B, {load, key(N)}) || N <- [2,3]]))
     after CloseA(), CloseB() end.
 
+browser() ->
+    Prefix = crypto:strong_rand_bytes(16),
+    {_, _, CloseA} = A = store(client(), Prefix, #{}),
+    {_, _, CloseB} = B = store(client(), Prefix, #{}),
+    try
+        First = browser_request(A, <<>>, fun(_) ->
+            zev_session:put(name, ~"Ada", zev_http:text(~"saved"))
+        end),
+        #{cookies := #{~"__Host-zev_shop" := {Id, _}}} = First,
+        Cookie = <<"__Host-zev_shop=", Id/binary>>,
+        #{status := 200} = browser_request(B, Cookie, fun(Ctx) ->
+            ?assertEqual(~"Ada", zev_session:get(name, Ctx)),
+            zev_session:clear(zev_http:text(~"bye"))
+        end),
+        #{status := 200} = browser_request(A, Cookie, fun(Ctx) ->
+            ?assertEqual(undefined, zev_session:get(name, Ctx)),
+            zev_http:text(~"anonymous")
+        end)
+    after CloseA(), CloseB() end.
+
+browser_request({Module, Store, _}, Cookie, Handler) ->
+    Middleware = zev_session:middleware(#{store => {Module, Store}, namespace => ~"shop",
+        origin => ~"https://app.test"}),
+    Middleware(#{request => #{method => ~"GET", headers => #{~"cookie" => Cookie}},
+        state => #{}}, Handler).
+
 failed_renewal() ->
     %% Deny the command that activates a replacement credential.
     Prefix = crypto:strong_rand_bytes(16),
     Admin = client(), Restricted = client(),
-    Name = binary:encode_hex(Prefix),
+    Name = binary:encode_hex(Prefix), Password = token(),
     {_, _, CloseA} = A = store(Admin, Prefix, #{}),
     {_, _, CloseB} = B = store(Restricted, Prefix, #{}),
     try
         {ok, First} = create(A, 1),
-        {ok, ~"OK"} = eredis:q(Admin, ["ACL", "SETUSER", Name, "on", "nopass", <<"~zev:session:1:", Name/binary, ":*">>,
+        {ok, ~"OK"} = eredis:q(Admin, ["ACL", "SETUSER", Name, "on", <<">", Password/binary>>,
+            <<"~zev:session:1:", Name/binary, ":*">>,
             "+eval", "+get", "+set", "+zcount", "+zscore", "+zremrangebyrank", "+time", "+del"]),
-        {ok, ~"OK"} = eredis:q(Restricted, ["AUTH", Name, ""]),
+        {ok, ~"OK"} = eredis:q(Restricted, ["AUTH", Name, Password]),
         ?assertEqual({error, unavailable}, call(B, {renew, key(1), 1, key(2), #{}, token()})),
         ?assertEqual({ok, First}, call(A, {load, key(1)})),
         ?assertEqual(not_found, call(A, {load, key(2)}))
