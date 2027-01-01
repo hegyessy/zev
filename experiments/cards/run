@@ -1,0 +1,60 @@
+#!/usr/bin/env escript
+-mode(compile).
+main(Args) ->
+    ok = code:add_pathsa(filelib:wildcard("_build/default/lib/*/ebin")),
+    lists:foreach(fun(File) ->
+        {ok, M, Beam} = compile:file(File, [binary, report, warnings_as_errors]),
+        {module, M} = code:load_binary(M, File, Beam)
+    end, filelib:wildcard("experiments/cards/*.erl")),
+    application:set_env(zev_live, limits, #{max_connections => 12, request_bytes => 32768}),
+    {ok, _} = application:ensure_all_started(zev),
+    {ok, _} = application:ensure_all_started(zev_live),
+    MiB = list_to_integer(os:getenv("CARD_MAX_MIB", "25")),
+    %% Keep byte counts exactly representable in the browser.
+    true = MiB > 0 andalso MiB * 1048576 =< 16#1fffffffffffff,
+    application:set_env(cards, max_mib, MiB),
+    Dir = filename:join(os:getenv("TMPDIR", "/tmp"),
+        "cards-" ++ binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(16)))),
+    ok = file:make_dir(Dir),
+    try
+        ok = file:change_mode(Dir, 8#700),
+        application:set_env(cards, dir, Dir),
+        serve(Args)
+    after ok = file:del_dir_r(Dir) end.
+
+serve(Args) ->
+    {ok, _} = zev:start(cards),
+    io:format("Open http://127.0.0.1:~B/\n", [zev:port(cards)]),
+    try
+        case Args of
+            [] -> loop();
+            ["test"] -> ok = eunit:test(card_room_tests, [verbose])
+        end
+    after zev:stop(cards) end.
+
+loop() ->
+    case io:get_line("") of
+        eof -> ok;
+        "stop\n" -> ok;
+        "lock\n" -> report({open, false});
+        "unlock\n" -> report({open, true});
+        "kill\n" -> report(kill);
+        "restart\n" ->
+            gen_server:stop(card_room),
+            ready(100),
+            io:put_chars("RESULT true\n"),
+            loop();
+        "status\n" -> report(status);
+        _ -> loop()
+    end.
+
+ready(0) -> error(room_not_restarted);
+ready(Left) ->
+    case whereis(card_room) of
+        undefined -> timer:sleep(10), ready(Left - 1);
+        _ -> ok
+    end.
+
+report(Op) ->
+    io:format("RESULT ~ts~n", [json:encode(card_room:call(Op))]),
+    loop().
