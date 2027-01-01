@@ -8,9 +8,9 @@ of Markdown, HTTP, and stores. Keys remain binaries without creating atoms.
 Recognition requires `---` as the complete first line after removing an optional
 initial UTF-8 BOM.
 
-Unsupported YAML: anchors (`&name`), aliases (`*name`), merge keys (`<<`), and
-tab indentation. `parse/1` rejects each with the source line instead of loading
-different data.
+Unsupported YAML: anchors (`&name`), aliases (`*name`), merge keys (`<<`), tab
+indentation, and a second document. `parse/1` rejects each with the source line
+instead of loading different data.
 """.
 -compile(warn_missing_doc).
 %% Valid YAML of this size decodes within the worker's heap. Measured on
@@ -33,16 +33,25 @@ Unsupported, rejected with `{unsupported_frontmatter_yaml, Feature, SourceLine}`
 - `merge_key`: an unquoted `<<` key. A quoted `"<<"` key is an ordinary key.
 - `tab_indentation`: a tab in the whitespace that starts a line, before a key,
   list item, or value. Indent with spaces, comment lines included.
+- `multiple_documents`: more YAML after a `...` line, or after a `---` line
+  that is not the closing delimiter because something follows it on the line.
+  The line is that marker's. Front matter is one document: close it with a
+  line that is exactly `---`. A `...` line with nothing after it is accepted.
 
 Quote text that starts with `&` or `*`. Those characters later in a value are
 ordinary text, as are tabs and all of these shapes inside quoted text, block
 text (`|`, `>`), and comments.
 
+The block must be UTF-8. Control characters other than tab and line endings
+are rejected in keys and in plain or quoted text.
+
 Decoder exceptions raise `{frontmatter_decode_failed, {Class, Reason}}`.
 Inner reasons include `frontmatter_expected_mapping`,
 `frontmatter_expected_text_key`, `frontmatter_depth_limit`,
 `{duplicate_frontmatter_key, Key, SourceLine}`,
-`{unsupported_frontmatter_yaml, Feature, SourceLine}`, and
+`{unsupported_frontmatter_yaml, Feature, SourceLine}`,
+`{invalid_frontmatter_utf8, SourceLine}` for the first byte that is not UTF-8,
+`{invalid_frontmatter_character, SourceLine}` for a control character, and
 `{invalid_yaml, SourceLine, Column, MessageBinary}`. Source lines count from the
 start of the source: the opening delimiter is line 1. Delimiter/resource limits:
 `parse/2`.

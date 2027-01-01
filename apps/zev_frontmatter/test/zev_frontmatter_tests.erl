@@ -190,6 +190,71 @@ tab_indentation_is_rejected_test() ->
     ?assertUnsupported(tab_indentation, 3, <<"---\na:\n\t\n  b: 1\n---\n">>),
     ?assertUnsupported(tab_indentation, 4, <<"---\nsummary: |\n  text\n\tmore\n---\n">>).
 
+%% Front matter is one YAML document. A `...` or `---` marker with more text
+%% after it starts another, and is reported instead of what follows it.
+second_document_is_rejected_test() ->
+    ?assertUnsupported(multiple_documents, 3, <<"---\ntitle: One\n...\nmore: 2\n---\n">>),
+    %% A block closed with `...` runs on to the next `---` in the body.
+    ?assertUnsupported(multiple_documents, 3,
+        <<"---\ntitle: One\n...\n# Heading\n\nBody: [text](/a)\n\n---\n\nMore\n">>),
+    ?assertUnsupported(multiple_documents, 3, <<"---\r\ntitle: One\r\n...\r\nmore: 2\r\n---\r\n">>),
+    %% Neither line is the closing delimiter: it is exactly `---`.
+    ?assertUnsupported(multiple_documents, 3, <<"---\ntitle: One\n--- \nmore: 2\n---\n">>),
+    ?assertUnsupported(multiple_documents, 4, <<"---\ntitle: One\ndraft: true\n--- # end\n\n---\n">>),
+    ?assertUnsupported(multiple_documents, 3, <<"---\ntitle: One\n...\n%YAML 1.2\n---\n">>),
+    %% Reported ahead of a syntax error in the text after the marker.
+    ?assertUnsupported(multiple_documents, 3, <<"---\ntitle: One\n...\n[unfinished\n---\n">>),
+    %% In document order: the anchor comes first.
+    ?assertUnsupported(anchor, 2, <<"---\nbase: &base 1\n...\nmore: 2\n---\n">>).
+
+document_markers_without_a_second_document_load_test() ->
+    Load = fun(Yaml) ->
+        {Meta, <<"body">>} = zev_frontmatter:parse(<<"---\n", Yaml/binary, "---\nbody">>),
+        Meta
+    end,
+    One = #{<<"title">> => <<"One">>},
+    ?assertEqual(One, Load(<<"title: One\n...\n">>)),
+    ?assertEqual(One, Load(<<"title: One\n...\n\n# A comment\n">>)),
+    ?assertEqual(One, Load(<<"title: One\n... # done\n...\n">>)),
+    ?assertEqual(One, Load(<<"--- \ntitle: One\n">>)),
+    ?assertEqual(One, Load(<<"%YAML 1.2\n--- \ntitle: One\n">>)),
+    ?assertEqual(#{}, Load(<<"...\n">>)),
+    %% Dots and dashes that are text.
+    ?assertEqual(#{<<"note">> => <<"wait...">>, <<"rule">> => <<"--- x">>, <<"text">> => <<"...\n--- a\n">>,
+        <<"quoted">> => <<"a ... b">>, <<"plain">> => <<"a ... b">>},
+        Load(<<"note: wait...\nrule: '--- x'\ntext: |\n  ...\n  --- a\nquoted: \"a\n  ...\n  b\"\nplain: a\n  ...\n  b\n">>)).
+
+%% yamerl gives invalid UTF-8 a byte offset and no line.
+invalid_utf8_names_its_line_test() ->
+    Invalid = fun(Line, Source) ->
+        ?assertError({frontmatter_decode_failed, {error, {invalid_frontmatter_utf8, Line}}},
+            zev_frontmatter:parse(Source))
+    end,
+    Invalid(3, <<"---\ntitle: One\nname: caf", 233, "\n---\n">>),
+    Invalid(3, <<"---\r\ntitle: One\r\nname: \"caf", 233, "\"\r\n---\r\n">>),
+    Invalid(2, <<"---\n# caf", 233, "\ntitle: One\n---\n">>),
+    Invalid(4, <<"---\ntitle: One\nsummary: |\n  truncated ", 226, 130, "\n---\n">>),
+    Invalid(2, <<"---\n", 255, 254, "t", 0, "\n---\n">>),
+    %% The first invalid byte, ahead of unsupported YAML and syntax errors.
+    Invalid(2, <<"---\na: caf", 233, "\nb: &anchor [unfinished\n---\n">>),
+    %% A custom decoder receives the block as written.
+    ?assertEqual({#{<<"bytes">> => <<233, "\n">>}, <<>>},
+        zev_frontmatter:parse(<<"---\n", 233, "\n---\n">>, fun(Yaml) -> #{<<"bytes">> => Yaml} end)).
+
+%% yamerl fails with function_clause on a control character in a key or in
+%% plain or quoted text.
+control_character_names_its_line_test() ->
+    Invalid = fun(Line, Source) ->
+        ?assertError({frontmatter_decode_failed, {error, {invalid_frontmatter_character, Line}}},
+            zev_frontmatter:parse(Source))
+    end,
+    Invalid(3, <<"---\ntitle: One\nnote: a", 7, "b\n---\n">>),
+    Invalid(2, <<"---\ntitle: \"a", 0, "b\"\nnote: text\n---\n">>),
+    Invalid(4, <<"---\ntitle: One\n\nno", 27, "te: text\n---\n">>),
+    %% Where yamerl reads one as text it still loads.
+    ?assertEqual({#{<<"code">> => <<27, "[0m\n">>, <<"n">> => 1}, <<>>},
+        zev_frontmatter:parse(<<"---\ncode: |\n  ", 27, "[0m\nn: 1 # ", 7, "\n---\n">>)).
+
 text_resembling_unsupported_yaml_loads_test() ->
     {Meta, <<>>} = zev_frontmatter:parse(~"""
         ---
