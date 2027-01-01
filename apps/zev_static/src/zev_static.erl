@@ -54,10 +54,18 @@ link names the entry it decodes to, once: `/assets/icon%402x.png` reaches
 inspects `href`, `src`, `poster`, `action` in pages and in assets named `.html`
 or `.htm`, such as `{asset, ~"/404.html"}`. CSS `url(...)` destinations are checked
 but not rewritten. Base/style elements and `srcset`/`style` attributes raise
-`{unsupported_export_element, Tag}` or `{unsupported_export_attribute, Name}`
-during validation. An HTML asset, such as a self-contained error page, may use a
-`style` element or attribute: it is written as rendered, and `url(...)` inside it
-is neither rewritten nor checked.
+`{unsupported_export_element, Source, Tag}` or
+`{unsupported_export_attribute, Source, Name}` during validation, and a repeated
+`id` raises `{duplicate_html_id, Source, Id}`. There, `Source` is the public URL
+of the page at fault, such as `/project/about/`. An HTML asset, such as a
+self-contained error page, may use a `style` element or attribute: it is written
+as rendered, and `url(...)` inside it is neither rewritten nor checked.
+
+Every entry is `{page, Path}` or `{asset, Path}` with a binary path. Any other
+term raises `{invalid_export_entry, Position, Expected}` before anything is
+rendered: `Position` counts entries from 1, and `Expected` is
+`expected_binary_path`, as for the string in `{page, "/about"}`, or
+`expected_page_or_asset`, as for `{pages, ~"/about"}`.
 
 Two entries whose paths differ only in letter case, such as `/About` and
 `/about`, raise `{export_path_case_collision, First, Second}` on every operating
@@ -71,10 +79,13 @@ format. Sibling staging preserves previous output on rendering/validation failur
 Publication moves it aside, then replaces it; replacement failure attempts
 restoration and reports the backup path. Requires a trusted writable filesystem.
 
-Errors: `{invalid_export_path, Path}`, `{reserved_export_path, Path}`,
+Errors: `{invalid_export_entry, Position, Expected}`,
+`{invalid_export_path, Path}`, `{reserved_export_path, Path}`,
 `duplicate_export_destination`, `{export_path_case_collision, First, Second}`,
 `{invalid_path_prefix, Prefix}`, `{unexported_link, Source, Link}`,
 `{unsupported_export_link, Source, Link}`, `{export_scan_limit, Source, Reason}`,
+`{unsupported_export_element, Source, Tag}`,
+`{unsupported_export_attribute, Source, Name}`, `{duplicate_html_id, Source, Id}`,
 `{not_an_export_directory, AbsolutePath}`,
 `{cannot_replace_export, RenameResult}`,
 `{cannot_publish_export, RenameResult, BackupPath}`. File failures can raise
@@ -125,7 +136,7 @@ publish(Site, Output, Backup) ->
 
 plan(Entries, Prefix) ->
     Root = zev_router:path(Prefix, <<"/">>, #{}),
-    Prepared = [entry(Entry, Prefix) || Entry <- Entries],
+    Prepared = [entry(Entry, Prefix, Position) || {Position, Entry} <- lists:enumerate(Entries)],
     Files = [maps:get(file, E) || {_, E} <- Prepared],
     Sources = [maps:get(source, E) || {_, E} <- Prepared],
     case length(Files) =:= length(lists:usort(Files)) andalso
@@ -144,13 +155,13 @@ plan(Entries, Prefix) ->
     #{format => <<"zev-static-v1">>, prefix => Root,
         pages => [E || {page, E} <- Prepared], assets => [E || {asset, E} <- Prepared]}.
 
-entry({Kind, Path}, Prefix) when Kind =:= page; Kind =:= asset ->
+entry({Kind, Path}, Prefix, _) when (Kind =:= page orelse Kind =:= asset), is_binary(Path) ->
     %% Concrete ASCII paths, with neither route parameters nor encoded filenames.
     CheckedPath = case {Kind, Path} of
         {asset, <<"/.well-known/", Rest/binary>>} -> <<"/well-known/", Rest/binary>>;
         _ -> Path
     end,
-    case re:run(CheckedPath, <<"^/(?:[A-Za-z0-9_@-][A-Za-z0-9_.@-]*(?:/[A-Za-z0-9_@-][A-Za-z0-9_.@-]*)*/?)?$">>,
+    case re:run(CheckedPath, <<"^/(?:[A-Za-z0-9_@-][A-Za-z0-9_.@-]*(?:/[A-Za-z0-9_@-][A-Za-z0-9_.@-]*)*/?)?\\z">>,
             [{capture, none}]) of
         match -> ok;
         nomatch -> error({invalid_export_path, Path})
@@ -166,7 +177,11 @@ entry({Kind, Path}, Prefix) when Kind =:= page; Kind =:= asset ->
         true -> error({reserved_export_path, Path});
         false -> ok
     end,
-    {Kind, #{source => Path, url => zev_router:path(Prefix, Canonical, #{}), file => File}}.
+    {Kind, #{source => Path, url => zev_router:path(Prefix, Canonical, #{}), file => File}};
+%% Name a malformed entry by its place in the list, never by its contents.
+entry({Kind, _}, _, Position) when Kind =:= page; Kind =:= asset ->
+    error({invalid_export_entry, Position, expected_binary_path});
+entry(_, _, Position) -> error({invalid_export_entry, Position, expected_page_or_asset}).
 
 page_path(Path) ->
     case binary:last(Path) of $/ -> Path; _ -> <<Path/binary, "/">> end.
@@ -243,7 +258,11 @@ against a trusted manifest; HTML fragments must match page IDs. Pages and assets
 named `.html` or `.htm` are inspected as HTML. External links are not fetched.
 HTML attributes/restrictions: `export/4`.
 
-Errors: `duplicate_html_id`, `{missing_export_destination, SourceUrl, Link}`,
+The errors below name the public URL of the file at fault, such as `/project/about/`.
+Errors: `{duplicate_html_id, SourceUrl, Id}` for the first `id` a document repeats,
+`{unsupported_export_element, SourceUrl, Tag}`,
+`{unsupported_export_attribute, SourceUrl, Name}`,
+`{missing_export_destination, SourceUrl, Link}`,
 `{missing_export_anchor, SourceUrl, Link}`, `{unsupported_export_link, SourceUrl, Link}`
 for a local link that cannot be read, such as one with a malformed `%` escape,
 `{export_scan_limit, SourceUrl, Reason}`; missing/non-regular files and malformed
@@ -313,8 +332,10 @@ html(File) ->
 %% The scanner sees markup, not where it came from; name the file here.
 scanned(Source, Scan) ->
     try Scan()
-    catch error:{export_scan_limit, Reason}:Stack ->
-        erlang:raise(error, {export_scan_limit, Source, Reason}, Stack)
+    catch error:{Kind, Detail}:Stack when Kind =:= export_scan_limit;
+            Kind =:= unsupported_export_element; Kind =:= unsupported_export_attribute;
+            Kind =:= duplicate_html_id ->
+        erlang:raise(error, {Kind, Source, Detail}, Stack)
     end.
 
 read(Path) ->

@@ -25,9 +25,10 @@ inspect(Html) -> inspect(Html, page).
 inspect(Html, Kind) when Kind =:= page; Kind =:= asset ->
     {Ids, Links} = lists:foldl(fun({_, _, Tag}, Acc) -> inspect_tag(Tag, Kind, Acc) end,
         {[], []}, tags(Html)),
-    case length(Ids) =:= length(lists:usort(Ids)) of
-        true -> #{ids => Ids, links => Links};
-        false -> error(duplicate_html_id)
+    %% Ids arrive last first; name the first one the document repeats.
+    case lists:reverse(Ids) -- lists:usort(Ids) of
+        [] -> #{ids => Ids, links => Links};
+        [Id | _] -> error({duplicate_html_id, Id})
     end.
 
 inspect_tag(Tag, Kind, {Ids, Links}) ->

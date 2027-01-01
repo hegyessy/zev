@@ -109,7 +109,8 @@ markup_test() ->
         <<"href='/base/a/?x=1&amp;y=2'">>), Result),
     ?assertEqual(#{ids => [<<"A&B">>], links => [<<"#A&B">>]},
         zev_static_html:inspect(<<"<p id='A&amp;B'><a href='#A&#38;B'>Text</a></p>">>)),
-    ?assertError(duplicate_html_id, zev_static_html:inspect(<<"<i id='x'></i><b id='x'></b>">>)).
+    ?assertError({duplicate_html_id, ~"x"},
+        zev_static_html:inspect(~"<i id='y'></i><i id='x'></i><b id='x'></b><b id='y'></b>")).
 
 script_text_test() ->
     Html = <<"<script src='/app.js'>const example = `<a href='/untouched'>`;</script>">>,
@@ -160,15 +161,65 @@ html_asset_styles_test() ->
         ?assertEqual(ok, zev_static:validate(Directory)),
         ?assertEqual(binary:replace(Styled, ~"href=\"/\"", ~"href=\"/project/\""),
             read(Directory, "404.html")),
-        ?assertError({unsupported_export_element, ~"<style>"},
+        ?assertError({unsupported_export_element, ~"/", ~"<style>"},
             zev_static:export(Directory, Entries, Render(~"<style>p { color: red }</style>"))),
-        ?assertError({unsupported_export_attribute, ~"style"},
+        ?assertError({unsupported_export_attribute, ~"/", ~"style"},
             zev_static:export(Directory, Entries, Render(~"<p style='color: red'>Home</p>"))),
         lists:foreach(fun({Html, Error}) ->
             ?assertError(Error, zev_static:export(Directory, Entries,
                 fun(~"/") -> ~"<p>Home</p>"; (~"/404.html") -> Html end))
-        end, [{~"<base href='/'>", {unsupported_export_element, ~"<base href='/'>"}},
-              {~"<img srcset='a.png 2x'>", {unsupported_export_attribute, ~"srcset"}}])
+        end, [{~"<base href='/'>", {unsupported_export_element, ~"/404.html", ~"<base href='/'>"}},
+              {~"<img srcset='a.png 2x'>", {unsupported_export_attribute, ~"/404.html", ~"srcset"}}])
+    end).
+
+%% On a large site, an error that names no page leaves the author to bisect.
+validation_error_names_page_test() ->
+    with_directory(fun(Directory) ->
+        Entries = [{page, ~"/"}, {page, ~"/guides/setup"}, {asset, ~"/404.html"}],
+        Render = fun(Source, Html) -> fun
+            (Path) when Path =:= Source -> Html;
+            (_) -> ~"<p id='main'>Fine</p>"
+        end end,
+        Options = #{prefix => ~"/project"},
+        _ = zev_static:export(Directory, Entries, Render(none, <<>>), Options),
+        Before = read(Directory, "guides/setup/index.html"),
+        lists:foreach(fun({Source, File, Html, Error}) ->
+            ?assertError(Error, zev_static:export(Directory, Entries, Render(Source, Html), Options)),
+            ?assertEqual(Before, read(Directory, "guides/setup/index.html")),
+            ok = file:write_file(filename:join(Directory, File), Html),
+            ?assertError(Error, zev_static:validate(Directory)),
+            _ = zev_static:export(Directory, Entries, Render(none, <<>>), Options)
+        end, [{~"/guides/setup", "guides/setup/index.html",
+                  ~"<h2 id='install'>One</h2><h2 id='use'>Use</h2><h2 id='install'>Two</h2>",
+                  {duplicate_html_id, ~"/project/guides/setup/", ~"install"}},
+              {~"/guides/setup", "guides/setup/index.html", ~"<style>p { color: red }</style>",
+                  {unsupported_export_element, ~"/project/guides/setup/", ~"<style>"}},
+              {~"/guides/setup", "guides/setup/index.html", ~"<img srcset='a.png 2x'>",
+                  {unsupported_export_attribute, ~"/project/guides/setup/", ~"srcset"}},
+              {~"/404.html", "404.html", ~"<p id='a'>One</p><p id='a'>Two</p>",
+                  {duplicate_html_id, ~"/project/404.html", ~"a"}}])
+    end).
+
+%% Every malformed entry is refused before anything is rendered or written.
+entry_shape_test() ->
+    with_directory(fun(Directory) ->
+        Export = fun(Entries) ->
+            zev_static:export(Directory, Entries, fun(_) -> error(rendered) end)
+        end,
+        lists:foreach(fun({Kind, Path}) ->
+            ?assertError({invalid_export_path, Path}, Export([{page, ~"/"}, {Kind, Path}]))
+        end, [{page, ~"/about\n"}, {page, ~"/about/\n"}, {page, ~"\n"}, {page, <<>>},
+              {asset, ~"/robots.txt\n"}, {asset, ~"/.well-known/security.txt\n"}, {asset, <<>>}]),
+        lists:foreach(fun({Entry, Expected}) ->
+            ?assertError({invalid_export_entry, 2, Expected}, Export([{page, ~"/"}, Entry]))
+        end, [{{page, "/about"}, expected_binary_path},
+              {{asset, 'robots.txt'}, expected_binary_path},
+              {{page, [~"/about"]}, expected_binary_path},
+              {{pages, ~"/about"}, expected_page_or_asset},
+              {{~"page", ~"/about"}, expected_page_or_asset},
+              {~"/about", expected_page_or_asset},
+              {{page, ~"/about", #{}}, expected_page_or_asset}]),
+        ?assertNot(filelib:is_dir(Directory))
     end).
 
 letter_case_collision_test() ->
