@@ -3,7 +3,7 @@
 Stores JSON documents in one Cloud Firestore collection through its REST API.
 
 A client names a project, a collection in the project's default database and
-how to reach Firestore. It is a plain value: build it once with `new/1` and
+how to reach Firestore. Build it once with `new/1` and
 share it between processes. Each call opens one connection, sends one request
 and closes the connection.
 
@@ -21,14 +21,15 @@ not_found = zev_firestore:get(Client, ~"fika").
 
 ## Revisions
 
-Every stored document carries a revision: an opaque binary that Firestore
+Each document has a revision, an opaque binary that Firestore
 changes whenever the document changes. `replace/4` and `delete/3` take the
 revision you last read and Firestore applies the write only if the document
 still has it. When someone else wrote first, or the document is gone, the
-call returns `{error, conflict}`: read the document again and decide what to
+call returns `{error, conflict}`. Read the document again and decide what to
 do. `create/3` only succeeds when no document has that ID. Firestore checks
-these conditions itself, so two competing changes to the same revision cannot both win. A replace that
-changes nothing may keep the same revision.
+these conditions in a single-write commit. A replacement that changes nothing
+may keep the same revision. Under contention Firestore can abort an operation
+before checking its precondition. In that case the call returns `{error, busy}`.
 
 ## Data
 
@@ -37,7 +38,7 @@ Values are `null`, booleans, integers that fit in 64 signed bits, floats,
 UTF-8 binaries, lists and nested maps. A list cannot sit directly inside
 another list, nesting stops at 20 levels, and a field name is 1 to 1500 bytes
 of UTF-8 that is not wrapped in double underscores such as `__name__`.
-`replace/4` swaps the whole document; fields you leave out are removed.
+`replace/4` swaps the whole document. Fields you leave out are removed.
 
 Documents written by other programs can hold Firestore types that JSON has
 no place for, such as timestamps, bytes, references and geographic points.
@@ -73,9 +74,9 @@ write may or may not have happened. Read the document to find out.
 -define(MAX_DEPTH, 20).
 -define(MAX_TOKEN, 8192).
 
--doc "Opaque reusable settings: project, collection, endpoint, credential and limits.".
+-doc "Reusable client settings for one collection.".
 -opaque client() :: map().
--doc "A JSON value. Binaries are UTF-8 text; integers fit in 64 signed bits.".
+-doc "A JSON value. Binaries are UTF-8 text. Integers fit in 64 signed bits.".
 -type value() :: null | boolean() | integer() | float() | binary() | [value()] | data().
 -doc "The fields of a document, keyed by field name.".
 -type data() :: #{binary() => value()}.
@@ -88,28 +89,28 @@ write may or may not have happened. Read the document to find out.
 -doc """
 Builds a reusable client without contacting Firestore.
 
-Required in both modes: `project`, a Google Cloud project ID (6 to 30
+Both modes require `project`, a Google Cloud project ID (6 to 30
 lowercase letters, digits and hyphens), and `collection`, the ID of one
 top-level collection. The client always uses the project's default database.
 
-Choose exactly one way to reach Firestore:
+Choose one connection option.
 
-- `emulator_port`: the port of a Firestore emulator on this machine. The
+- Set `emulator_port` to the port of a Firestore emulator on this machine. The
   client speaks plain HTTP to `127.0.0.1` only and authenticates as the
   emulator's `owner`. The project must start with `demo-`, the prefix Google
   reserves for projects that exist only in emulators.
-- `token`: a function of no arguments returning an OAuth 2.0 access token as
+- Set `token` to a function of no arguments returning an OAuth 2.0 access token as
   a binary. The client speaks HTTPS to `firestore.googleapis.com` only,
   verifying the certificate and hostname against the system's certificate
   authorities. The function runs once per request, so it can return a
-  refreshed token; keep it fast, because it is not covered by `timeout`.
+  refreshed token. The timeout excludes time spent fetching the token.
 
-Optional positive integers: `timeout` (5000 ms for one complete request) and
-`max_body` (1048576 bytes, the largest encoded commit this client sends.
-Firestore itself stops at about 1 MiB). Replies may be twice `max_body`.
+The optional positive integers `timeout` and `max_body` default to 5000 ms
+per HTTP request and 1048576 bytes per encoded commit. Replies may be twice
+`max_body`. Firestore also enforces its own document size limit.
 
 Invalid configuration raises `{invalid_option, firestore, Key, Reason}`.
-`Key` names the setting and `Reason` its requirement; neither contains the
+`Key` names the setting and `Reason` its requirement. Neither contains the
 supplied value. Unknown keys raise `options, unknown_keys`.
 """.
 -spec new(map()) -> client().
@@ -160,7 +161,7 @@ invalid(Key, Reason) -> error({invalid_option, firestore, Key, Reason}, []).
 Reads the document with this ID.
 
 Returns `{ok, #{data => Data, revision => Revision}}`, or `not_found` when no
-such document exists. `Id` is 1 to 1500 bytes of UTF-8 without `/`; it cannot
+such document exists. `Id` is 1 to 1500 bytes of UTF-8 without `/`. It cannot
 be `.` or `..`, or be wrapped in double underscores.
 """.
 -spec get(client(), binary()) -> {ok, document()} | not_found | failure().
@@ -170,7 +171,7 @@ get(Client, Id) -> call(get, Client, Id, undefined, undefined).
 Stores a new document under this ID.
 
 Returns the stored document with its first revision, or `{error, conflict}`
-when a document with this ID already exists; the existing one is untouched.
+when a document with this ID already exists.
 """.
 -spec create(client(), binary(), data()) -> {ok, document()} | failure().
 create(Client, Id, Data) -> call(create, Client, Id, undefined, Data).
@@ -179,7 +180,7 @@ create(Client, Id, Data) -> call(create, Client, Id, undefined, Data).
 Replaces the whole document, provided it still has `Revision`.
 
 Returns the stored document with its new revision. `{error, conflict}` means
-the document changed or was deleted since `Revision` was read; it is untouched.
+the document changed or was deleted since `Revision` was read.
 """.
 -spec replace(client(), binary(), binary(), data()) -> {ok, document()} | failure().
 replace(Client, Id, Revision, Data) -> call(replace, Client, Id, Revision, Data).
@@ -256,7 +257,7 @@ result(Op, _, _, {ok, Status, Body}) when Status >= 400 ->
 result(_, _, _, {ok, _, _}) -> {error, invalid_response};
 result(_, _, _, {error, Reason}) -> {error, Reason}.
 
-%% Only the machine-readable status is read; Firestore's message is discarded.
+%% Discard the message and keep only the machine-readable status.
 status(Body) ->
     try json:decode(Body) of
         #{~"error" := #{~"status" := Status}} when is_binary(Status) -> Status;
@@ -357,7 +358,7 @@ reserved(_) -> false.
 utf8(Binary) -> unicode:characters_to_binary(Binary) =:= Binary.
 
 %% Firestore writes update times as UTC RFC 3339 timestamps. Callers treat the
-%% revision as opaque; check the shape before including it in a write.
+%% revision as opaque. Check the shape before including it in a write.
 valid_revision(Revision) when is_binary(Revision), byte_size(Revision) =< 40 ->
     re:run(Revision, ~S"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?Z\z", [{capture, none}]) =:= match;
 valid_revision(_) -> false.
