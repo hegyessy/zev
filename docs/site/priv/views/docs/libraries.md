@@ -31,6 +31,7 @@ Terms: [middleware](/docs/glossary#middleware), [adapter](/docs/glossary#adapter
 <tr><td><code>zev_supabase_web</code></td><td>Optional sign-in, registration/recovery, durable session setup, protected routes and scoped Supabase access for browser sessions and bearer APIs.</td><td><a href="/docs/supabase">Guide</a></td></tr>
 <tr><td><code>zev_session</code></td><td>Server-side sessions; each session change completes as one operation.</td><td><a href="/docs/sessions">Guide</a></td></tr>
 <tr><td><code>zev_session_mnesia</code></td><td>Mnesia session store that survives restarts, for a single server.</td><td><a href="/docs/durable-sessions">Guide</a></td></tr>
+<tr><td><code>zev_session_redis</code></td><td>Share browser sessions on a Redis or Valkey primary. Source preview.</td><td><a href="/docs/sessions#redis">Guide</a></td></tr>
 <tr><td><code>zev_csrf</code></td><td>Session-bound CSRF protection for forms and browser APIs.</td><td><a href="/docs/sessions#add">Guide</a></td></tr>
 <tr><td><code>zev_passkey</code></td><td>Experimental passkey sign-in for apps with sessions: one-time challenge, the <code>&lt;pass-key&gt;</code> browser element, and answer checks.</td><td><a href="/docs/auth#passkeys">Guide</a></td></tr>
 <tr><td><code>zev_webauthn</code></td><td>Experimental passkey (WebAuthn) checks and a simulated device for tests; independently usable with OTP only.</td><td><a href="/docs/auth#passkeys">Guide</a></td></tr>

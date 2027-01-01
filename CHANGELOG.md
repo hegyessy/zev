@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Share browser sessions across app servers.** The optional
+  [zev_session_redis](docs/site/priv/views/docs/sessions.md) store uses
+  one Redis or Valkey primary for expiry, version checks and atomic session
+  renewal. Existing stores and the default bundle are unchanged.
+
 ## 0.12.0
 
 Ze'ev 0.12.0 still requires Erlang/OTP 28 or newer. This release

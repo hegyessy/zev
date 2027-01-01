@@ -1,0 +1,5 @@
+{application, zev_session_redis, [
+    {description, "Shared browser sessions on Redis or Valkey for Ze'ev"},
+    {vsn, "0.12.0"}, {modules, []}, {registered, []},
+    {applications, [kernel, stdlib, ssl, zev_session, eredis]}
+]}.
