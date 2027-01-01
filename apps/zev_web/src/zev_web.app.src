@@ -3,5 +3,5 @@
     {vsn, "0.14.0"},
     {modules, []},
     {registered, []},
-    {applications, [kernel, stdlib, zev_channels, zev_router, zev_http, cowboy]}
+    {applications, [kernel, stdlib, zev_channels, zev_router, zev_http, ranch, cowboy]}
 ]}.

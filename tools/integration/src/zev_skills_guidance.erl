@@ -63,10 +63,13 @@ native_help(App, Env) ->
         {error, non_existing} = code:get_doc(zev_not_installed),
         %% Matching source remains available when native help cannot answer.
         Source = filename:join([filename:dirname(HttpBeam), "..", "src", "zev_http.erl"]),
-        {ok, SourceBytes} = file:read_file(Source),
-        true = binary:match(SourceBytes, ~"form(#{request :=") =/= nomatch,
-        %% An older/stripped build needs that source fallback even for a real API.
+        %% Compile the packaged source and verify its API without assuming
+        %% a particular spelling of the clause heads or argument patterns.
         {ok, zev_http, Stripped} = compile:file(Source, [binary, no_docs, no_debug_info]),
+        {ok, {zev_http, [{exports, Exports}]}} = beam_lib:chunks(Stripped, [exports]),
+        true = lists:member({form, 1}, Exports),
+        true = lists:member({form, 2}, Exports),
+        %% An older/stripped build needs that source fallback even for a real API.
         StrippedDir = "_build/native-help-stripped",
         StrippedBeam = filename:join(StrippedDir, "zev_http.beam"),
         ok = filelib:ensure_dir(StrippedBeam),
