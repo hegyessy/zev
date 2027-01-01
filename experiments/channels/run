@@ -68,7 +68,7 @@ serve(Live, File) ->
         socket_opts => [{ip,{127,0,0,1}},{port,0},{send_timeout,3000},{send_timeout_close,true}]},
         #{env => #{dispatch => Dispatch}}),
     output(#{port => ranch:get_port(probe), writer => Writer, reader => Reader, denied => token()}),
-    Sampler = spawn_link(fun() -> sample(0,0) end),
+    Sampler = spawn_link(fun() -> sample(Live,0,0) end),
     try loop(Live, File, Reader, Sampler) after cowboy:stop_listener(probe) end.
 
 loop(Live, File, Reader, Sampler) ->
@@ -94,6 +94,13 @@ loop(Live, File, Reader, Sampler) ->
                 "leave\n" when Live ->
                     ok = zev_channels:leave(erase(watcher)),
                     #{ok => true};
+                "observe\n" ->
+                    ok = zev_metrics:attach(),
+                    #{ok => true};
+                "metrics\n" ->
+                    Snapshot = zev_metrics:snapshot(),
+                    ok = zev_metrics:detach(),
+                    Snapshot;
                 "profile\n" -> timing_probe:start(Live);
                 "renders\n" when Live -> timing_probe:renders();
                 "report\n" -> timing_probe:finish();
@@ -119,18 +126,22 @@ loop(Live, File, Reader, Sampler) ->
             loop(Live, File, Reader, Sampler)
     end.
 
-sample(MaxQueue, MaxMem) ->
+sample(Live, MaxQueue, MaxMem) ->
     Request = receive {status, From} -> From after 20 -> none end,
+    Workers = case Live of
+        false -> [];
+        true -> [{Pid, worker} || {_,Pid,_,_} <- supervisor:which_children(zev_live_workers), is_pid(Pid)]
+    end,
     {Queue, Connections} = lists:foldl(fun({Pid, Kind}, {Peak,N} = Acc) ->
         case process_info(Pid, message_queue_len) of
             undefined -> ets:delete(participants, Pid), Acc;
             {_, Len} -> {max(Peak,Len), case Kind of socket -> N+1; _ -> N end}
         end
-    end, {MaxQueue,0}, ets:tab2list(participants) ++
+    end, {MaxQueue,0}, ets:tab2list(participants) ++ Workers ++
         [{P, owner} || Name <- [board_store,world_map,zev_events,zev_events_pg],
             P <- [whereis(Name)], is_pid(P)]),
     Bytes = max(MaxMem, erlang:memory(total)),
     case Request of none -> ok; _ -> Request ! {sample, Queue, Bytes, Connections} end,
-    sample(Queue,Bytes).
+    sample(Live, Queue, Bytes).
 
 output(Map) -> io:format("RESULT ~ts~n", [json:encode(Map)]).

@@ -15,6 +15,8 @@ workloads = {
     "dashboard": ["deno", "test", "--frozen", "-A", "../../experiments/commons/switch_test.ts"],
     "mixed": browser + ["../../experiments/commons/paced.ts"],
     "matched": native + ["experiments/channels/load.ts"],
+    "channels-metrics": native + ["experiments/channels/load.ts", "--metrics"],
+    "live-metrics": browser + ["../../experiments/channels/live_compare.ts", "--metrics"],
     "board": native + ["experiments/channels/load.ts", "--world", "0", "--board", "128",
                        "--writes", "60", "--seconds", "6", "--cards", "128", "--patch"],
     "game": native + ["experiments/channels/stream.ts", "768", "40", "1", "5"],
@@ -40,7 +42,7 @@ with base.with_suffix(".log").open("x") as log:
             finally:
                 station.communicate(b"\n", timeout=10)
     else:
-        cwd = "tools/browser" if case in ("mixed", "dashboard") else "."
+        cwd = "tools/browser" if case in ("mixed", "dashboard", "live-metrics") else "."
         subprocess.run(workloads[case], cwd=cwd, stdout=log, check=True)
 
 usage = resource.getrusage(resource.RUSAGE_CHILDREN)
