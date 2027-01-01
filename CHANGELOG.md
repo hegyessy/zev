@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **A database keeps working when its server moves to PostgreSQL 18.**
+  PostgreSQL 18 records every `NOT NULL` column as a constraint. A database
+  migrated on PostgreSQL 17 and then moved to 18, by `pg_upgrade` or by dump
+  and restore, was refused as changed: `zev_store:migrate/1`,
+  `zev_inspect:drift/1` and reads all returned
+  `{error, {schema_drift, '_zev_schema'}}`. The recorded and live table shapes
+  are now compared without those entries, so the database opens as before. A
+  column that gains or loses `NOT NULL` is still reported. On PostgreSQL 18,
+  deleting a row that another row references returns `{error, reference}`,
+  where it returned `{error, unavailable}`.
+
 - **Template mistakes name the file and the value.** A missing template file,
   a syntax mistake or a missing partial used to surface as a bare `badmatch`
   or as the Mustache library's own terms, reported against whichever template
