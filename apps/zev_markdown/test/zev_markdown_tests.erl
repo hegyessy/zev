@@ -334,9 +334,9 @@ linkify_opt_in_test() ->
 
         """,
     ?assertEqual(Expected, linkified(Source)),
-    ?assertError(invalid_linkify, zev_markdown:compile(Source, #{linkify => yes})),
+    ?assertError({invalid_option, markdown, linkify, expected_boolean}, zev_markdown:compile(Source, #{linkify => yes})),
     with_directory(fun(Dir) ->
-        ?assertError(invalid_linkify, zev_markdown:prepare(Dir, #{linkify => 1})),
+        ?assertError({invalid_option, markdown, linkify, expected_boolean}, zev_markdown:prepare(Dir, #{linkify => 1})),
         ok = file:write_file(filename:join(Dir, "guide.md"), Source),
         Prepared = zev_markdown:prepare(Dir, #{linkify => true}),
         ?assertEqual(Expected, zev_markdown:render(~"guide", #{}, Prepared))
@@ -433,3 +433,11 @@ linkify_structure_test() ->
     contains(Html, ~B'<a href="https://example.com/table">').
 
 linkified(Source) -> maps:get(html, zev_markdown:compile(Source, #{linkify => true})).
+
+configuration_reasons_test() ->
+    lists:foreach(fun({Options, Key, Reason}) ->
+        ?assertError({invalid_option, markdown, Key, Reason}, zev_markdown:compile(~"text", Options)),
+        ?assertError({invalid_option, markdown, Key, Reason}, zev_markdown:prepare("unused", Options))
+    end, [{[], options, expected_map}, {#{wrong => 1}, options, {unknown_keys, [wrong]}},
+          {#{trusted_html => 1}, trusted_html, expected_boolean},
+          {#{frontmatter => true}, frontmatter, expected_false_or_decoder}]).

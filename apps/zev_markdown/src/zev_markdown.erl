@@ -31,6 +31,7 @@ Reasons include `markdown_size_limit`, `invalid_markdown_utf8`, `markdown_parse_
 compilation exceptions, such as `{error, {invalid_markdown_url, Start}}`.
 Discovery errors precede this wrapper.
 """.
+-spec prepare(file:filename_all(), map()) -> #{documents := map()}.
 prepare(Directory, Options) ->
     validate_options(Options),
     Files = [{filename:rootname(Name, <<".md">>), Path} ||
@@ -67,18 +68,21 @@ validate_source(Source) ->
 -doc """
 Returns the loaded binary document names, in unspecified order.
 """.
+-spec templates(#{documents := map()}) -> [binary()].
 templates(#{documents := Docs}) -> maps:keys(Docs).
 
 -doc """
 Returns prepared HTML for `Name`, ignoring request data.
 Raises `{unknown_template, Name}` when the document was not loaded.
 """.
+-spec render(binary(), map(), #{documents := map()}) -> iodata().
 render(Name, _Ctx, Prepared) -> maps:get(html, document(Name, Prepared)).
 -doc """
 Returns prepared metadata; absent names raise `{unknown_template, Name}`.
 The first top-level level-one heading supplies `title`; front matter overrides
 it and supplies fields described by `compile/2`.
 """.
+-spec metadata(binary(), #{documents := map()}) -> map().
 metadata(Name, Prepared) -> maps:get(metadata, document(Name, Prepared)).
 
 document(Name, #{documents := Docs}) ->
@@ -178,13 +182,14 @@ In a link or image destination, a `%` that does not start an escape such as
 destination `/sale?label=50%off` links to `/sale?label=50%25off`. Escapes must
 decode to UTF-8: `/caf%C3%A9` is accepted and `/caf%E9` is rejected.
 
-Errors: `{unknown_markdown_options, Keys}`, `invalid_trusted_html`, `invalid_linkify`,
-`invalid_frontmatter_parser`, `{invalid_frontmatter_field, Field}` for invalid
+Option errors in `compile/2` and `prepare/2` raise
+`{invalid_option, markdown, Key, Reason}`. Other errors include `{invalid_frontmatter_field, Field}` for invalid
 promoted fields, `unsafe_markdown_url` for rejected schemes, and
 `{invalid_markdown_url, Start}` for escapes that are not UTF-8, where `Start`
 is at most the first 80 characters of the destination. Parser errors propagate.
 """.
-compile(Source, Options) when is_binary(Source), is_map(Options) ->
+-spec compile(binary(), map()) -> #{html := iodata(), metadata := map()}.
+compile(Source, Options) when is_binary(Source) ->
     validate_options(Options),
     compile_bounded(Source, Options, direct).
 
@@ -201,22 +206,22 @@ compile_document(Source, Options) ->
     Doc = zev_markdown_document:compile(Body, Options),
     Doc#{metadata => maps:merge(maps:get(metadata, Doc), metadata_fields(Frontmatter))}.
 
-validate_options(Options) ->
+validate_options(Options) when is_map(Options) ->
     case maps:keys(maps:without([trusted_html, frontmatter, linkify], Options)) of
         [] -> ok;
-        Keys -> error({unknown_markdown_options, Keys})
+        Keys -> invalid(options, {unknown_keys, lists:sort(Keys)})
     end,
-    case is_boolean(maps:get(trusted_html, Options, false)) of
-        true -> ok; false -> error(invalid_trusted_html)
-    end,
-    case is_boolean(maps:get(linkify, Options, false)) of
-        true -> ok; false -> error(invalid_linkify)
-    end,
+    lists:foreach(fun(Key) ->
+        is_boolean(maps:get(Key, Options, false)) orelse invalid(Key, expected_boolean)
+    end, [trusted_html, linkify]),
     case maps:get(frontmatter, Options, false) of
         false -> ok;
         Parse when is_function(Parse, 1) -> ok;
-        _ -> error(invalid_frontmatter_parser)
-    end.
+        _ -> invalid(frontmatter, expected_false_or_decoder)
+    end;
+validate_options(_) -> invalid(options, expected_map).
+
+invalid(Key, Reason) -> error({invalid_option, markdown, Key, Reason}, []).
 
 metadata_fields(Fields) when map_size(Fields) =:= 0 -> #{};
 metadata_fields(Fields) ->
