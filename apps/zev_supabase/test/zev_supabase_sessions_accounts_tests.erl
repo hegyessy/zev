@@ -43,7 +43,10 @@ reset_rejection_keeps_original_recovery_expiry_test() ->
         ?assertEqual({error, rejected}, zev_supabase_sessions:reset_password(Authority, Recovery, ~"weak-password")),
         Retained = maps:get(deadline, maps:get(Recovery, maps:get(recoveries, sys:get_state(Authority)))),
         ?assertEqual(Original, Retained),
-        ?assertEqual({error, rejected}, zev_supabase_sessions:reset_password(Authority, Recovery, ~"still-weak"))
+        ?assertEqual({error, rejected}, zev_supabase_sessions:reset_password(Authority, Recovery, ~"still-weak")),
+        ?assertEqual({error, unauthorized}, zev_supabase_sessions:reset_password(Authority, Recovery, ~"third")),
+        ?assertEqual({error, unauthorized}, zev_supabase_sessions:reset_password(Authority, Recovery, ~"fourth")),
+        ?assertNot(is_map_key(Recovery, maps:get(recoveries, sys:get_state(Authority))))
     end).
 
 uncertain_reset_consumes_recovery_test() ->
@@ -76,30 +79,48 @@ flow_consumed_before_uncertain_exchange_and_expiry_test() ->
         receive attempted_exchange -> error(expired_flow_exchanged) after 0 -> ok end
     end).
 
-reset_cancels_pending_login_and_blocks_new_authentication_test() ->
+reset_isolates_only_the_verified_account_test() ->
     Parent = self(), Base = handler(Parent, 200),
     Handler = fun(Request) -> case Request of
         <<"PUT /auth/v1/user ", _/binary>> ->
             Parent ! {update_started, self()},
             receive release -> response(200, #{~"id" => ?USER}) end;
-        _ -> case binary:match(Request, ~"pending@example.test") of
-            nomatch -> Base(Request);
-            _ -> Parent ! {login_started, self()},
-                receive release -> response(200, tokens()) end
-        end
+        <<"GET /auth/v1/user ", _/binary>> ->
+            case binary:match(Request, ~"Bearer other-access") of
+                nomatch -> Base(Request);
+                _ -> response(200, #{~"id" => ~"123e4567-e89b-12d3-a456-426614174001"})
+            end;
+        <<"POST /auth/v1/token", _/binary>> ->
+            case binary:match(Request, ~"other@example.test") of
+                nomatch -> case binary:match(Request, ~"pending@example.test") of
+                    nomatch -> Base(Request);
+                    _ -> Parent ! {login_started, self()},
+                        receive release -> response(200, tokens()) end
+                end;
+                _ -> timer:sleep(100), response(200, (tokens())#{~"access_token" => ~"other-access"})
+            end;
+        _ -> Base(Request)
     end end,
     with_authority(Handler, #{}, fun(Authority) ->
         {ok, Flow} = zev_supabase_sessions:recover(Authority, ~"ada@example.test", ?REDIRECT),
         {ok, recovery, Recovery} = zev_supabase_sessions:confirm(Authority, Flow, ~"recovery-code"),
+        {ok, Pending} = zev_supabase_sessions:recover(Authority, ~"ada@example.test", ?REDIRECT),
+        {ok, Signup} = zev_supabase_sessions:sign_up(Authority, ~"ada@example.test", ~"secret", ?REDIRECT),
         async(login, fun() -> zev_supabase_sessions:establish(Authority, ~"pending@example.test", ~"old-password") end),
         LoginWorker = receive {login_started, Pid1} -> Pid1 after 1000 -> error(no_login) end,
         async(reset, fun() -> zev_supabase_sessions:reset_password(Authority, Recovery, ~"new-password") end),
         UpdateWorker = receive {update_started, Pid2} -> Pid2 after 1000 -> error(no_update) end,
-        ?assertEqual({error, unavailable}, result(login)),
+        {ok, Other, OtherUser} = zev_supabase_sessions:establish(Authority, ~"other@example.test", ~"password"),
+        ?assertNotEqual(?USER, OtherUser),
+        ?assertEqual({error, unavailable}, zev_supabase_sessions:confirm(Authority, Signup, ~"signup-code")),
+        ?assertEqual({error, unavailable}, zev_supabase_sessions:confirm(Authority, Pending, ~"recovery-code")),
         ?assertEqual({error, unavailable}, zev_supabase_sessions:establish(Authority, ~"ada@example.test", ~"old-password")),
-        LoginWorker ! release, UpdateWorker ! release,
+        UpdateWorker ! release,
         ?assertEqual(ok, result(reset)),
-        ?assertEqual(0, map_size(maps:get(rows, sys:get_state(Authority))))
+        LoginWorker ! release,
+        ?assertEqual({error, unavailable}, result(login)),
+        ?assertMatch({ok, OtherUser, _}, zev_supabase_sessions:access(Authority, Other)),
+        ?assertEqual(1, map_size(maps:get(rows, sys:get_state(Authority))))
     end).
 
 revoke_retires_flow_and_restricted_recovery_test() ->
@@ -148,6 +169,13 @@ revoke_during_reset_prevents_rejected_recovery_restoration_test() ->
         Worker ! release,
         ?assertEqual({error, unauthorized}, result(reset)),
         ?assertEqual({error, unauthorized}, zev_supabase_sessions:reset_password(Authority, Recovery, ~"better-password"))
+    end).
+
+pending_flows_reserve_login_capacity_test() ->
+    with_authority(handler(self(), 200), #{max_sessions => 2}, fun(Authority) ->
+        {ok, _} = zev_supabase_sessions:recover(Authority, ~"ada@example.test", ?REDIRECT),
+        ?assertEqual({error, unavailable}, zev_supabase_sessions:recover(Authority, ~"ada@example.test", ?REDIRECT)),
+        ?assertMatch({ok, _, ?USER}, zev_supabase_sessions:establish(Authority, ~"ada@example.test", ~"secret"))
     end).
 
 bounded_flows_and_restart_test() ->

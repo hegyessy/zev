@@ -8,6 +8,8 @@ routes() ->
      {get, ~"/crash", fun(_) -> error({failed, ~"private exception payload"}) end},
      {get, ~"/json", fun(_) -> zev_http:json(404, #{error => ~"deliberate"}) end},
      {get, ~"/text", fun(_) -> zev_http:text(500, ~"deliberate") end},
+     {get, ~"/session-start", [zev:browser()], fun(_) ->
+         zev_session:ensure(zev_http:text(~"ready")) end},
      {get, ~"/session", [zev:browser()], fun(Ctx) ->
          zev_http:text(term_to_binary(zev_session:get(value, Ctx, unchanged))) end},
      {get, ~"/session-crash", [zev:browser()], zev_view:page(?MODULE, change)}].

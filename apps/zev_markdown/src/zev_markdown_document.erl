@@ -11,7 +11,7 @@ compile(Source, Settings) ->
     Options = mork:tables(mork:footnotes(mork:configure(), false), true),
     Doc = {document, _, Blocks, _, _} = mork:parse_with_options(Options, Source),
     Trusted = maps:get(trusted_html, Settings, false),
-    Context = #{trusted => Trusted, text_document => mork@document:new(Options)},
+    Context = text_context(Source, Trusted, Options),
     Title = first_title(Blocks, Context),
     Safe = policy(Doc, Context),
     {Prepared, _} = headings(Safe, #{}, Context),
@@ -65,12 +65,23 @@ policy(Map, Context) when is_map(Map) -> maps:map(fun(_, V) -> policy(V, Context
 policy(Bin, _) when is_binary(Bin) -> aliases(Bin);
 policy(Value, _) -> Value.
 
-%% Mork 1.12.3 emits these uppercase aliases without HTML escaping. Normalize
-%% equivalent spellings in parsed text/attributes, never in literal code or HTML.
+%% Mork emits some named references as raw delimiters. Use its escaped
+%% spellings, retaining the combining stroke on the two variants.
+%% The test suite checks every name in the pinned dependency on upgrade.
 aliases(Bin) ->
-    lists:foldl(fun({Upper, Lower}, Acc) -> binary:replace(Acc, Upper, Lower, [global]) end,
-        Bin, [{<<"&LT;">>, <<"&lt;">>}, {<<"&GT;">>, <<"&gt;">>},
-              {<<"&QUOT;">>, <<"&quot;">>}, {<<"&AMP;">>, <<"&amp;">>}]).
+    case binary:match(Bin, ~"&") of
+        nomatch -> Bin;
+        _ -> re:replace(Bin, ~B'\\&|&(?:LT|GT|QUOT|AMP|nvlt|nvgt);',
+            fun alias/2, [global, {return, binary}])
+    end.
+
+alias(~"&LT;", _) -> ~"&lt;";
+alias(~"&GT;", _) -> ~"&gt;";
+alias(~"&QUOT;", _) -> ~"&quot;";
+alias(~"&AMP;", _) -> ~"&amp;";
+alias(~"&nvlt;", _) -> <<"&lt;", 16#20D2/utf8>>;
+alias(~"&nvgt;", _) -> <<"&gt;", 16#20D2/utf8>>;
+alias(Escaped, _) -> Escaped.
 
 check_url({anchor, _}, _) -> ok;
 check_url({_, Uri}, Context) -> check_url(plain(Uri, Context)).
@@ -109,15 +120,53 @@ text(hard_break, _) -> <<" ">>;
 text(List, Context) when is_list(List) -> [text(V, Context) || V <- List];
 text(_, _) -> <<>>.
 
-plain(Text, #{text_document := Empty}) ->
-    %% Construct one text node, never parse it as Markdown again. Sentinels keep
-    %% the paragraph renderer from trimming leading/trailing fragment spaces.
-    Doc = Empty#document{blocks = [{paragraph, <<>>, [{text, <<"x", (aliases(Text))/binary, "x">>}]}]},
-    <<"<p>x", Body/binary>> = mork:to_html(Doc),
-    Size = byte_size(Body) - byte_size(<<"x</p>\n">>),
-    <<Escaped:Size/binary, "x</p>\n">> = Body,
-    %% Decode exactly one layer of the serializer's four escape sequences.
-    iolist_to_binary(unescape(Escaped)).
+%% Render distinct character references in one document so Mork builds
+%% its entity table and renderer state once, even on link-heavy pages.
+text_context(Source, Trusted, Options) ->
+    Empty = mork@document:new(Options),
+    %% Mork parses backslash pairs before rendering text. Its renderer
+    %% then treats the immediate backslash before & as quoting it, even
+    %% after another backslash. Do not consume pairs a second time.
+    {ok, Pattern} = re:compile(~B'\\[&"<>]|&(?:#[^&;]*|[A-Za-z][A-Za-z0-9]*);'),
+    Refs = case re:run(Source, Pattern, [global, {capture, first, binary}]) of
+        nomatch -> [];
+        {match, Matches} -> [Ref || [Ref] <- Matches]
+    end,
+    #{trusted => Trusted, text_document => Empty, pattern => Pattern,
+        special => binary:compile_pattern([~"&", ~"\\"]),
+        decoded => decoded(Refs, Empty)}.
+
+decoded([], _) -> #{};
+decoded(Refs, Empty) ->
+    %% The policy pass rewrites uppercase aliases before slug generation
+    %% and linkification can request the normalized spelling.
+    Normal = [~"&lt;", ~"&gt;", ~"&quot;", ~"&amp;"],
+    All = lists:usort(Normal ++ Refs),
+    maps:from_list(lists:zip(All, render_text(All, Empty))).
+
+plain(Text, #{text_document := Empty, pattern := Pattern, special := Special, decoded := Decoded}) ->
+    case binary:match(Text, Special) of
+        nomatch -> Text;
+        _ ->
+            re:replace(Text, Pattern, fun(Ref, _) ->
+                case maps:find(Ref, Decoded) of
+                    {ok, Value} -> Value;
+                    %% Parsing or alias normalization created a new spelling.
+                    error -> hd(render_text([Ref], Empty))
+                end
+            end, [global, {return, binary}])
+    end.
+
+render_text([], _) -> [];
+render_text(Fragments, Empty) ->
+    %% The serializer escapes text nodes, so only paragraph markup
+    %% contributes a closing tag. Sentinels preserve edge whitespace.
+    Blocks = [{paragraph, <<>>, [{text, <<"x", (aliases(T))/binary, "x">>}]} || T <- Fragments],
+    Html = mork:to_html(Empty#document{blocks = Blocks}),
+    [decode_paragraph(P) || P <- binary:split(Html, ~"x</p>\n", [global, trim])].
+
+decode_paragraph(<<"<p>x", Escaped/binary>>) -> iolist_to_binary(unescape(Escaped)).
+
 unescape(<<"&amp;", Rest/binary>>) -> [<<"&">> | unescape(Rest)];
 unescape(<<"&lt;", Rest/binary>>) -> [<<"<">> | unescape(Rest)];
 unescape(<<"&gt;", Rest/binary>>) -> [<<">">> | unescape(Rest)];

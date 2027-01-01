@@ -137,13 +137,54 @@ expired_queued_login_test() ->
         ?assertEqual(0, map_size(maps:get(rows, sys:get_state(Authority))))
     end).
 
+waiter_deadline_preserves_shared_refresh_test() ->
+    Parent = self(),
+    Handler = handler(fun(_) ->
+        Parent ! {refresh_started, self()},
+        receive release -> response(200, tokens(~"new-access", ~"new-refresh", 3600)) end
+    end, 204),
+    with_authority(Handler, #{}, fun(Authority) ->
+        {ok, Handle, ?USER} = login(Authority, ~"expiring@example.test"),
+        async(short, fun() -> gen_server:call(Authority,
+            {request, erlang:monotonic_time(millisecond) + 300, {access, Handle}}) end),
+        Worker = receive {refresh_started, Pid} -> Pid after 1000 -> error(no_refresh) end,
+        async(long, fun() -> zev_supabase_sessions:access(Authority, Handle) end),
+        await_waiters(Authority, 2, 100),
+        ?assertEqual({error, unavailable}, result(short)),
+        await_waiters(Authority, 1, 100),
+        Worker ! release,
+        ?assertEqual({ok, ?USER, ~"new-access"}, result(long)),
+        ?assertEqual({ok, ?USER, ~"new-access"}, zev_supabase_sessions:access(Authority, Handle))
+    end).
+
+worker_exit_and_waiter_limit_test() ->
+    Parent = self(),
+    Handler = handler(fun(_) ->
+        Parent ! {refresh_started, self()},
+        receive release -> response(503, #{}) end
+    end, 204),
+    with_authority(Handler, #{}, fun(Authority) ->
+        {ok, Handle, ?USER} = login(Authority, ~"expiring@example.test"),
+        async(first, fun() -> zev_supabase_sessions:access(Authority, Handle) end),
+        Worker = receive {refresh_started, Pid} -> Pid after 1000 -> error(no_refresh) end,
+        [async(N, fun() -> zev_supabase_sessions:access(Authority, Handle) end) || N <- lists:seq(2, 100)],
+        await_waiters(Authority, 100, 200),
+        ?assertEqual({error, unavailable}, zev_supabase_sessions:access(Authority, Handle)),
+        [#{pid := Job}] = maps:values(maps:get(jobs, sys:get_state(Authority))),
+        exit(Job, kill),
+        [?assertEqual({error, unavailable}, result(N)) || N <- [first | lists:seq(2, 100)]],
+        Worker ! release,
+        ?assertEqual({error, unauthorized}, zev_supabase_sessions:access(Authority, Handle)),
+        ?assertMatch({ok, _, ?USER}, login(Authority, ~"fresh@example.test"))
+    end).
+
 refresh_deadline_discards_late_tokens_test() ->
     Parent = self(),
     Handler = handler(fun(_) ->
         Parent ! {refresh_started, self()},
         receive release -> response(200, tokens(~"late-access", ~"late-refresh", 3600)) end
     end, 204),
-    with_authority(Handler, #{}, fun(Authority) ->
+    with_authority(Handler, #{refresh_timeout_ms => 200}, fun(Authority) ->
         {ok, Handle, ?USER} = login(Authority, ~"expiring@example.test"),
         async(deadline, fun() -> gen_server:call(Authority,
             {request, erlang:monotonic_time(millisecond) + 200, {context, Handle}}) end),
@@ -166,7 +207,7 @@ buffered_refresh_completion(First) ->
         Parent ! {refresh_started, self()},
         receive release -> response(200, tokens(~"late-access", ~"late-refresh", 3600)) end
     end, 204),
-    with_authority(Handler, #{}, fun(Authority) ->
+    with_authority(Handler, #{refresh_timeout_ms => case First of deadline -> 500; revoke -> 5000 end}, fun(Authority) ->
         {ok, Handle, ?USER} = login(Authority, ~"expiring@example.test"),
         {ok, Other, ?USER} = login(Authority, ~"fresh@example.test"),
         Lifetime = case First of revoke -> 5000; deadline -> 500 end,

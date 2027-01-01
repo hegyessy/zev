@@ -52,7 +52,7 @@ passkey whose ID is already stored.
 
 ## Sign in
 
-Render a form inside `get/3` the same way. When it posts, look the passkey up
+Start with `start/0` and render a form inside `get/3` the same way. When it posts, look the passkey up
 by `credential_id/1`, then check it:
 
 ```erlang
@@ -64,10 +64,10 @@ Stored = ...find by Id...,
 
 ## One answer per ceremony
 
-A ceremony is good for ten minutes. After a successful check, replace it:
-`zev_session:renew/2` on sign-in removes it, and showing a form again issues a
-new one with `start/1` and `keep/2`. Render one ceremony per page; several
-forms on the page can share it.
+A ceremony lasts ten minutes. Both verification functions consume it in
+the handler process before checking the answer, even on failure. Render a
+new form for another attempt. Use `start/0` for sign-in, `start/1` for
+registration and `keep/2` for both. Renew the session after sign-in.
 
 ## The element
 
@@ -80,7 +80,7 @@ hooks, the `busy` attribute and the `pass-key-error` event. Passkeys cannot work
 without JavaScript.
 """.
 -compile(warn_missing_doc).
--export([assets/0, available/1, start/1, keep/2, create/4, get/3, get/4,
+-export([assets/0, available/1, start/0, start/1, keep/2, create/4, get/3, get/4,
          register/2, credential_id/1, authenticate/3]).
 -export_type([ceremony/0, reason/0]).
 
@@ -88,7 +88,7 @@ without JavaScript.
 -define(GOOD_FOR, 600).
 
 -doc "A challenge and the account ID a new passkey would belong to. Kept in the session.".
--opaque ceremony() :: #{challenge := binary(), user_id := binary(), issued := integer()}.
+-opaque ceremony() :: #{challenge := binary(), user_id := binary() | undefined, purpose := register | authenticate, issued := integer()}.
 -doc """
 Why a posted answer was refused: `expired` (no ceremony in the session, or older
 than ten minutes), `unavailable` (see `available/1`), or a `zev_webauthn:reason()`.
@@ -112,15 +112,23 @@ Whether passkeys can work at this site: the session origin is HTTPS, or is
 -spec available(zev_http:context()) -> boolean().
 available(Ctx) -> origin(Ctx) =/= unavailable.
 
+-doc "A new sign-in ceremony for `get/3` or `get/4`.".
+-spec start() -> ceremony().
+start() -> ceremony(authenticate, undefined).
+
 -doc """
-A new ceremony. `UserId` is the account a created passkey will belong to: a
+A new registration ceremony. `UserId` is the account a created passkey will belong to: a
 fresh ID on a sign-up page, the signed-in account's ID when adding a passkey.
 It must be 1 to 64 bytes and hold no personal information; `register/2` hands
-it back. Sign-in ignores it.
+it back.
 """.
 -spec start(binary()) -> ceremony().
 start(UserId) when is_binary(UserId), byte_size(UserId) >= 1, byte_size(UserId) =< 64 ->
-    #{challenge => zev_webauthn:challenge(), user_id => UserId, issued => erlang:system_time(second)}.
+    ceremony(register, UserId).
+
+ceremony(Purpose, UserId) ->
+    #{purpose => Purpose, challenge => zev_webauthn:challenge(),
+      user_id => UserId, issued => erlang:system_time(second)}.
 
 -doc "Keeps the ceremony in the session with the response or render result that shows its forms.".
 -spec keep(ceremony(), Result) -> Result when Result :: term().
@@ -139,7 +147,7 @@ Raises `{passkeys_unavailable, Origin}` when `available/1` is false.
 -spec create(ceremony(), zev_http:context(),
     #{site := binary(), name := binary(), exclude => [binary()], attributes => zev_html:attributes()},
     zev_html:children()) -> zev_html:tree().
-create(#{challenge := Challenge, user_id := UserId}, Ctx, #{site := Site, name := Name} = Options, Children) ->
+create(#{purpose := register, challenge := Challenge, user_id := UserId}, Ctx, #{site := Site, name := Name} = Options, Children) ->
     element(~"create", zev_webauthn:creation_options(#{origin => usable(Ctx), challenge => Challenge,
         site => Site, user => #{id => UserId, name => Name}, exclude => maps:get(exclude, Options, [])}),
         maps:get(attributes, Options, #{}), Children).
@@ -155,7 +163,7 @@ get(Ceremony, Ctx, Children) -> get(Ceremony, Ctx, #{}, Children).
 -doc #{equiv => get(Ceremony, Ctx, #{}, Children)}.
 -spec get(ceremony(), zev_http:context(), #{attributes => zev_html:attributes()}, zev_html:children()) ->
     zev_html:tree().
-get(#{challenge := Challenge}, Ctx, Options, Children) ->
+get(#{purpose := authenticate, challenge := Challenge}, Ctx, Options, Children) ->
     element(~"get", zev_webauthn:request_options(#{origin => usable(Ctx), challenge => Challenge}),
         maps:get(attributes, Options, #{}), Children).
 
@@ -167,7 +175,7 @@ passkey to store and the `UserId` given to `start/1`.
     {ok, zev_webauthn:passkey(), UserId :: binary()} | {error, reason()}.
 register(Credential, Ctx) ->
     maybe
-        {ok, Expected, UserId} ?= expected(Ctx),
+        {ok, Expected, UserId} ?= expected(register, Ctx),
         {ok, Passkey} ?= zev_webauthn:register(Credential, Expected),
         {ok, Passkey, UserId}
     end.
@@ -187,7 +195,7 @@ session's ceremony. Returns the signature counter to store.
     {ok, non_neg_integer()} | {error, reason()}.
 authenticate(Credential, Passkey, Ctx) ->
     maybe
-        {ok, Expected, _} ?= expected(Ctx),
+        {ok, Expected, _} ?= expected(authenticate, Ctx),
         zev_webauthn:authenticate(Credential, Passkey, Expected)
     end.
 
@@ -195,14 +203,20 @@ element(Mode, Options, Attributes, Children) ->
     zev_html:element(~"pass-key",
         Attributes#{mode => Mode, options => iolist_to_binary(json:encode(Options))}, Children).
 
-expected(Ctx) ->
-    Now = erlang:system_time(second),
-    case {origin(Ctx), zev_session:get(?KEY, Ctx, none)} of
-        {unavailable, _} -> {error, unavailable};
-        {Origin, #{challenge := Challenge, user_id := UserId, issued := Issued}}
-                when Now - Issued =< ?GOOD_FOR, Now >= Issued ->
-            {ok, #{origin => Origin, challenge => Challenge}, UserId};
-        _ -> {error, expired}
+expected(Purpose, Ctx) ->
+    case origin(Ctx) of
+        unavailable -> {error, unavailable};
+        Origin ->
+            case zev_session:take(?KEY, Ctx) of
+                {ok, #{purpose := Purpose, challenge := Challenge, user_id := UserId, issued := Issued}} ->
+                    Age = erlang:system_time(second) - Issued,
+                    case Age >= 0 andalso Age < ?GOOD_FOR of
+                        true -> {ok, #{origin => Origin, challenge => Challenge}, UserId};
+                        false -> {error, expired}
+                    end;
+                {error, unavailable} -> {error, unavailable};
+                _ -> {error, expired}
+            end
     end.
 
 usable(Ctx) ->

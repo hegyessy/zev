@@ -256,7 +256,10 @@ types 415. Access denial returns 403. A stale instance or sequence returns
 409, a lost connection 410, and a connection over the admission limit 429.
 Configure `limits` in the `zev_live` application environment. Defaults allow
 256 connections per node (`max_connections`) and 16 per session per node
-(`max_connections_per_session`). The default callback and render budget is
+(`max_connections_per_session`). At most 224 of the 256 may be anonymous
+(`max_anonymous_connections`). Assign a verified nonempty binary or integer
+`user_id` in middleware state before Live to use the reserved capacity.
+This classification grants no component permissions. The default callback and render budget is
 five seconds per component operation.
 """.
 -spec components(declarations()) -> zev_http:middleware().
@@ -522,11 +525,12 @@ connect(Selected, Document, Binding, Ctx, Token) ->
         false -> denied();
         true ->
             SessionId = crypto:hash(sha256, Token),
-            case zev_live_registry:available(Document, Binding, SessionId) of
+            Context = component_context(Ctx),
+            case zev_live_registry:available(Document, Binding, SessionId, Context) of
                 {error, {capacity, _}} -> private(zev_http:text(429, ~"Too many live connections."));
                 {error, unavailable} -> private(zev_http:text(503, ~"Live updates are temporarily unavailable."));
                 ok ->
-                    Args = #{components => Selected, context => component_context(Ctx),
+                    Args = #{components => Selected, context => Context,
                         authorize => Guard, session => SessionId},
                     #{request := #{headers := Headers}} = Ctx,
                     Ranges = maps:get(~"x-zev-rows", Headers, undefined) =:= ~"1",
