@@ -22,6 +22,10 @@ At `/teams/gardeners`, expect “Neighborhood gardeners” followed by a descrip
 
 Ordinary values are escaped even with triple braces. Already-rendered content, such as a layout's `content` slot or a [fragment](/docs/components#use), passes through unchanged. On a route with [live components](/docs/live-components#components), place `{{{live}}}` for a single component or `{{{live.date}}}` for one named `date`. The route chooses the modules. Templates cannot call arbitrary Erlang functions.
 
+A template reads only the values its tags name. Everything else in `data` and `state` is ignored, whatever it holds and however large it is, so middleware can keep a cart keyed by product ID or a database handle in `state`. A tag names a map entry by its key, which can be a binary, a string, an atom or a whole number: `{{state.cart.1}}` shows the entry stored under `1`. Entries with other keys, such as tuples, cannot be named.
+
+When a tag reaches a function, rendering stops with the error `{template_lambdas_not_supported, [state, clock]}`. The list is the path to the function: here, `clock` inside `state`. Call the function in your page or middleware and pass its result instead.
+
 When a field is missing from the current item, Mustache looks in the enclosing sections. Supply the fields each item needs to avoid displaying an outer value by accident. A missing included template fails at load time. Choose template names in your code rather than accepting them from a request.
 
 ## Go further {#next}

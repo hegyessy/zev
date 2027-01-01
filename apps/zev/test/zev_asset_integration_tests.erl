@@ -31,7 +31,7 @@ asset_binding_cost_test() -> with_fixture(fun(Root, Static, Views) ->
         App = zev:compile(?MODULE, Config#{static => Options}),
         Session = trace:session_create(asset_render, self(), []),
         try
-            Normalize = {zev_mustache, normalize, 1},
+            Normalize = {zev_mustache, normalize, 3},
             1 = trace:function(Session, Normalize, true, [call_count]),
             ?assertEqual(~"/nested/assets|/nested/assets/app_js|/nested/assets/app_js", body(App, ~"/")),
             {call_count, Total} = trace:info(Session, Normalize, call_count),

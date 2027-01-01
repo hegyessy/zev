@@ -9,8 +9,12 @@ rendering performs no filesystem lookup. Names are root-relative without extensi
 Bindings expose `data`, `state`, `params`, and `assets`. All variable syntax,
 including triple braces/ampersands, escapes ordinary values for HTML. Use
 rendered content and live components only in body positions. Partials retain
-Mustache section context. Application lambdas are rejected. The built-in
-`asset` section resolves a literal `Ctx.assets.urls` alias and escapes its URL.
+Mustache section context. The built-in `asset` section resolves a literal
+`Ctx.assets.urls` alias and escapes its URL.
+
+Rendering reads only the bindings a template names, so the rest may hold any
+term at no cost. Application lambdas are rejected: a tag that reaches a
+function raises an error naming the path to it. See `render/3`.
 """.
 -compile(warn_missing_doc).
 -behaviour(zev_renderer).
@@ -29,7 +33,7 @@ prepare(Directory, Options) -> maps:merge(Options, discover(Directory)).
 %% the original so middleware can still replace assets on a single request.
 -doc false.
 with_assets(Options, Assets) ->
-    Options#{asset_binding => {Assets, normalize(Assets)}}.
+    Options#{asset_binding => {Assets, normalize(Assets, all, [assets])}}.
 
 -doc """
 Loads visible `.mustache` files recursively through `zev_files:scan/1`, excluding
@@ -73,26 +77,37 @@ templates(#{templates := Templates}) -> maps:keys(Templates).
 
 -doc """
 Renders a loaded template to HTML byte iodata using the map from `load/2`, `discover/1`,
-or `prepare/2`. Atom binding keys become binaries; input text never creates atoms.
-Tagged `content`/`head` slots insert rendered HTML. Built-in `asset` trims its
-literal body and looks up the alias in `Ctx.assets.urls`.
+or `prepare/2`. Tagged `content`/`head` slots insert rendered HTML. Built-in `asset`
+trims its literal body and looks up the alias in `Ctx.assets.urls`.
+
+Only map entries whose key appears as a name in the template or its partials
+are read. Other entries may hold any term, and render time does not grow with
+them. A name matches a key that is a binary, a string, an atom, or an integer
+written in decimal, so `{{state.cart.1}}` reads key `1`. When several keys
+share a name the binary wins, then the string, the atom, and the integer. Keys
+of other types, such as tuples, cannot be named. Input text never creates atoms.
 
 With component middleware, `{{{live}}}` renders the only declared component.
 Use `{{{live.date}}}` for a component named `date`. Only slots used in the
 template render. Each inserts trusted HTML and should appear once. Load the
 live script once in the document. Template data cannot register callbacks.
 
-Errors: `{unknown_template, Name}`, `template_lambdas_not_supported` for functions
-in ordinary bindings, `expected_rendered_content` for invalid content/head slots,
-`{unknown_asset, Alias}`. Ordinary values are escaped even in triple braces;
-this does not sanitize URLs, scripts, or CSS.
+Errors: `{unknown_template, Name}`, `expected_rendered_content` for invalid
+content/head slots, `{unknown_asset, Alias}`. A variable, section, or inverted
+section that reaches a function raises `{template_lambdas_not_supported, Path}`;
+one that reaches an improper list raises `{unsupported_template_value, Path}`.
+`Path` lists the keys and 1-based list positions leading to the value, such as
+`[state, clock]` or `[data, items, 2, price]`. Neither is raised for a value no
+tag reaches. Ordinary values are escaped even in triple braces; this does not
+sanitize URLs, scripts, or CSS.
 """.
 render(Name, Ctx, #{templates := Templates} = Options) ->
     Template = case maps:find(Name, Templates) of
         {ok, Loaded} -> Loaded;
         error -> error({unknown_template, Name})
     end,
-    Bindings0 = bindings(Ctx, Options),
+    {Guarded, Names} = inspect(Template),
+    Bindings0 = bindings(Ctx, Options, Names),
     Bindings1 = lists:foldl(fun(Key, Acc) ->
         case maps:find(Key, Ctx) of
             {ok, Content} ->
@@ -103,22 +118,54 @@ render(Name, Ctx, #{templates := Templates} = Options) ->
     end, Bindings0, [content, head]),
     %% This one built-in section only looks up a literal name in the snapshot.
     %% Application lambdas remain forbidden; the result is escaped exactly once.
+    %% The guard before an inverted section calls it too, and renders nothing.
     Urls = maps:get(urls, maps:get(assets, Ctx, #{}), #{}),
-    Asset = fun(Name0, _Render) ->
-        AssetName = string:trim(iolist_to_binary(Name0)),
-        case maps:find(AssetName, Urls) of
-            {ok, Url} -> zev_view:escape(Url);
-            error -> error({unknown_asset, AssetName})
-        end
+    Asset = fun
+        (guard, _Render) -> ~"";
+        (Name0, _Render) ->
+            AssetName = string:trim(iolist_to_binary(Name0)),
+            case maps:find(AssetName, Urls) of
+                {ok, Url} -> zev_view:escape(Url);
+                error -> error({unknown_asset, AssetName})
+            end
     end,
     {Bindings, Serialize} = live_slots(Ctx, Bindings1#{~"asset" => Asset}),
-    bbmustache:compile(Template, Bindings, [{key_type, binary},
+    bbmustache:compile(Guarded, Bindings, [{key_type, binary},
         {value_serializer, Serialize}, {escape_fun, fun(Value) -> Value end}]).
 
-bindings(#{assets := Assets} = Ctx, #{asset_binding := {Assets, Binding}}) ->
-    (normalize(maps:with([data, state, params], Ctx)))#{~"assets" => Binding};
-bindings(Ctx, _) ->
-    normalize(maps:with([data, state, params, assets], Ctx)).
+bindings(#{assets := Assets} = Ctx, #{asset_binding := {Assets, Binding}}, Names) ->
+    (normalize(maps:with([data, state, params], Ctx), Names, []))#{~"assets" => Binding};
+bindings(Ctx, _, Names) ->
+    normalize(maps:with([data, state, params, assets], Ctx), Names, []).
+
+%% Returns the template with guarded inverted sections, and every name its
+%% tags use. bbmustache has neither an accessor for parsed tags nor a hook for
+%% lookups, so this reads its 1.12.2 record: {bbmustache, Tags, Partials, ...}.
+%% A partial is {Name, Tags}, or a bare name when its file was missing.
+inspect(Template) ->
+    Tags = element(2, Template),
+    Partials = element(3, Template),
+    Names = lists:foldl(fun names/2, [], [Tags | [Loaded || {_, Loaded} <- Partials]]),
+    Guard = fun({Name, Loaded}) -> {Name, guard(Loaded)}; (Missing) -> Missing end,
+    {setelement(3, setelement(2, Template, guard(Tags)), lists:map(Guard, Partials)),
+        maps:from_keys(Names, [])}.
+
+%% Each lookup uses one dot-separated part of a tag, in whichever section
+%% context is current. Names are therefore collected for the whole template.
+names([{'#', Keys, Tags, _Source} | Rest], Names) -> names(Rest, names(Tags, Keys ++ Names));
+names([{'^', Keys, Tags} | Rest], Names) -> names(Rest, names(Tags, Keys ++ Names));
+names([{_Variable, Keys} | Rest], Names) -> names(Rest, Keys ++ Names);
+names([_TextOrPartial | Rest], Names) -> names(Rest, Names);
+names([], Names) -> Names.
+
+%% bbmustache skips an inverted section for any truthy value, with no hook.
+%% An empty section on the same name goes first: it renders nothing, and
+%% bbmustache calls a rejected value there as it would a section lambda.
+guard([{'^', Keys, Tags} | Rest]) ->
+    [{'#', Keys, [], guard}, {'^', Keys, guard(Tags)} | guard(Rest)];
+guard([{'#', Keys, Tags, Source} | Rest]) -> [{'#', Keys, guard(Tags), Source} | guard(Rest)];
+guard([Tag | Rest]) -> [Tag | guard(Rest)];
+guard([]) -> [].
 
 %% A fresh key distinguishes middleware slots from ordinary template values.
 %% The renderer runs on insertion, never while preparing unused bindings.
@@ -139,6 +186,8 @@ live_slots(_, Bindings) -> {Bindings, fun serialize/1}.
 %% Escape at insertion, keeping booleans and collections intact for sections.
 %% All variable syntaxes share this rule, including triple braces and ampersands.
 serialize({zev_html, _} = Content) -> iolist_to_binary(zev_view:content(Content));
+%% A variable tag reached a rejected value: raise its error.
+serialize(Reject) when is_function(Reject, 2) -> Reject(~"", none);
 serialize(Value) ->
     zev_view:escape(unicode:characters_to_binary(bbmustache:default_value_serializer(Value))).
 
@@ -151,14 +200,71 @@ read_template(Directory, Name) ->
     Source.
 
 %% Convert developer-owned keys, never create atoms from template/input text.
-normalize(Map) when is_map(Map) ->
-    maps:from_list([{key(K), normalize(V)} || {K, V} <- maps:to_list(Map)]);
-normalize(List) when is_list(List) -> [normalize(V) || V <- List];
+%% Only entries a tag can name are kept and visited: lookups go by name, so
+%% the rest cannot change the result however large or unusual they are.
+normalize(Map, Names, Path) when is_map(Map) ->
+    Entries = entries(Map, Names),
+    case fields(Entries, Names, Path) of
+        Fields when map_size(Fields) =:= length(Entries) -> Fields;
+        %% Keys of different types shared a name: let named/2 choose between them.
+        Shared -> fields(named(maps:keys(Shared), Map), Names, Path)
+    end;
+%% length/1 fails in a guard for an improper list, leaving it to a later clause.
+normalize(List, Names, Path) when length(List) >= 0 -> items(List, 1, Names, Path);
 %% bbmustache also looks up binary keys inside property lists.
-normalize({Key, Value}) when is_binary(Key) -> {Key, normalize(Value)};
-%% Section lambdas bypass bbmustache's value serializer.
-normalize(Fun) when is_function(Fun) -> error(template_lambdas_not_supported);
-normalize(Value) -> Value.
+normalize({Key, Value}, Names, Path) when is_binary(Key) ->
+    {Key, normalize(Value, Names, [Key | Path])};
+normalize(Fun, _, Path) when is_function(Fun) -> reject(template_lambdas_not_supported, Path);
+normalize(Improper, _, Path) when is_list(Improper) -> reject(unsupported_template_value, Path);
+normalize(Value, _, _) -> Value.
 
-key(Key) when is_atom(Key) -> atom_to_binary(Key);
-key(Key) when is_binary(Key) -> Key.
+fields(Entries, Names, Path) ->
+    maps:from_list([{Name, normalize(Value, Names, [Key | Path])} || {Name, Key, Value} <- Entries]).
+
+items([Value | Rest], Index, Names, Path) ->
+    [normalize(Value, Names, [Index | Path]) | items(Rest, Index + 1, Names, Path)];
+items([], _, _, _) -> [].
+
+%% Fail where a template reads the value, not while preparing bindings: a
+%% page that never names it still renders. bbmustache calls a two-argument
+%% function for a section, and serialize/1 does for a variable. The path lists
+%% the keys and list positions leading to the value, as the developer wrote them.
+reject(Reason, Path) ->
+    Where = lists:reverse(Path),
+    fun(_Source, _Render) -> error({Reason, Where}) end.
+
+%% A tag names a binary key by its text, and likewise a string, an atom, or
+%% an integer written in decimal. Keys of other types cannot be named and are
+%% left out.
+%%
+%% Visit whichever is smaller, the map or the template's names, so a large
+%% map costs no more than the names that could address it.
+entries(Map, Names) when is_map(Names), map_size(Names) < map_size(Map) ->
+    named(maps:keys(Names), Map);
+entries(Map, Names) ->
+    [{Name, Key, Value} || Key := Value <- Map, Name <- name(Key),
+        Names =:= all orelse is_map_key(Name, Names)].
+
+name(Key) when is_binary(Key) -> [Key];
+name(Key) when is_atom(Key) -> [atom_to_binary(Key)];
+name(Key) when is_integer(Key) -> [integer_to_binary(Key)];
+name(Key) when is_list(Key) -> [unicode:characters_to_binary(Key) || io_lib:char_list(Key)];
+name(_) -> [].
+
+%% When keys of different types share a name, the binary wins, then the
+%% string, the atom, and the integer: the order never depends on map layout.
+named(Names, Map) ->
+    [{Name, Key, map_get(Key, Map)} || Name <- Names,
+        Key <- lists:sublist([Form || Form <- keys(Name), is_map_key(Form, Map)], 1)].
+
+keys(Name) ->
+    String = case unicode:characters_to_list(Name) of
+        Text when is_list(Text) -> [Text];
+        _ -> []
+    end,
+    Atom = try [binary_to_existing_atom(Name)] catch error:badarg -> [] end,
+    Integer = try binary_to_integer(Name) of
+        Decimal -> [Decimal || integer_to_binary(Decimal) =:= Name]
+    catch error:badarg -> []
+    end,
+    [Name] ++ String ++ Atom ++ Integer.

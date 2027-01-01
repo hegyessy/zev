@@ -30,7 +30,7 @@ Here browser protection and the sign-in check run first, then the store is opene
 
 Middleware runs in list order and sees responses in reverse: A, B, handler, B, A. App-wide middleware wraps the router, so it also sees 404 and 405 answers; route middleware runs only after a match. Call `Next` at most once. A step that returns a response without calling `Next` stops everything after it, and the steps before it still receive that response. Groups add no path prefix and no generated routes.
 
-Use `state` for values shared during one request and `data` for what a page prepares for its template; a key of your own named `state` in page data becomes `data.state`. Nothing in the context survives into the next request; that is what [sessions](/docs/sessions) and [records](/docs/records) are for. A label like "reader" says nothing about who the visitor is or what they may do.
+Use `state` for values shared during one request and `data` for what a page prepares for its template; a key of your own named `state` in page data becomes `data.state`. `state` accepts any Erlang value, including ones a template cannot show, such as a database handle or a map keyed by ID. A template reads only the entries its tags name; see [template limits](/docs/templates#limits). Nothing in the context survives into the next request; that is what [sessions](/docs/sessions) and [records](/docs/records) are for. A label like "reader" says nothing about who the visitor is or what they may do.
 
 ## Go further {#next}
 
