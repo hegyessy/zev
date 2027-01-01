@@ -72,7 +72,13 @@ Add `zev_websocket` to serve other languages. Implement `authenticate/1` in the 
 
 Keep identity and access checks fast. Recheck permissions where you commit writes. The lab uses temporary role tokens on loopback. Use TLS, finite send timeouts and individual credentials in deployment. Native clients may omit Origin. Browser origins get 403 unless you explicitly allow their exact origins, for example with `origins => [~"https://board.example"]` beside `handler`. Origin checks alone cannot identify a user.
 
-If `authenticate/1` or `authorize/3` raises an exception, for example because the identity database is down, the client gets the same answer as for a wrong credential: `forbidden` on join, or close code 1008 afterwards. The server logs one error for each failure, such as `WebSocket callback board_channel:authenticate/1 raised (error) and the client was refused.` The log names the callback and the kind of exception only. It leaves out the reason because that can hold the token. Catch and log the cause inside your own callback when you need it.
+If the identity database is down, the client sees a different result depending on which check failed.
+
+- If `authenticate/1` raises, the join returns `forbidden`, just as it does for a wrong credential.
+- If the channel worker's `authorize/3` raises during the join, the join returns `unavailable`. An explicit refusal still returns `forbidden`.
+- If the socket's own `authorize/3` check raises before delivery or on a heartbeat, the socket closes with code 1008.
+
+The server logs one error for each failure, such as `WebSocket callback board_channel:authenticate/1 raised (error) and the client was refused.` The log names the callback and the kind of exception only. It leaves out the reason because that can hold the token. Catch and log the cause inside your own callback when you need it.
 
 To group refreshes across readers, use [mailbox grouping](/docs/live-components#shared) where the application saves changes. To group signals at one membership, return `window => mailbox` in the options from `init/3`. The default is zero, which handles each signal immediately.
 

@@ -305,6 +305,19 @@ authenticate_failure_is_logged_test() ->
     ?assertEqual(Refused, Failed),
     assert_callback_report(authenticate, 1, Events).
 
+channel_join_exception_test() ->
+    Join = #{id => 1, op => join, topic => outage, token => ?TOKEN},
+    S = socket(#{~"cookie" => ?COOKIE}),
+    {Result, Events} = logged(all, fun() ->
+        {[], Joining} = send(Join, S),
+        next(Joining)
+    end),
+    ?assertMatch({#{~"ok" := false, ~"error" := ~"unavailable"}, _}, Result),
+    Reports = [Event || #{msg := {report, #{event := zev_channels_callback_failed,
+        callback := {?MODULE, authorize, 3}}}} = Event <- Events],
+    ?assertMatch([_], Reports),
+    assert_private(Reports).
+
 authorize_failure_is_logged_test() ->
     Join = #{id => 1, op => join, topic => board, token => ?TOKEN},
     {[], Joining} = send(Join, socket(#{~"cookie" => ?COOKIE})),
@@ -402,6 +415,7 @@ authenticate(~"invalid") -> self() ! checked, {error, forbidden};
 authenticate(~"throws") -> self() ! checked, error(unavailable);
 authenticate(Token) -> {ok, {self(), Token}}.
 
+authorize(Identity, ~"outage", join) -> error({identity_service_down, Identity});
 authorize(_, ~"denied", join) -> false;
 authorize({Owner, _}, ~"private", view) -> Owner =/= self();
 authorize(Identity, Topic, view) ->

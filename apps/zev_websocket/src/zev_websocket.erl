@@ -21,9 +21,12 @@ The socket process authenticates each join and rechecks view access before
 delivery and on each heartbeat. Keep these checks quick so other memberships
 on the same connection can make progress.
 
-An exception in `authenticate/1` or `authorize/3` refuses the client exactly
-like a wrong credential: `forbidden` on join, close code 1008 afterwards. Each
-one logs an error report with `event => zev_websocket_callback_failed`, the
+If `authenticate/1` raises, the join returns `forbidden`. If the channel
+worker's `authorize/3` raises during the join, it reports
+`zev_channels_callback_failed` and returns `unavailable`. If the socket's
+own access check raises before delivery or on a heartbeat, the socket
+closes with code 1008. Exceptions in the socket process log
+`event => zev_websocket_callback_failed`, the
 `callback` as `{Module, Function, Arity}` and the exception `class`. The reason
 and stack trace are left out because they can hold the token or the identity,
 so catch and log the cause inside your own callback when you need it.

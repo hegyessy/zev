@@ -59,8 +59,10 @@
 - **An identity-service outage no longer looks like a wave of bad
   credentials.** The WebSocket adapter logs an error when your
   `authenticate/1` or `authorize/3` raises, naming the callback and the
-  exception class. Clients still receive `forbidden` or close code 1008, and
-  the log never includes the token, identity, reason or stack trace.
+  exception class. An authentication exception returns `forbidden`. An
+  authorization exception in the channel worker during a join returns
+  `unavailable`. A failed access check on the socket closes it with code 1008.
+  The log omits the token, identity, reason and stack trace.
 
 - **Reading a session no longer fails because another tab saved it.** A
   request that only read the session was answered 409 when another request
