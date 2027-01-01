@@ -180,3 +180,14 @@ option_fields_test() ->
         zev_http:cookie(~"name", ~"v", [], zev_http:text(<<>>))),
     ?assertError({invalid_option, sse, authorize, {expected_function, 0}},
         zev_sse:response([topic], fun() -> close end, #{authorize => secret})).
+
+form_list_fields_test() ->
+    ?assertError({invalid_option, form, list_fields, _},
+        zev_http:form_parser(#{list_fields => [tags]})),
+    Parse = zev_http:form_parser(#{list_fields => [~"tags", ~"empty"]}),
+    Form = fun(Body) -> Parse(#{request => #{body => Body,
+        headers => #{~"content-type" => ~"application/x-www-form-urlencoded"}}}) end,
+    ?assertEqual({ok, #{~"tags" => [~"x"]}}, Form(~"tags=x")),
+    ?assertEqual({ok, #{~"tags" => [~"a", ~"b"], ~"x" => ~"1"}}, Form(~"tags=a&x=1&ta%67s=b")),
+    ?assertEqual({error, 400}, Form(~"x=1&x=2")),
+    ?assertEqual({error, 400}, Form(~"tags")).

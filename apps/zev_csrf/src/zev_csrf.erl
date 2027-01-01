@@ -22,10 +22,13 @@ Bearer-only routes should omit this middleware and never fall back to cookie aut
 -doc """
 Default CSRF middleware: no extra origins, text errors. Equivalent to `middleware(#{})`.
 """.
+-spec middleware() -> zev_http:middleware().
 middleware() -> middleware(#{}).
 -doc """
 Defaults: `origins => []`, `errors => text` (alternative `json`). Invalid/unknown
-settings raise `{invalid_option, csrf, Key, Reason}`.
+settings raise `{invalid_option, csrf, Key, Reason}`. The optional `form` map
+uses `zev_http:form/2` options and validation errors. It applies even with
+a header token. The reserved field `csrf` cannot be a list field.
 
 Session origin is always allowed; extra origins must be exact pathless HTTP(S)
 origins. A configured origin may write its scheme's default port
@@ -36,8 +39,13 @@ the parser status (e.g. 400/413) with `invalid_csrf_submission`. JSON errors exp
 an `error` code; text uses generic rejection. Missing session middleware raises
 `session_middleware_required`.
 """.
+-spec middleware(map()) -> zev_http:middleware().
 middleware(Options) ->
-    zev_options:allowed(Options, [origins, errors], csrf),
+    zev_options:allowed(Options, [origins, errors, form], csrf),
+    Form = maps:get(form, Options, #{}),
+    Parse = zev_http:form_parser(Form),
+    zev_options:require(not lists:member(~"csrf", maps:get(list_fields, Form, [])),
+        csrf, form, reserved_csrf_field),
     Origins = maps:get(origins, Options, []),
     zev_options:require(is_list(Origins) andalso lists:all(fun zev_origin:valid/1, Origins),
         csrf, origins, expected_origin_list),
@@ -61,7 +69,7 @@ middleware(Options) ->
                 %% middleware and must never fall back to cookie authentication.
                 case not Fresh andalso zev_origin:matches(Headers, [Origin | ExtraOrigins]) of
                     false -> failure(403, csrf_rejected, Format);
-                    true -> verify_submission(Ctx, Next, Token, Format)
+                    true -> verify_submission(Ctx, Next, Token, Format, Parse)
                 end
         end
     end.
@@ -96,8 +104,8 @@ contains([Part | Rest], Tail, Token) ->
             contains(Rest, binary:part(Last, byte_size(Last), -Size), Token)
         end.
 
-verify_submission(Ctx, Next, Token, Format) ->
-    case submitted(Ctx) of
+verify_submission(Ctx, Next, Token, Format, Parse) ->
+    case submitted(Ctx, Parse) of
         {ok, Supplied, NextCtx} ->
             case equal(Token, Supplied) of
                 true -> Next(zev_http:assign(csrf, Token, NextCtx));
@@ -106,7 +114,7 @@ verify_submission(Ctx, Next, Token, Format) ->
         {error, Status} -> failure(Status, invalid_csrf_submission, Format)
     end.
 
-submitted(#{request := #{headers := Headers}} = Ctx) ->
+submitted(#{request := #{headers := Headers}} = Ctx, Parse) ->
     Header = maps:find(<<"x-csrf-token">>, Headers),
     ContentType = maps:get(<<"content-type">>, Headers, <<>>),
     [Media | _] = binary:split(ContentType, <<";">>, [global]),
@@ -114,7 +122,7 @@ submitted(#{request := #{headers := Headers}} = Ctx) ->
     %% Compare a byte list as `zev_http:form/1` does: only ASCII matches a form.
     case string:lowercase(string:trim(binary_to_list(Media), both, " \t")) of
         "application/x-www-form-urlencoded" ->
-            case zev_http:form(Ctx) of
+            case Parse(Ctx) of
                 {ok, Fields} ->
                     FormToken = maps:find(<<"csrf">>, Fields),
                     NextCtx = zev_http:assign(form, maps:remove(<<"csrf">>, Fields), Ctx),

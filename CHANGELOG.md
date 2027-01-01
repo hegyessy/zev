@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Configure URL-encoded form limits and repeatable field names through `zev_http:form/2`, the CSRF middleware or browser sessions. The defaults still reject duplicate fields.
+
 - Set `num_acceptors` and `request_timeout_ms` on a direct Cowboy listener.
   The defaults remain 10 and 5000. Code catching `{unknown_options, Keys}`
   or listener option match failures should now match

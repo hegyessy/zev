@@ -10,7 +10,7 @@ HTML character references such as `&#77;` remain literal text.
 `parse/2` selects duplicate policy and limits. Requires no server.
 """.
 -compile(warn_missing_doc).
--export([parse/1, parse/2, parse_form/1, parse_form/3]).
+-export([parse/1, parse/2, parse_form/1, parse_form/3, parse_form/4]).
 -export_type([options/0, fields/0]).
 
 -doc "Query size limits and duplicate key policy.".
@@ -64,7 +64,11 @@ parse_form(Body) when is_binary(Body) ->
     parse_form(Body, 65536, 128).
 
 -doc false.
-parse_form(Body, Bytes, Fields) -> parse_fields(Body, Bytes, Fields, form).
+parse_form(Body, Bytes, Fields) -> parse_form(Body, Bytes, Fields, #{}).
+
+%% A map selects form mode and holds the names allowed to repeat.
+-doc false.
+parse_form(Body, Bytes, Fields, Lists) -> parse_fields(Body, Bytes, Fields, Lists).
 
 parse_fields(Query, Bytes, Fields, Mode) ->
     case byte_size(Query) =< Bytes of
@@ -114,13 +118,18 @@ component(Raw) ->
         _ -> error(invalid_utf8)
     end.
 
-collect([], list, Acc) -> {ok, maps:map(fun(_, Values) -> lists:reverse(Values) end, Acc)};
+collect([], Mode, Acc) when Mode =:= list; map_size(Mode) > 0 ->
+    {ok, maps:map(fun
+        (_, Values) when is_list(Values) -> lists:reverse(Values);
+        (_, Value) -> Value
+    end, Acc)};
 collect([], _, Acc) -> {ok, Acc};
-collect([{Key, true} | Rest], Mode, Acc) when Mode =/= form ->
+collect([{Key, true} | Rest], Mode, Acc) when not is_map(Mode) ->
     collect([{Key, <<>>} | Rest], Mode, Acc);
 collect([{Key, Value} | Rest], Mode, Acc) when is_binary(Key), is_binary(Value) ->
     case {Mode, maps:is_key(Key, Acc)} of
-        {list, _} -> collect(Rest, Mode, Acc#{Key => [Value | maps:get(Key, Acc, [])]});
+        {_, _} when Mode =:= list; is_map_key(Key, Mode) ->
+            collect(Rest, Mode, Acc#{Key => [Value | maps:get(Key, Acc, [])]});
         {_, true} -> {error, duplicate_key};
         {_, false} -> collect(Rest, Mode, Acc#{Key => Value})
     end;

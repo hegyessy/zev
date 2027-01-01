@@ -14,10 +14,10 @@ application validation and authorization.
 """.
 -compile(warn_missing_doc).
 -export([response/3, text/1, text/2, json/1, json/2, html/1, html/2,
-         redirect/1, redirect/2, header/3, cookie/4, form/1, form/2, json_body/1, json_body/2,
+         redirect/1, redirect/2, header/3, cookie/4, form/1, form/2, form_parser/1, json_body/1, json_body/2,
          query/1, query/2,
          param/2, assign/3, pipeline/2, validate/1]).
--export_type([request/0, context/0, response/0, handler/0, middleware/0, response_metadata/0]).
+-export_type([request/0, context/0, response/0, handler/0, middleware/0, response_metadata/0, form_options/0]).
 
 -doc """
 Adapter-supplied request. Method/path/body/raw query are binaries; headers map
@@ -136,27 +136,46 @@ Live components use separate payload and upload decoding.
 -spec form(context()) -> {ok, #{binary() => binary()}} | {error, 400 | 413 | 415}.
 form(Ctx) -> form(Ctx, #{}).
 
+-doc "URL-encoded body limits and decoded names that can repeat.".
+-type form_options() :: #{max_bytes => non_neg_integer(), max_fields => non_neg_integer(),
+    list_fields => [binary()]}.
+-doc "Decoded fields or an HTTP error status.".
+-type form_result() :: {ok, #{binary() => binary() | [binary()]}} | {error, 400 | 413 | 415}.
+
 -doc """
 Parses a URL-encoded form as in `form/1` with nonnegative `max_bytes` (65536)
 and `max_fields` (128). Empty pairs count toward the field limit. The byte
 limit applies before checking the content type. Listener limits still apply.
-On routes using `zev_csrf`, the middleware parses forms with the default
-limits before your handler runs. Raising a handler limit cannot change that.
+Names in `list_fields` (default `[]`) yield lists in submission order, even
+for a single value. Other names must be unique. Absent names stay absent.
+On routes using `zev_csrf`, configure its `form` option before dispatch.
 Invalid options raise `{invalid_option, form, Key, Reason}`.
 """.
--spec form(context(), #{max_bytes => non_neg_integer(), max_fields => non_neg_integer()}) ->
-    {ok, #{binary() => binary()}} | {error, 400 | 413 | 415}.
+-spec form(context(), form_options()) -> form_result().
 form(Ctx, Options) ->
-    zev_options:allowed(Options, [max_bytes, max_fields], form),
+    Parse = form_parser(Options),
+    Parse(Ctx).
+
+-doc "Validates form/2 options once and returns a reusable parser for middleware.".
+-spec form_parser(form_options()) -> fun((context()) -> form_result()).
+form_parser(Options) ->
+    zev_options:allowed(Options, [max_bytes, max_fields, list_fields], form),
+    Names = maps:get(list_fields, Options, []),
+    zev_options:require(is_list(Names) andalso lists:all(fun is_binary/1, Names),
+        form, list_fields, expected_binary_list),
+    Lists = maps:from_keys(Names, true),
     Bytes = zev_options:limit(Options, max_bytes, 65536, form),
     Fields = zev_options:limit(Options, max_fields, 128, form),
+    fun(Ctx) -> parse_form(Ctx, Bytes, Fields, Lists) end.
+
+parse_form(Ctx, Bytes, Fields, Lists) ->
     #{request := #{body := Body} = Request} = Ctx,
     case byte_size(Body) > Bytes of
         true -> {error, 413};
         false ->
             case media_type(maps:get(headers, Request)) of
                 "application/x-www-form-urlencoded" ->
-                    case zev_query:parse_form(Body, Bytes, Fields) of
+                    case zev_query:parse_form(Body, Bytes, Fields, Lists) of
                         {ok, Values} -> {ok, Values};
                         {error, _} -> {error, 400}
                     end;

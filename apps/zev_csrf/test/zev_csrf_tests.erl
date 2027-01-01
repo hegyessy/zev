@@ -2,11 +2,12 @@
 -include_lib("eunit/include/eunit.hrl").
 
 with_app(Test) -> with_store(#{}, Test).
-with_store(Options, Test) ->
+with_store(Options, Test) -> with_store(Options, #{}, Test).
+with_store(Options, Csrf, Test) ->
     {ok, Pid} = zev_session_memory:start_link(Options),
     Session = zev_session:middleware(#{store => {zev_session_memory, Pid},
         namespace => <<"test">>, origin => <<"https://app.test">>, errors => json}),
-    Pipeline = fun(Handler) -> zev_http:pipeline([Session, zev_csrf:middleware(#{errors => json})], Handler) end,
+    Pipeline = fun(Handler) -> zev_http:pipeline([Session, zev_csrf:middleware(Csrf#{errors => json})], Handler) end,
     try Test(Pipeline) after gen_server:stop(Pid) end.
 request(Method, Headers, Body) ->
     #{request => #{method => Method, headers => Headers, body => Body, query_string => <<>>}, state => #{}, params => #{}}.
@@ -211,3 +212,39 @@ view_integration_test() -> with_app(fun(Pipeline) ->
     end),
     Reader(request(<<"GET">>, #{<<"cookie">> => Cookie}, <<>>))
 end).
+
+configured_form_test() ->
+    ?assertError({invalid_option, csrf, form, reserved_csrf_field},
+        zev_csrf:middleware(#{form => #{list_fields => [~"csrf"]}})),
+    ?assertError({invalid_option, form, max_fields, _},
+        zev_csrf:middleware(#{form => #{max_fields => -1}})),
+    Large = binary:copy(~"x", 66000),
+    Many = iolist_to_binary(lists:join(~"&", [[integer_to_binary(N), ~"=x"] || N <- lists:seq(1, 130)])),
+    Run = fun(Opts, BigStatus, ManyStatus) ->
+        with_store(#{}, Opts, fun(Pipeline) ->
+            {Cookie, Token} = boot(Pipeline),
+            Handler = Pipeline(fun(#{state := #{form := Form}}) ->
+                false = maps:is_key(~"csrf", Form),
+                zev_http:text(maps:get(~"tags", Form, ~"ok"))
+            end),
+            H = (headers(Cookie, Token))#{~"content-type" => ~"application/x-www-form-urlencoded"},
+            Post = fun(Headers, Body) -> Handler(request(~"POST", Headers, Body)) end,
+            ?assertMatch(#{status := BigStatus}, Post(H, <<"text=", Large/binary>>)),
+            ?assertMatch(#{status := ManyStatus}, Post(H, Many)),
+            ?assertMatch(#{status := 403}, Post(H, <<"csrf=", Token/binary>>)),
+            ?assertMatch(#{status := 403}, Post(maps:remove(~"origin", H), Many)),
+            Field = maps:remove(~"x-csrf-token", H),
+            ?assertMatch(#{status := 400},
+                Post(Field, <<"csrf=", Token/binary, "&%63srf=", Token/binary>>)),
+            case Opts of
+                #{form := _} ->
+                    #{status := 200, body := Body} = Post(Field, <<"tags=a&tags=b&csrf=", Token/binary>>),
+                    ?assertEqual(~"ab", iolist_to_binary(Body)),
+                    ?assertMatch(#{status := 400}, Post(H, <<Many/binary, "&more=y">>)),
+                    ?assertMatch(#{status := 413}, Post(H, <<"text=", Large/binary, "y">>));
+                _ -> ?assertMatch(#{status := 400}, Post(H, ~"tags=a&tags=b"))
+            end
+        end)
+    end,
+    Run(#{}, 413, 400),
+    Run(#{form => #{list_fields => [~"tags"], max_fields => 130, max_bytes => 66005}}, 200, 200).
