@@ -107,6 +107,7 @@ setup() ->
         end, fun() ->
             case ets:lookup(Table, snapshot_failure) of
                 [{snapshot_failure, true}] -> error(snapshot_failed);
+                [{snapshot_failure, capacity}] -> {error, capacity};
                 _ -> Snapshot()
             end
         end) end}
@@ -212,14 +213,16 @@ initial_failures({Port, Table}) ->
         Socket = connect(Port, ~"POST", Path, <<>>),
         try
             Reply = through_close(Socket, <<>>),
-            contains(Reply, ~"503 Service Unavailable"),
+            Status = case Value of capacity -> ~"429 Too Many Requests"; _ -> ~"503 Service Unavailable" end,
+            contains(Reply, Status),
             ?assertEqual(nomatch, binary:match(Reply, ~"event: denied"))
         after
             ets:insert(Table, {allowed, true}),
             ets:delete(Table, snapshot_failure),
             gen_tcp:close(Socket)
         end
-    end, [{~"/terminal", allowed, crash}, {~"/terminal", snapshot_failure, true}]),
+    end, [{~"/terminal", allowed, crash}, {~"/terminal", snapshot_failure, true},
+        {~"/terminal", snapshot_failure, capacity}]),
     %% An unconfigured denial retains the original initial-failure response.
     ets:insert(Table, {allowed, false}),
     Socket = connect(Port, ~"GET", ~"/events", <<>>),

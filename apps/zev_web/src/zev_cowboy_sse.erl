@@ -41,9 +41,10 @@ start(#{stream := Stream, headers := Headers}, Req0, Env) ->
                 send(Frame, fin, Req, State0),
                 {stop, Req}
             after cleanup(State0) end;
-        _ ->
+        Failure ->
             cleanup(State0),
-            {stop, cowboy_req:reply(503, Headers#{<<"cache-control">> => <<"no-store">>,
+            Status = case Failure of {error, capacity} -> 429; _ -> 503 end,
+            {stop, cowboy_req:reply(Status, Headers#{<<"cache-control">> => <<"no-store">>,
                 <<"content-type">> => <<"text/plain; charset=utf-8">>},
                 <<"Stream unavailable">>, Req0)}
     end.
@@ -79,6 +80,8 @@ snapshot(#{snapshot := Snapshot, authorize := Authorize, max_event_bytes := Limi
                 true ->
                     Result = case Snapshot() of
                         close -> close;
+                        {error, capacity} when not is_map_key(last, State) -> {error, capacity};
+                        {error, capacity} -> close;
                         Event -> try {frame, zev_sse:encode(Event, Limit)} catch _:_ -> close end
                     end,
                     %% The second check keeps back a frame read while access was

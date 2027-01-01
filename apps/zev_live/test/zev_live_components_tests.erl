@@ -427,6 +427,7 @@ handle_event(~"set", #{~"value" := Value}, {Log, _}) -> {ok, {Log, binary_to_lis
 handle_event(~"hold", _, {Log, _} = State) ->
     ets:info(Log, owner) ! {waiting, self()},
     receive resume -> {ok, State} end;
+handle_event(~"allocate", _, {Log, _}) -> {ok, {Log, lists:seq(1, 200000)}};
 handle_event(~"crash", _, _) -> exit(self(), kill);
 handle_event(~"delete", _, {Log, _}) ->
     ets:update_counter(Log, deletes, 1, {deletes, 0}),
@@ -556,3 +557,31 @@ ready(C, Check, N) ->
 down(Pid) ->
     Ref = monitor(process, Pid),
     receive {'DOWN', Ref, process, Pid, _} -> ok after 2500 -> error(component_still_running) end.
+
+capacity_race_and_content_type_test() ->
+    Previous = application:get_env(zev_live, limits),
+    application:stop(zev_live),
+    application:set_env(zev_live, limits, #{max_connections => 1, max_heap_words => 100000}),
+    try with_book(fun(E) ->
+        ?assertMatch(#{status := 415}, request(E, #{}, ~"{}")),
+        ?assertMatch(#{status := 415}, request(E, #{~"content-type" => ~"text/plain"}, ~"{}")),
+        Other = (connect([~"notes"]))#{document => ~"second"},
+        #{stream := #{snapshot := Racing}} = post(E, Other),
+        stream(E, [~"notes"], fun(C) ->
+            ?assertMatch(#{status := 429}, post(E, Other)),
+            ?assertEqual({error, capacity}, Racing()),
+            Worker = worker(C, ~"notes"),
+            Ref = monitor(process, Worker),
+            ?assertEqual(409, event(C, ~"notes", 1, ~"allocate")),
+            receive {'DOWN', Ref, process, Worker, killed} -> ok
+            after 2000 -> error(heap_limit_not_enforced) end
+        end)
+    end)
+    after
+        application:stop(zev_live),
+        case Previous of
+            undefined -> application:unset_env(zev_live, limits);
+            {ok, Old} -> application:set_env(zev_live, limits, Old)
+        end,
+        {ok, _} = application:ensure_all_started(zev_live)
+    end.
