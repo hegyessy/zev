@@ -78,6 +78,29 @@ From `tools/browser/`, run
 for the Chromium checks. Optionally append an existing directory to
 save desktop and narrow screenshots.
 
+### Share the counters with another tool
+
+Before opening the printed link, type `attach` at the dashboard terminal.
+That process now owns the node's counters. Open the link and expect
+**Unavailable** with dashes for the measurements. Type `detach` in the
+terminal to let the next poll begin a new observation. A second `detach`
+while the dashboard is observing returns `{"error":"not_owner"}`.
+Neither viewer can reset another process's observation. Closing the last
+viewer releases the dashboard's observation after three seconds without
+a new sample. The test checks eight concurrent requests against one cached
+sample, including a burst that belongs in the next interval.
+
+For a slow region, compare queue growth with completed renders. During
+the pause a rising queue and no completed render can coexist. Use
+[the standalone metrics example](../../examples/metrics/README.md)
+to distinguish slow data access from a slow subscriber without a page.
+[Phoenix LiveDashboard](https://hexdocs.pm/phoenix_live_dashboard/Phoenix.LiveDashboard.html)
+also supports searching processes, inspecting supervision trees and
+charting telemetry. This example limits inspection to the two known
+region types and numeric totals. Keep it local and out of production.
+The HTTP response test checks the field names and numeric values even
+for fields the page does not display.
+
 ### Read the dashboard
 
 | What to look for | Desktop | Narrow |
