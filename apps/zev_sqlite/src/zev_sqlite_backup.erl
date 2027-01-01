@@ -11,7 +11,7 @@ copy(Source, Directory, Schemas) ->
     read(Source, fun(Db) ->
         verify(Db, Schemas),
         create_directory(Directory),
-        case query(Db, "VACUUM INTO ?", [unicode:characters_to_binary(Partial)]) of
+        case query(Db, "VACUUM INTO ?", [unicode:characters_to_binary(filename:absname(Partial))]) of
             [] -> ok;
             _ -> fail("SQLite could not finish the copy. Choose a new destination after checking storage.")
         end
@@ -21,9 +21,7 @@ copy(Source, Directory, Schemas) ->
     io:format("Verified SQLite copy in ~ts~n", [Final]).
 
 read(Source, Fun) ->
-    Path = unicode:characters_to_list(filename:absname(Source)),
-    Uri = "file:" ++ uri_string:quote(Path, "/") ++ "?mode=ro",
-    case zev_sqlite:open(Uri) of
+    case zev_sqlite:open_readonly(Source) of
         {ok, Db} ->
             try Fun(Db) after zev_sqlite:close(Db) end;
         _ -> fail("Cannot open the SQLite source for reading.")

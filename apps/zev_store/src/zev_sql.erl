@@ -16,7 +16,9 @@ run native SQL. An adapter without SQL support returns `{error, unsupported}`.
         zev_sql:select(Tx, ~"SELECT title FROM books WHERE id = $1", [Id])
     end).
 
-Supply a single UTF-8 query without a terminating semicolon. Use `$1`,
+Supply a single UTF-8 query without a terminating semicolon. SQLite prepares
+only the first statement. The subquery wrapper does not validate arbitrary
+SQL or guarantee diagnostics for trailing text. Use `$1`,
 `$2` and so on, with one value per position. Use explicit casts where
 PostgreSQL cannot infer a parameter's type. Supply model scalar values
 or `null`. SQLite binds by name. PostgreSQL checks each parameter against
