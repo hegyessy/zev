@@ -18,7 +18,11 @@ no replication, encryption, backup or guarantee against storage loss.
 Expiry survives restart; downtime counts with a trustworthy host clock. Startup
 rejects clocks behind the persisted watermark: correct time before retrying.
 Runtime uses monotonic elapsed time and a nondecreasing watermark; forward jumps
-can expire sessions early. Startup cannot detect every downtime clock error.
+can expire sessions early. If corrected time still trails the watermark, wait
+until it catches up or retire the table and install a fresh table with a new
+name. Stop all old users and point the worker and middleware to the new table.
+This signs everyone out. Never reset metadata or reuse the old table.
+Startup cannot detect every downtime clock error.
 Restoring old storage cannot reveal later revocations: invalidate credentials
 with a fresh table/namespace.
 
@@ -49,8 +53,10 @@ preserve sessions/time metadata; no migration or live backup.
 
 Returns `ok`. Invalid settings raise `{invalid_option, session_mnesia, Key, Reason}`;
 missing directory raises `{session_store_setup, directory_required}`;
-incompatible/unavailable storage raises `session_store_setup`.
+Storage failures raise `{session_store_setup, Table, Stage}` identifying the
+failed operation without including paths or storage contents.
 """.
+-spec install(map()) -> ok.
 install(Options) ->
     #{table := Table} = config(Options),
     %% Loading applies boot-time sys.config before inspecting mnesia.dir.
@@ -64,24 +70,35 @@ install(Options) ->
         {ok, Dir} -> Dir;
         undefined -> error({session_store_setup, directory_required}, [])
     end,
-    try
-        ok = filelib:ensure_dir(filename:join(Directory, "schema.DAT")),
+    setup(Table, directory_unavailable, fun() ->
+        ok = filelib:ensure_dir(filename:join(Directory, "schema.DAT"))
+    end),
+    setup(Table, application_start_failed, fun() ->
         {ok, _} = application:ensure_all_started(zev_session_mnesia),
-        {ok, _} = application:ensure_all_started(mnesia),
+        {ok, _} = application:ensure_all_started(mnesia)
+    end),
+    setup(Table, local_disk_schema_required, fun() ->
         ok = mnesia:wait_for_tables([schema], 10000),
         true = mnesia:system_info(db_nodes) =:= [node()],
         case mnesia:table_info(schema, storage_type) of
             ram_copies -> {atomic, ok} = mnesia:change_table_copy_type(schema, node(), disc_copies);
             disc_copies -> ok
-        end,
+        end
+    end),
+    setup(Table, table_creation_failed, fun() ->
         case mnesia:create_table(Table, [{record_name, zev_session_row},
             {attributes, [key, value]}, {type, ordered_set}, {disc_copies, [node()]},
             {user_properties, [{zev_session_schema, 1}]}]) of
             {atomic, ok} -> ok;
             {aborted, {already_exists, Table}} -> ok;
             _ -> error(setup_failed)
-        end,
-        ok = ready(Table),
+        end
+    end),
+    case ready(Table) of
+        ok -> ok;
+        {error, Reason} -> error({session_store_setup, Table, Reason}, [])
+    end,
+    setup(Table, metadata_initialization_failed, fun() ->
         %% Safe to rerun installation: never reset existing sessions or time.
         {atomic, ok} = mnesia:sync_transaction(fun() ->
             case mnesia:read(Table, metadata, write) of
@@ -90,16 +107,20 @@ install(Options) ->
                     write(Table, metadata, #{count => 0, high_water => 0});
                 [_] -> ok
             end
-        end, [], 5),
-        ok = mnesia:sync_log(),
-        ok
-    catch _:_ -> error({session_store_setup, Table, check_directory_schema_and_table}, []) end.
+        end, [], 5)
+    end),
+    setup(Table, log_sync_failed, fun() -> ok = mnesia:sync_log() end).
+
+setup(Table, Stage, Run) ->
+    try Run(), ok
+    catch _:_ -> error({session_store_setup, Table, Stage}, []) end.
 
 -doc """
 Validates table/limits; returns a child specification with ID
 `{zev_session_mnesia, Table}`. Requires completed installation and Mnesia startup;
 see `install/1`.
 """.
+-spec child_spec(map()) -> supervisor:child_spec().
 child_spec(Options) ->
     #{table := Table} = config(Options),
     #{id => {?MODULE, Table}, start => {?MODULE, start_link, [Options]}}.
@@ -109,8 +130,10 @@ Starts/links the authority registered as local `Table`, using `install/1`
 options; returns the standard `gen_server:start_link` result. Missing/incompatible
 table, missing metadata or clock rollback stops startup with
 `session_store_not_ready`, `session_store_metadata_missing` or
-`session_store_clock_behind`. Does not install storage.
+`session_store_clock_behind`. When Mnesia is stopped the readiness reason is
+`mnesia_not_running`. Does not install storage.
 """.
+-spec start_link(map()) -> gen_server:start_ret().
 start_link(Options) ->
     #{table := Table} = Config = config(Options),
     %% The trusted table atom is also the local worker name. A second authority
@@ -138,6 +161,7 @@ exit/timeout returns `{error, unavailable}`. Atomic checks/expiry sampling follo
 table locking; acknowledgement follows log sync. Timeout may follow commit;
 never replay automatically.
 """.
+-spec request(gen_server:server_ref(), zev_session_store:operation()) -> zev_session_store:reply().
 request(Server, Operation) ->
     Deadline = erlang:monotonic_time(millisecond) + 5000,
     try gen_server:call(Server, {request, Deadline, Operation}, 5000)
@@ -164,6 +188,12 @@ init(#{table := Table} = Config) ->
     end.
 
 ready(Table) ->
+    case mnesia:system_info(is_running) of
+        yes -> check_table(Table);
+        _ -> {error, mnesia_not_running}
+    end.
+
+check_table(Table) ->
     try
         case mnesia:wait_for_tables([Table], 1000) of
             ok ->

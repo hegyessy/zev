@@ -38,18 +38,27 @@ startup_failures_test_() -> {timeout, 10, fun() -> with_store(#{}, fun(_) ->
     {atomic, ok} = mnesia:write_table_property(zev_session_test_rows, {zev_session_schema, 99}),
     ?assertMatch({error, {session_store_not_ready, zev_session_test_rows,
         incompatible_table_or_nonlocal_schema}}, start_unlinked(options())),
-    ?assertError({session_store_setup, zev_session_test_rows, check_directory_schema_and_table},
+    ?assertError({session_store_setup, zev_session_test_rows, incompatible_table_or_nonlocal_schema},
         zev_session_mnesia:install(options())),
     {atomic, ok} = mnesia:delete_table(zev_session_test_rows),
     ?assertMatch({error, {session_store_not_ready, zev_session_test_rows,
         table_unavailable_run_install}}, start_unlinked(options())),
-    ?assertNot(lists:member(zev_session_test_rows, mnesia:system_info(tables)))
+    ?assertNot(lists:member(zev_session_test_rows, mnesia:system_info(tables))),
+    stopped = mnesia:stop(),
+    ?assertEqual({error, {session_store_not_ready, zev_session_test_rows, mnesia_not_running}},
+        start_unlinked(options()))
 end) end}.
 
 backward_clock_startup_test() -> with_store(#{}, fun(_) ->
     gen_server:stop(zev_session_test_rows),
     mnesia:dirty_write(zev_session_test_rows, {zev_session_row, metadata,
         #{count => 0, high_water => erlang:system_time(millisecond) + 60000}}),
+    ok = zev_session_mnesia:install(options()),
+    ?assertEqual({error, {session_store_clock_behind, zev_session_test_rows}}, start_unlinked(options())),
+    Fresh = (options())#{table => fresh_test_rows},
+    ok = zev_session_mnesia:install(Fresh),
+    {ok, Worker} = zev_session_mnesia:start_link(Fresh),
+    gen_server:stop(Worker),
     ?assertEqual({error, {session_store_clock_behind, zev_session_test_rows}}, start_unlinked(options()))
 end).
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Mnesia installation errors replace `check_directory_schema_and_table` with the failing stage. Starting the store while Mnesia is stopped reports `mnesia_not_running`.
+
 - CORS policies can expose selected response headers and set a cache lifetime in seconds for successful preflights.
 
 - Configure URL-encoded form limits and repeatable field names through `zev_http:form/2`, the CSRF middleware or browser sessions. The defaults still reject duplicate fields.
