@@ -5,17 +5,31 @@ in your listener's route table, for example in `src/board_app.erl`.
 
 ```erlang
 Dispatch = cowboy_router:compile([{'_', [
-    {"/v1", zev_websocket, #{handler => board_channel}}
+    {"/v1", zev_websocket, zev_websocket:options(#{handler => board_channel})}
 ]}]).
 ```
 
 Implement both `zev_channels` and `zev_websocket` in `board_channel`.
 By default, only clients without an Origin header can connect. Add
 `origins => [~"https://board.example"]` to accept exact matches as well.
+`options/1` checks the route's options once, so a mistake stops the
+application at startup and names the option. A route mounted without it is
+checked on every upgrade instead: a mistake answers 500 and Cowboy logs the
+same `{invalid_option, websocket, Key, Reason}` error, without the request.
 Use TLS for real credentials and configure a finite transport send timeout.
 The socket process authenticates each join and rechecks view access before
 delivery and on each heartbeat. Keep these checks quick so other memberships
 on the same connection can make progress.
+
+If `authenticate/1` raises, the join returns `forbidden`. If the channel
+worker's `authorize/3` raises during the join, it reports
+`zev_channels_callback_failed` and returns `unavailable`. If the socket's
+own access check raises before delivery or on a heartbeat, the socket
+closes with code 1008. Exceptions in the socket process log
+`event => zev_websocket_callback_failed`, the
+`callback` as `{Module, Function, Arity}` and the exception `class`. The reason
+and stack trace are left out because they can hold the token or the identity,
+so catch and log the cause inside your own callback when you need it.
 
 Send JSON objects in text messages. Here is a complete exchange from
 the client's side, assuming the board accepts a refresh command.
@@ -57,12 +71,15 @@ connections after 60 seconds.
 """.
 -compile(warn_missing_doc).
 -behaviour(cowboy_websocket).
+-export([options/1]).
 -export([init/2, websocket_init/1, websocket_handle/2, websocket_info/2, terminate/3]).
+-export([format_report/1]).
 
 -doc """
 Authenticate the token supplied on each join. Return a stable identity
 for the principal. Include enough information to recheck current access
 in `authorize/3`. Avoid retaining the raw token or returning it to clients.
+An exception counts as `{error, forbidden}` and is logged without its reason.
 """.
 -callback authenticate(Token :: binary()) -> {ok, Identity :: term()} | {error, forbidden}.
 
@@ -72,8 +89,62 @@ in `authorize/3`. Avoid retaining the raw token or returning it to clients.
 -define(RESERVED_FIELDS, [id, ok, error, slot, ended, topic, seq, state,
     ~"id", ~"ok", ~"error", ~"slot", ~"ended", ~"topic", ~"seq", ~"state"]).
 
+-doc """
+Check a route's options and return them unchanged. Call it where you build the
+route table so that a mistake fails at startup.
+
+- `handler` (required): a module exporting `authenticate/1` and the
+  `zev_channels` callbacks `authorize/3`, `init/3`, `view/1` and
+  `handle_request/2`. The module must be on the code path.
+- `origins` (default `[]`): a list of binaries such as
+  `[~"https://board.example"]`. A browser's Origin header must equal one of
+  them exactly. Clients that send no Origin header always pass this check.
+
+Raises `{invalid_option, websocket, Key, Reason}` with one of these pairs. The
+error never includes the supplied value.
+
+- `options`, `expected_map`
+- `options`, `{unknown_keys, SortedKeys}`
+- `handler`, `required`
+- `handler`, `expected_channel_module`
+- `origins`, `expected_binary_list`
+""".
+-spec options(#{handler := module(), origins => [binary()]}) ->
+    #{handler := module(), origins => [binary()]}.
+options(Options) when is_map(Options) ->
+    case lists:sort(maps:keys(maps:without([handler, origins], Options))) of
+        [] -> ok;
+        Unknown -> invalid(options, {unknown_keys, Unknown})
+    end,
+    case Options of
+        #{handler := Mod} ->
+            require(is_atom(Mod) andalso channel(Mod), handler, expected_channel_module);
+        _ -> invalid(handler, required)
+    end,
+    require(binaries(maps:get(origins, Options, [])), origins, expected_binary_list),
+    Options;
+options(_) -> invalid(options, expected_map).
+
+channel(Mod) ->
+    _ = code:ensure_loaded(Mod),
+    lists:all(fun({Function, Arity}) -> erlang:function_exported(Mod, Function, Arity) end,
+        [{authenticate, 1}, {authorize, 3}, {init, 3}, {view, 1}, {handle_request, 2}]).
+
+binaries([Binary | Rest]) when is_binary(Binary) -> binaries(Rest);
+binaries([]) -> true;
+binaries(_) -> false.
+
+require(true, _, _) -> ok;
+require(false, Key, Reason) -> invalid(Key, Reason).
+
+%% error/1 records arities, never argument values, in the stack trace.
+invalid(Key, Reason) -> error({invalid_option, websocket, Key, Reason}).
+
 -doc false.
-init(Req, #{handler := Mod} = Options) ->
+%% Match nothing in the head: a failed match would put the request, with its
+%% Cookie and Authorization headers, into the exception Cowboy logs.
+init(Req, Options) ->
+    #{handler := Mod} = options(Options),
     Origin = cowboy_req:header(~"origin", Req),
     case Origin =:= undefined orelse lists:member(Origin, maps:get(origins, Options, [])) of
         true ->
@@ -172,7 +243,10 @@ authenticate(Slot, Id, Topic, Token, Frame, S = #socket{handler = Mod, attempts 
                     Params = maps:without([~"op", ~"topic", ~"token"], Frame),
                     join(Slot, Id, Identity, Topic, Params, Next);
                 _ -> refused(Slot, Id, forbidden, Next)
-            catch _:_ -> refused(Slot, Id, forbidden, Next) end
+            catch Class:_ ->
+                raised(Mod, authenticate, 1, Class),
+                refused(Slot, Id, forbidden, Next)
+            end
     end.
 
 refused(Slot, Id, forbidden, S = #socket{refused = N}) ->
@@ -292,7 +366,25 @@ reply(Slot, Id, Result, M, S) ->
     deliver(Slot, Frame, M#member{requests = Rest}, S).
 
 allowed(#member{identity = Identity, topic = Topic}, #socket{handler = Mod}) ->
-    try Mod:authorize(Identity, Topic, view) =:= true catch _:_ -> false end.
+    try Mod:authorize(Identity, Topic, view) =:= true
+    catch Class:_ ->
+        raised(Mod, authorize, 3, Class),
+        false
+    end.
+
+%% The client cannot tell a failed lookup from a refused credential, so the
+%% operator must. Log fixed fields only: the reason and stack trace can carry
+%% the token or the identity.
+raised(Mod, Function, Arity, Class) ->
+    logger:error(#{event => zev_websocket_callback_failed,
+        callback => {Mod, Function, Arity}, class => Class},
+        #{zev_component => websocket, report_cb => fun ?MODULE:format_report/1}).
+
+-doc false.
+format_report(#{callback := {Mod, Function, Arity}, class := Class}) ->
+    {"WebSocket callback ~ts:~ts/~B raised (~ts) and the client was refused. "
+     "The reason is not logged because it can hold credentials.",
+        [Mod, Function, Arity, Class]}.
 
 deliver(Slot, Frame, M, S) ->
     case allowed(M, S) of

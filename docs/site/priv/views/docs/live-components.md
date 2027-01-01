@@ -198,6 +198,8 @@ For an ordinary Erlang process that owns its own cache, try `h(zev_live_rows, re
 
 A browser can request any declared ID. For a private component use `#{module => Module, authorize => fun allowed/1}` as the value for that ID. Check current permission whenever the callback runs and again as part of the write. Losing permission clears that component. Losing the session ends access to all of them.
 
+While a stream is open, Ze’ev repeats these checks once a second, even when nothing happens. Signing out, an expired or renewed session, or a lost permission then ends access at the next check. Each check reads the session from the [session store](/docs/sessions) once, with the store’s `load` operation: one load a second for the stream and one more a second for each component on it. An idle page with one component costs 2 loads a second; with three components, 4. At the default limit of 256 streams per node, one component each, that is about 512 loads a second while every page sits idle. These checks never extend the session’s idle lifetime. The rate is fixed, so size the session store for your stream limit.
+
 One stream carries updates for the document. Each component has its own process, event order and access checks. A crash remounts just that component. A replacement that fails to mount or crashes within five seconds of the first failure stays unavailable until reload.
 
 A reconnect, including rotation after five minutes, mounts fresh state and revalidates eligible typing. Saves never replay. Keep records in storage and reread them if the reply to a save was lost. The [member editor](/docs/live-member-editor#limits) explains callback budgets, connection limits and draft recovery.

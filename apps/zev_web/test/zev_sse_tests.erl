@@ -90,7 +90,8 @@ transport_test_() ->
         ?_test(hub_restart(State)), ?_test(membership_restart(State)), ?_test(terminal_before_snapshot(State)),
         ?_test(terminal_after_snapshot(State)), ?_test(terminal_on_heartbeat(State)),
         ?_test(terminal_head(State)), ?_test(streamed_post(State)),
-        ?_test(reconnectable_errors(State)), ?_test(initial_failures(State))
+        ?_test(reconnectable_errors(State)), ?_test(initial_failures(State)),
+        ?_test(unchanged_snapshot_authorizes_once(State))
     ] end}.
 setup() ->
     {ok, _} = application:ensure_all_started(zev_web),
@@ -118,6 +119,16 @@ setup() ->
             end,
             Snapshot()
         end) end},
+        {get, ~"/counted", fun(_) ->
+            %% Each snapshot records how many checks this stream had made by then.
+            Checks = atomics:new(1, []),
+            zev_sse:response([counted], fun() ->
+                [{_, Value}] = ets:lookup(Table, counted_value),
+                N = ets:update_counter(Table, counted, 1, {counted, 0}),
+                ets:insert(Table, {{counted, N}, atomics:get(Checks, 1), Value}),
+                #{id => Value, event => ~"card", data => Value}
+            end, #{heartbeat_ms => 50, authorize => fun() -> atomics:add(Checks, 1, 1), true end})
+        end},
         {get, ~"/denied", fun(_) -> terminal(fun() -> false end,
             fun() -> error(private_snapshot_must_not_run) end) end},
         {get, ~"/denied-after-render", fun(_) ->
@@ -252,6 +263,42 @@ initial_failures({Port, Table}) ->
     Socket = connect(Port, ~"GET", ~"/events", <<>>),
     try contains(through_close(Socket, <<>>), ~"503 Service Unavailable")
     after ets:insert(Table, {allowed, true}), gen_tcp:close(Socket) end.
+
+%% The second check protects a frame about to be sent. A snapshot equal to
+%% the frame the client already holds is not sent, so it is checked once.
+%% Compare check counts between snapshots, never elapsed time.
+unchanged_snapshot_authorizes_once({Port, Table}) ->
+    ets:insert(Table, {counted_value, ~"first"}),
+    Socket = connect(Port, ~"GET", ~"/counted", <<>>),
+    try
+        until(Socket, ~"data: first"),
+        wait_counted(Table, 3, 400),
+        ets:insert(Table, {counted_value, ~"second"}),
+        ok = zev_events:publish(counted),
+        until(Socket, ~"data: second"),
+        wait_counted(Table, ets:lookup_element(Table, counted, 2) + 2, 400)
+    after gen_tcp:close(Socket) end,
+    wait_gone(counted, 100),
+    Snapshots = [{Checks, Value} || [_, Checks, Value] <-
+        lists:sort(ets:match(Table, {{counted, '$0'}, '$1', '$2'}))],
+    Sent = checks_between(Snapshots, none),
+    %% The initial frame and the change were sent; the heartbeats between were not.
+    ?assertEqual(2, length([sent || true <- Sent])),
+    ?assert(length([unchanged || false <- Sent]) >= 3).
+
+%% One check before each snapshot, and one more after it only if it was sent.
+checks_between([{Checks, Value}, {Next, _} = Following | Rest], Previous) ->
+    Sent = Value =/= Previous,
+    ?assertEqual(case Sent of true -> 2; false -> 1 end, Next - Checks),
+    [Sent | checks_between([Following | Rest], Value)];
+checks_between(_, _) -> [].
+
+wait_counted(_, _, 0) -> error(missing_snapshots);
+wait_counted(Table, N, Tries) ->
+    case ets:lookup_element(Table, counted, 2) >= N of
+        true -> ok;
+        false -> timer:sleep(10), wait_counted(Table, N, Tries - 1)
+    end.
 
 through_close(Socket, Acc) ->
     case gen_tcp:recv(Socket, 0, 2000) of

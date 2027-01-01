@@ -247,6 +247,9 @@ A reconnect, including normal rotation after five minutes, remounts all
 active components. Submissions are never replayed.
 Before and after callbacks and once a second while idle, the worker checks
 the session and current component access. Idle checks do not refresh expiry.
+The stream checks the session once a second as well. Each check is one
+session-store load, so an idle stream costs one load a second plus one for
+each component: about 512 a second at 256 connections with one component each.
 Expiry, logout, renewal, a session change or store failure ends the session's
 stream. Sent HTML cannot be recalled. An offline client learns of access
 loss on reconnect.
@@ -538,7 +541,7 @@ connect(Selected, Document, Binding, Ctx, Token) ->
             end
     end.
 
-connect_stream(Document, Binding, #{authorize := Guard} = Args, Ranges) ->
+connect_stream(Document, Binding, Args, Ranges) ->
     Id = binary:encode_hex(crypto:strong_rand_bytes(32)),
     Topic = {zev_live, Id},
     First = atomics:new(1, []),
@@ -554,7 +557,11 @@ connect_stream(Document, Binding, #{authorize := Guard} = Args, Ranges) ->
             {error, _} -> error(live_unavailable, [])
         end
     end,
-    zev_sse:response([Topic], Snapshot, #{authorize => Guard, unauthorized => ended(),
+    %% No `authorize` here. The session middleware this response returns through
+    %% binds every stream of an existing session to that session's version, and
+    %% connect/5 refuses a session that is not stored yet. Passing the same guard
+    %% again would load the session twice for each check of an idle stream.
+    zev_sse:response([Topic], Snapshot, #{unauthorized => ended(),
         heartbeat_ms => 1000, work_timeout_ms => maps:get(callback_timeout_ms, Limits) + 1500,
         max_event_bytes => maps:get(frame_bytes, Limits)}).
 

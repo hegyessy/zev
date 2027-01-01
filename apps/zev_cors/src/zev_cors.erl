@@ -97,8 +97,14 @@ preflight(Request, Methods, Headers) ->
     end.
 requested_headers(<<>>) -> [];
 requested_headers(Value) ->
-    Names = [string:lowercase(string:trim(N)) || N <- binary:split(Value, <<",">>, [global])],
+    Names = [requested_name(N) || N <- binary:split(Value, <<",">>, [global])],
     case lists:all(fun header_name/1, Names) of true -> Names; false -> invalid end.
+%% Header bytes need not be valid UTF-8, which `string` requires of a binary.
+%% Names are ASCII tokens: fold case per byte; `header_name/1` refuses the rest.
+requested_name(Value) ->
+    << <<(ascii_lowercase(C))>> || C <- string:trim(binary_to_list(Value), both, " \t") >>.
+ascii_lowercase(C) when C >= $A, C =< $Z -> C + 32;
+ascii_lowercase(C) -> C.
 method(Value) when is_binary(Value) -> re:run(Value, ~B/^[A-Z]+\z/, [{capture, none}]) =:= match;
 method(_) -> false.
 header_name(Value) when is_binary(Value) ->

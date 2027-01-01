@@ -105,10 +105,9 @@ applications(Root, App, Packages, Plan) ->
 sessions(Root, App, Plan) ->
     Path = "src/" ++ App ++ ".erl",
     Source = read(Root, Path, Plan),
-    Forms = module_forms(Source, Path),
     Setting = "sessions => #{store => memory, origin => development}",
-    New = case [F || F = {function, _, config, 0, _} <- Forms] of
-        [{function, _, config, 0, [{clause, _, [], [], Body}]}] ->
+    New = case config(Source, Path) of
+        {function, _, config, 0, [{clause, _, [], [], Body}]} ->
             case lists:last(Body) of
                 {map, Anno, Fields} ->
                     Keys = [map_key(F, Path) || F <- Fields],
@@ -120,7 +119,7 @@ sessions(Root, App, Plan) ->
                     end;
                 _ -> fail("Cannot safely add sessions. config/0 must end in a literal map; retain custom configuration and add sessions manually.")
             end;
-        [] -> add_config(Source, Setting, Path);
+        missing -> add_config(Source, Setting, Path);
         _ -> fail("Cannot safely add sessions to config/0 with multiple clauses. Add sessions manually.")
     end,
     put(Root, Path, New, Plan).
@@ -129,9 +128,8 @@ sessions(Root, App, Plan) ->
 live(Root, App, Plan, Template) ->
     Path = "src/" ++ App ++ ".erl",
     Source = read(Root, Path, Plan),
-    Forms = module_forms(Source, Path),
-    Map = case [F || F = {function, _, config, 0, _} <- Forms] of
-        [{function, _, config, 0, [{clause, _, [], [], Body}]}] -> lists:last(Body);
+    Map = case config(Source, Path) of
+        {function, _, config, 0, [{clause, _, [], [], Body}]} -> lists:last(Body);
         _ -> fail("Cannot inspect config/0 for live setup. Configure sessions and static.include manually; use --manual-setup for generation.")
     end,
     New = case Map of
@@ -195,7 +193,10 @@ map_key({map_field_assoc, _, {atom, _, Key}, _}, _) -> Key;
 map_key(_, Path) -> unsafe(Path).
 
 add_config(Source, Setting, Path) ->
-    Imports = [Functions || {attribute, _, import, {_, Functions}} <- module_forms(Source, Path)],
+    Imports = case zev_cli_scaffold:module_attributes(import, app_module(Source, Path)) of
+        {ok, Values} -> [Functions || {_, Functions} <- Values];
+        unread -> unsafe(Path)
+    end,
     require(not lists:any(fun(Functions) -> lists:member({config, 0}, Functions) end, Imports),
         "Cannot add a local config/0 because it is imported. Preserve the import and configure sessions manually; resource generation can use --manual-setup."),
     Scanned = scan_forms(Source, Path),
@@ -244,9 +245,24 @@ optional_property(Key, Nodes, Path) ->
 terms(Source, Path) ->
     [case erl_parse:parse_exprs(Tokens) of {ok, [Expr]} -> Expr; _ -> unsafe(Path) end ||
         Tokens <- scan_forms(Source, Path)].
-module_forms(Source, Path) ->
-    [case erl_parse:parse_form(Tokens) of {ok, Form} -> Form; _ -> unsafe(Path) end ||
-        Tokens <- scan_forms(Source, Path)].
+
+%% Only config/0 has to be read as written. The rest of the application
+%% module may use macros and conditional compilation.
+app_module(Source, Path) ->
+    case zev_cli_scaffold:scan_module(unicode:characters_to_list(Source)) of
+        {ok, _, Module} -> Module;
+        error -> unsafe(Path)
+    end.
+config(Source, Path) ->
+    case zev_cli_scaffold:module_function(config, 0, app_module(Source, Path)) of
+        {ok, Function} -> Function;
+        missing -> missing;
+        {error, Why} ->
+            fail(["Cannot safely edit ", Path, ": ", Why, ". Generators read config/0 exactly as written: "
+                "they do not expand macros or choose between -ifdef branches. Define config/0 once, without "
+                "macros and outside -ifdef, or configure optional packages manually; no files were changed."])
+    end.
+
 scan_forms(Source, Path) ->
     case erl_scan:string(unicode:characters_to_list(Source), {1, 1}, [text]) of
         {ok, Tokens, _} -> split_forms(Tokens, [], [], Path);
@@ -308,12 +324,11 @@ fail(Message) -> throw({cli_error, Message}).
 collection(Root, App, Alias, Settings, Plan) ->
     Path = "src/" ++ App ++ ".erl",
     Source = read(Root, Path, Plan),
-    Forms = module_forms(Source, Path),
     require(Alias =/= mustache, "The mustache renderer alias is reserved. Choose another collection NAME."),
     Setting = ["content => #{", atom_to_list(Alias), " => ", format(Settings), "}"],
-    New = case [F || F = {function, _, config, 0, _} <- Forms] of
-        [] -> add_config(Source, Setting, Path);
-        [{function, _, config, 0, [{clause, _, [], [], Body}]}] ->
+    New = case config(Source, Path) of
+        missing -> add_config(Source, Setting, Path);
+        {function, _, config, 0, [{clause, _, [], [], Body}]} ->
             case lists:last(Body) of
                 {map, Anno, Fields} ->
                     Keys = [map_key(F, Path) || F <- Fields],

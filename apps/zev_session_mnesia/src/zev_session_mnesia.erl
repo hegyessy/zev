@@ -311,8 +311,13 @@ operate({revoke, Key}, State) ->
         {not_found, Next} -> {{error, conflict}, Next}
     end;
 operate({touch, Key, Version}, State) ->
-    change(Key, Version, State, fun(Row, S) ->
-        insert(Key, zev_session_record:touch(Row, maps:get(now, S), S), remove(Key, Row, S)) end);
+    case live(Key, State) of
+        {ok, #{version := Version} = Row, Next} ->
+            insert(Key, zev_session_record:touch(Row, maps:get(now, Next), Next), remove(Key, Row, Next));
+        %% The save that moved the version already extended this live session.
+        {ok, Row, Next} -> {{ok, zev_session_record:snapshot(Row)}, Next};
+        {not_found, Next} -> {{error, conflict}, Next}
+    end;
 operate({save, Key, Version, Data}, State) ->
     case zev_session_record:valid_data(Data, State) of
         ok -> change(Key, Version, State, fun(Row, S) ->

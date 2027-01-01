@@ -24,15 +24,17 @@ temporary(Backend, Models, Test) -> zev_store:temporary(Backend, Models, Test).
 boundary(Db) ->
     Rules = #{library_member => #{name => ~"Ada"}},
     [?assertError(invalid_scope, zev_store:scope(Db, Bad))
-        || Bad <- [#{unknown => #{name => ~"Ada"}}, #{library_book => #{}},
+        || Bad <- [#{library_book => #{}},
                    #{library_book => #{missing => true}}, #{library_member => #{name => null}},
                    #{library_book => #{available => 1}}, #{library_loan => #{member_id => 0}},
                    #{library_loan => {through, member}}, #{library_member => {through, loans}},
                    Rules#{library_loan => {through, missing}}]],
     S = zev_store:scope(Db, Rules),
     ?assertError(invalid_scope, zev_store:scope(S, Rules)),
-    ?assertEqual({error, forbidden}, zev_store:all(S, library_loan)),
-    ?assertEqual({error, forbidden}, zev_store:create(S, library_book, #{title => ~"Emma"})),
+    ?assertError({unknown_model, unknown}, zev_store:scope(Db, Rules#{unknown => #{name => ~"Ada"}})),
+    %% A model without a rule is as absent as one the store never declared.
+    ?assertError({unknown_model, library_loan}, zev_store:all(S, library_loan)),
+    ?assertError({unknown_model, library_book}, zev_store:create(S, library_book, #{title => ~"Emma"})),
     [?assertEqual({error, invalid_query}, zev_store:all(S, library_member, Query))
         || Query <- [#{include => [loans]}, #{where => [{loans, none, []}]}]],
     [?assertEqual({error, unsupported}, Admin(S)) || Admin <-

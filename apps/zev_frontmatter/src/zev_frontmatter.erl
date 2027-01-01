@@ -7,22 +7,41 @@ Separates leading YAML front matter from source as `{Metadata, Body}`.
 of Markdown, HTTP, and stores. Keys remain binaries without creating atoms.
 Recognition requires `---` as the complete first line after removing an optional
 initial UTF-8 BOM.
+
+Unsupported YAML: anchors (`&name`), aliases (`*name`), merge keys (`<<`), and
+tab indentation. `parse/1` rejects each with the source line instead of loading
+different data.
 """.
 -compile(warn_missing_doc).
 -export([parse/1, parse/2]).
 
 -doc """
 Parses with bundled YAML decoding. Supports binary-keyed mappings, nested
-maps/lists, text, booleans, integers, floats, and `null`; empty YAML yields `#{}`.
-Dates remain text. Rejects non-mapping roots, non-text/duplicate keys, unsupported
-values, nesting beyond 16 levels, and configured yamerl node extensions.
+maps/lists in block or flow style, text, booleans, integers, floats, and `null`;
+empty YAML yields `#{}`. Dates remain text. Rejects non-mapping roots,
+non-text/duplicate keys, unsupported values, nesting beyond 16 levels, and
+configured yamerl node extensions.
+
+Unsupported, rejected with `{unsupported_frontmatter_yaml, Feature, SourceLine}`:
+
+- `anchor`: `&name` before a value. Repeat the value where it is needed.
+- `alias`: `*name` as a value, including unquoted text that starts with `*`.
+- `merge_key`: an unquoted `<<` key. A quoted `"<<"` key is an ordinary key.
+- `tab_indentation`: a tab in the whitespace that starts a line, before a key,
+  list item, or value. Indent with spaces, comment lines included.
+
+Quote text that starts with `&` or `*`. Those characters later in a value are
+ordinary text, as are tabs and all of these shapes inside quoted text, block
+text (`|`, `>`), and comments.
 
 Decoder exceptions raise `{frontmatter_decode_failed, {Class, Reason}}`.
 Inner reasons include `frontmatter_expected_mapping`,
 `frontmatter_expected_text_key`, `frontmatter_depth_limit`,
-`{duplicate_frontmatter_key, Key, SourceLine}`, and
-`{invalid_yaml, SourceLine, Column, MessageBinary}`. Lines include the opening
-delimiter. Delimiter/resource limits: `parse/2`.
+`{duplicate_frontmatter_key, Key, SourceLine}`,
+`{unsupported_frontmatter_yaml, Feature, SourceLine}`, and
+`{invalid_yaml, SourceLine, Column, MessageBinary}`. Source lines count from the
+start of the source: the opening delimiter is line 1. Delimiter/resource limits:
+`parse/2`.
 """.
 -spec parse(binary()) -> {map(), binary()}.
 parse(Source) -> parse(Source, fun zev_frontmatter_yaml:decode/1).

@@ -141,6 +141,37 @@ late_response(Action, Transition) -> with_store(fun(Pid) ->
     after 1000 -> error(timeout) end
 end).
 
+%% A save overlaps a request that only reads. An ordinary response survives;
+%% a stream does not, because its guard is bound to the version it read.
+read_overlapped_by_save_test_() ->
+    [?_test(read_overlapped_by_save(Kind)) || Kind <- [text, ensure, stream]].
+read_overlapped_by_save(Kind) -> with_store(fun(Pid) ->
+    Cookie = cookie(run(Pid, <<>>, set())),
+    Parent = self(),
+    Slow = spawn(fun() -> Parent ! {self(), run(Pid, Cookie, fun(_) ->
+        Parent ! ready, receive finish -> ok end,
+        case Kind of
+            text -> zev_http:text(~"mine");
+            ensure -> zev_session:ensure(zev_http:text(~"mine"));
+            stream -> zev_sse:response([private], fun() -> close end)
+        end end)} end),
+    receive ready -> ok after 1000 -> error(timeout) end,
+    run(Pid, Cookie, fun(_) -> zev_session:put(color, red, zev_http:text(~"saved")) end),
+    Rows = maps:get(rows, sys:get_state(Pid)),
+    Slow ! finish,
+    Response = receive {Slow, Reply} -> Reply after 1000 -> error(timeout) end,
+    case Kind of
+        stream ->
+            ?assertMatch(#{status := 409}, Response),
+            ?assertNot(maps:is_key(stream, Response));
+        _ -> ?assertMatch(#{status := 200, body := ~"mine"}, Response)
+    end,
+    ?assertMatch(#{headers := #{~"cache-control" := ~"no-store"}}, Response),
+    ?assertNot(maps:is_key(cookies, Response)),
+    %% The reader neither extended nor replaced what the save stored.
+    ?assertEqual(Rows, maps:get(rows, sys:get_state(Pid)))
+end).
+
 intentional_error_commits_but_exception_discards_test() -> with_store(fun(Pid) ->
     Cookie = cookie(run(Pid, <<>>, set())),
     run(Pid, Cookie, fun(_) -> zev_session:put(color, red, zev_http:text(422, <<"invalid">>)) end),

@@ -42,7 +42,7 @@ To move the entire journal, stop the server with `q().`. Change `content.posts.p
 
 The shorthand uses Markdown with raw HTML escaped. Layouts and stylesheets are developer-owned application code. Only adjacent PNG, JPEG, GIF, WebP, AVIF, ICO and CSS files are served, within a default 16 MiB asset budget. Hidden files, symlinks, deeper asset folders and other formats are excluded; a stylesheet referenced in metadata must exist beside its article.
 
-Duplicate slugs, unknown layouts and malformed metadata fail preparation, including metadata on drafts. Leap seconds and unknown timezone `-00:00` are unsupported. Existing `date` sorting remains text sorting; use `published_at` for chronological order.
+Duplicate slugs, unknown layouts and malformed metadata fail preparation, including metadata on drafts. Front matter accepts text, numbers, `true`/`false`, lists and nested maps. YAML anchors (`&name`), aliases (`*name`), merge keys (`<<`) and tab indentation are unsupported: preparation fails with the file and line instead of publishing different values. Repeat the value where you need it, indent with spaces, and quote text that starts with `&` or `*`. Leap seconds and unknown timezone `-00:00` are unsupported. Existing `date` sorting remains text sorting; use `published_at` for chronological order.
 
 Development reload replaces the collection atomically. A failed reload keeps the previous snapshot; an initial loading failure prevents startup. Packaged releases contain the content present at build time. Feeds, tag pages and text search are not generated.
 

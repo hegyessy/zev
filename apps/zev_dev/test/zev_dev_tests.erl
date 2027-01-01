@@ -255,6 +255,194 @@ tailwind_snapshot_publication() ->
         application:unset_env(zev_dev, fixture_directory),
         code:del_path(Ebin), file:del_dir_r(Temp)
     end.
+%% A watched path can be impossible to read for a moment: an editor swapping a
+%% file in, a half-saved tailwind.config. The tests below make the snapshot fail
+%% at each place the watcher takes one. The watcher must stay up, keep the
+%% running app as it was, and apply the change once the files read again.
+%%
+%% They do not use `chmod 000`: root reads such a file anyway. A regular file
+%% where the `priv` directory belongs fails for every user, because the
+%% application's resource directories below it can no longer be inspected.
+unreadable_file_when_compile_finishes_test_() ->
+    {timeout, 60, fun() -> watched_fixture(fun unreadable_file_when_compile_finishes/2) end}.
+
+unreadable_file_when_compile_finishes(Root, Temp) ->
+    Source = filename:join(Root, "src/zev_dev_probe.erl"),
+    Staged = filename:join(Temp, "staged/zev_dev_probe.erl"),
+    Rebar = filename:join(Temp, "bin/rebar3"),
+    Broken = filename:join(Temp, "broken"),
+    Probe = fun(Version) -> io_lib:format(
+        "-module(zev_dev_probe).~n-export([version/0]).~nversion() -> ~p.~n", [Version]) end,
+    [ok = filelib:ensure_dir(P) || P <- [Staged, Rebar]],
+    ok = file:write_file(Source, Probe(1)),
+    {ok, zev_dev_probe} = compile:file(Source, [{outdir, filename:join(Root, "ebin")}]),
+    ok = file:write_file(Staged, Probe(2)),
+    {ok, zev_dev_probe} = compile:file(Staged, [{outdir, filename:dirname(Staged)}]),
+    %% Stands in for `rebar3 do clean --apps APP, compile`, which the watcher runs
+    %% in the project root. Every build succeeds. The first one also ends with a
+    %% watched path that cannot be read.
+    ok = file:write_file(Rebar, ~"""
+        #!/bin/sh
+        cp ../staged/zev_dev_probe.beam ebin/zev_dev_probe.beam || exit 1
+        if [ ! -e ../broken ]; then
+            mv priv ../priv && : > priv && : > ../broken || exit 1
+        fi
+        """),
+    ok = file:change_mode(Rebar, 8#755),
+    Path = os:getenv("PATH"),
+    true = os:putenv("PATH", filename:dirname(Rebar) ++ ":" ++ Path),
+    try
+        {ok, Watcher} = zev_dev:start(zev_dev_fixture, Root, #{browser_reload => false}),
+        ?assertEqual(1, zev_dev_probe:version()),
+        ok = file:write_file(Source, Probe(2)),
+        await_file(Broken, 800),
+        await_status(compile_error, 800),
+        ?assertEqual(Watcher, watcher()),
+        %% The new build is on disk, but nothing was applied while unverified.
+        ?assertEqual(1, zev_dev_probe:version()),
+        %% Readable again, with exactly the contents the build was started from.
+        ok = file:delete(filename:join(Root, "priv")),
+        ok = file:rename(filename:join(Temp, "priv"), filename:join(Root, "priv")),
+        await(fun() -> zev_dev_probe:version() =:= 2 end, 800),
+        await_status(ready, 800),
+        ?assertEqual(Watcher, watcher())
+    after
+        os:putenv("PATH", Path),
+        code:purge(zev_dev_probe), code:delete(zev_dev_probe), code:purge(zev_dev_probe)
+    end.
+
+invalid_tailwind_config_when_tailwind_finishes_test_() ->
+    case code:ensure_loaded(zev_tailwind) of
+        {module, zev_tailwind} ->
+            {timeout, 60, fun() -> watched_fixture(fun invalid_tailwind_config_when_tailwind_finishes/2) end};
+        _ -> []
+    end.
+
+invalid_tailwind_config_when_tailwind_finishes(Root, _) ->
+    Input = filename:join(Root, "assets/tailwind.css"),
+    Output = filename:join(Root, "priv/static/built/tailwind.css"),
+    ConfigFile = filename:join(Root, "tailwind.config"),
+    Exe = filename:join([Root, "_build", "tailwind", "4.3.3", zev_tailwind:platform()]),
+    Started = filename:join(Root, "_build/tailwind/started"),
+    Continue = filename:join(Root, "_build/tailwind/continue"),
+    %% Stands in for the compiler: `--input FILE --output FILE --minify`. It copies
+    %% the input, and holds a "paused" build open until the test lets it finish.
+    Script = ~"""
+        #!/bin/sh
+        value=$(cat "$2")
+        if [ "$value" = paused ]; then
+            touch _build/tailwind/started
+            while [ ! -f _build/tailwind/continue ]; do sleep 0.1; done
+        fi
+        printf '%s' "$value" > "$4"
+        """,
+    [ok = filelib:ensure_dir(P) || P <- [Input, Exe]],
+    ok = file:write_file(Input, ~"before"),
+    ok = file:write_file(Exe, Script), ok = file:change_mode(Exe, 8#755),
+    Config = io_lib:format("~tp.~n", [#{version => "4.3.3", input => "assets/tailwind.css",
+        output => "priv/static/built/tailwind.css", checksums =>
+            #{zev_tailwind:platform() => binary:encode_hex(crypto:hash(sha256, Script), lowercase)}}]),
+    ok = file:write_file(ConfigFile, Config),
+    ok = zev_tailwind:build(Root),
+    {ok, Watcher} = zev_dev:start(zev_dev_fixture, Root, #{browser_reload => false}),
+    Version = zev_resources:version(zev_dev_fixture),
+    ok = file:write_file(Input, ~"paused"),
+    await_file(Started, 800),
+    %% A half-written save lands while the compiler runs, which then succeeds.
+    ok = file:write_file(ConfigFile, ~"#{version => "),
+    ok = file:write_file(Continue, <<>>),
+    await_status(compile_error, 800),
+    ?assertEqual(Watcher, watcher()),
+    ?assertEqual({ok, ~"before"}, file:read_file(Output)),
+    ?assertEqual(Version, zev_resources:version(zev_dev_fixture)),
+    ?assertEqual([], filelib:wildcard(filename:join(Root, "_build/tailwind/css-*.css"))),
+    %% The developer finishes the save; the build is repeated and published.
+    ok = file:write_file(ConfigFile, Config),
+    await_version(Version, 800),
+    await_status(ready, 800),
+    ?assertEqual({ok, ~"paused"}, file:read_file(Output)),
+    ?assertEqual(Watcher, watcher()).
+
+%% Nothing can be compared until a first snapshot succeeds, so a watcher that
+%% starts (or is restarted) at a bad moment waits for one instead of failing.
+unreadable_file_at_start_test_() ->
+    {timeout, 60, fun() -> watched_fixture(fun unreadable_file_at_start/2) end}.
+
+unreadable_file_at_start(Root, Temp) ->
+    Priv = filename:join(Root, "priv"),
+    Template = filename:join(Root, "priv/views/home.mustache"),
+    ok = file:write_file(Template, ~"before"),
+    ok = file:rename(Priv, filename:join(Temp, "priv")),
+    ok = file:write_file(Priv, <<>>),
+    {ok, Watcher} = zev_dev:start(zev_dev_fixture, Root, #{browser_reload => false}),
+    ?assertMatch(#{result := ready}, zev_dev:status(zev_dev_fixture)),
+    ok = file:delete(Priv),
+    ok = file:rename(filename:join(Temp, "priv"), Priv),
+    await(fun() -> is_map(maps:get(seen, sys:get_state(Watcher))) end, 800),
+    Version = zev_resources:version(zev_dev_fixture),
+    ok = file:write_file(Template, ~"after"),
+    await_version(Version, 800),
+    ?assertMatch(#{result := ready}, zev_dev:status(zev_dev_fixture)),
+    ?assertEqual(Watcher, watcher()).
+
+%% OTP's default restart intensity stops the supervisor, and with it every
+%% watcher, at the second failure within five seconds.
+watcher_restarts_test_() ->
+    {timeout, 60, fun() -> watched_fixture(fun watcher_restarts/2) end}.
+
+watcher_restarts(Root, _) ->
+    {ok, First} = zev_dev:start(zev_dev_fixture, Root, #{browser_reload => false}),
+    Supervisor = whereis(zev_dev_sup),
+    Restart = fun(Pid) ->
+        exit(Pid, kill),
+        await(fun() -> is_pid(watcher()) andalso watcher() =/= Pid end, 800),
+        watcher()
+    end,
+    Third = Restart(Restart(First)),
+    ?assertEqual(Supervisor, whereis(zev_dev_sup)),
+    ?assert(is_process_alive(Third)),
+    ?assertMatch(#{result := ready}, zev_dev:status(zev_dev_fixture)).
+
+%% Runs `Fun(Root, Temp)` with the fixture application started from an empty
+%% project in `Root`; `Temp` is its unwatched parent. `Fun` starts the watcher.
+watched_fixture(Fun) ->
+    Temp = filename:join(os:getenv("TMPDIR", "/tmp"),
+        "zev-watch-" ++ integer_to_list(erlang:unique_integer([positive]))),
+    Root = filename:join(Temp, "zev_dev_fixture"),
+    Ebin = filename:join(Root, "ebin"),
+    [ok = filelib:ensure_dir(filename:join([Root, Dir, "unused"])) ||
+        Dir <- ["ebin", "src", "priv/views", "priv/static", "priv/public"]],
+    true = code:add_patha(Ebin),
+    ok = application:load({application, zev_dev_fixture, [{vsn, "test"},
+        {modules, [zev_dev_fixture]}, {applications, [kernel, stdlib, zev]},
+        {mod, {zev_application, zev_dev_fixture}}]}),
+    application:set_env(zev_dev, fixture_directory, {Root, list}),
+    try
+        {ok, _} = application:ensure_all_started(zev_dev_fixture),
+        Fun(Root, Temp)
+    after
+        %% A failing test may already have lost the watcher or its supervisor.
+        try zev_dev:stop(zev_dev_fixture) catch _:_ -> ok end,
+        application:stop(zev_dev_fixture), application:unload(zev_dev_fixture),
+        application:unset_env(zev_dev, fixture_directory),
+        code:del_path(Ebin), file:del_dir_r(Temp)
+    end.
+
+watcher() ->
+    {zev_dev_fixture, Pid, _, _} =
+        lists:keyfind(zev_dev_fixture, 1, supervisor:which_children(zev_dev_sup)),
+    Pid.
+
+await_status(Result, Tries) ->
+    await(fun() -> maps:get(result, zev_dev:status(zev_dev_fixture)) =:= Result end, Tries).
+
+await(_, 0) -> error(await_timeout);
+await(Condition, Tries) ->
+    case Condition() of
+        true -> ok;
+        false -> timer:sleep(25), await(Condition, Tries - 1)
+    end.
+
 await_file(_, 0) -> error(compiler_start_timeout);
 await_file(Path, Tries) ->
     case filelib:is_regular(Path) of

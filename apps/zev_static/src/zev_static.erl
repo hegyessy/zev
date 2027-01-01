@@ -6,9 +6,10 @@ function, without server or OTP application lifecycle.
 
 Pages become directory `index.html` files; assets retain paths. Rewrites local
 HTML links to a public prefix and validates destinations/anchors before replacing
-an export. Only listed inputs render. Writes `.nojekyll` and `zev-static.json`,
-recording source paths, public URLs, and relative files. Inspect with `manifest/1`;
-check links with `validate/1`.
+an export. Assets named `.html` or `.htm` are rewritten and checked like pages;
+other assets are written as rendered. Only listed inputs render. Writes
+`.nojekyll` and `zev-static.json`, recording source paths, public URLs, and
+relative files. Inspect with `manifest/1`; check links with `validate/1`.
 """.
 -compile(warn_missing_doc).
 -include_lib("kernel/include/file.hrl").
@@ -42,11 +43,26 @@ changes URLs without changing files. Manifest fields: `format => ~"zev-static-v1
 `prefix`, `pages`, `assets`; entries contain binary `source`, `url`, `file`.
 
 Calls `Render(SourcePath)` for every entry. Local HTML links must target listed
-entries; queries/fragments survive, external URLs remain unchanged. Rewrites and
-inspects `href`, `src`, `poster`, `action`. CSS `url(...)` destinations are checked
+entries; queries/fragments survive, external URLs remain unchanged. A link that
+names a scheme or starts with `//` is external and is never parsed, so an address
+browsers accept, such as a Google Fonts URL containing `|`, passes through as
+written. Every other link is local: bytes a URI cannot contain, such as a space
+or a non-ASCII letter, are percent-encoded before lookup, and a link that still
+cannot be read raises `{unsupported_export_link, Source, Link}`. Rewrites and
+inspects `href`, `src`, `poster`, `action` in pages and in assets named `.html`
+or `.htm`, such as `{asset, ~"/404.html"}`. CSS `url(...)` destinations are checked
 but not rewritten. Base/style elements and `srcset`/`style` attributes raise
 `{unsupported_export_element, Tag}` or `{unsupported_export_attribute, Name}`
-during validation.
+during validation. An HTML asset, such as a self-contained error page, may use a
+`style` element or attribute: it is written as rendered, and `url(...)` inside it
+is neither rewritten nor checked.
+
+Two entries whose paths differ only in letter case, such as `/About` and
+`/about`, raise `{export_path_case_collision, First, Second}` on every operating
+system: many hosts and filesystems would store them as one file. A comment,
+inline script, or tag too large to scan (about 10 MB) raises
+`{export_scan_limit, Source, Reason}`, where `Reason` is the `re:run/3` error,
+instead of leaving the links after it unchecked.
 
 Existing output must be a directory with a readable manifest of the expected
 format. Sibling staging preserves previous output on rendering/validation failure.
@@ -54,8 +70,10 @@ Publication moves it aside, then replaces it; replacement failure attempts
 restoration and reports the backup path. Requires a trusted writable filesystem.
 
 Errors: `{invalid_export_path, Path}`, `{reserved_export_path, Path}`,
-`duplicate_export_destination`, `{invalid_path_prefix, Prefix}`,
-`{unexported_link, Source, Link}`, `{not_an_export_directory, AbsolutePath}`,
+`duplicate_export_destination`, `{export_path_case_collision, First, Second}`,
+`{invalid_path_prefix, Prefix}`, `{unexported_link, Source, Link}`,
+`{unsupported_export_link, Source, Link}`, `{export_scan_limit, Source, Reason}`,
+`{not_an_export_directory, AbsolutePath}`,
 `{cannot_replace_export, RenameResult}`,
 `{cannot_publish_export, RenameResult, BackupPath}`. File failures can raise
 `{badmatch, {error, FileReason}}`; renderer errors propagate. Unknown option
@@ -113,6 +131,14 @@ plan(Entries, Prefix) ->
         true -> ok;
         false -> error(duplicate_export_destination)
     end,
+    %% Many hosts and filesystems store /About and /about as one file.
+    _ = lists:foldl(fun({Key, Source}, Seen) ->
+        case Seen of
+            #{Key := Other} -> error({export_path_case_collision, Other, Source});
+            _ -> Seen#{Key => Source}
+        end
+    end, #{}, [{string:lowercase(Key), Source} ||
+        {_, #{source := Source, file := File}} <- Prepared, Key <- [Source, File]]),
     #{format => <<"zev-static-v1">>, prefix => Root,
         pages => [E || {page, E} <- Prepared], assets => [E || {asset, E} <- Prepared]}.
 
@@ -147,13 +173,13 @@ render(Directory, #{pages := Pages, assets := Assets} = Manifest, Render) ->
     Mapping = maps:from_list([{maps:get(source, E), maps:get(url, E)} || E <- Pages ++ Assets] ++
         [{page_path(Path), Url} || #{source := Path, url := Url} <- Pages]),
     lists:foreach(fun(#{source := Path, file := File}) ->
-        Html = zev_static_html:map_links(iolist_to_binary(Render(Path)),
-            fun(Value) -> public_link(Path, Value, Mapping) end),
-        write(Directory, File, Html)
-    end, Pages),
-    lists:foreach(fun(#{source := Path, file := File}) ->
-        write(Directory, File, Render(Path))
-    end, Assets),
+        Body = Render(Path),
+        write(Directory, File, case html(File) of
+            true -> scanned(Path, fun() -> zev_static_html:map_links(iolist_to_binary(Body),
+                fun(Value) -> public_link(Path, Value, Mapping) end) end);
+            false -> Body
+        end)
+    end, Pages ++ Assets),
     write(Directory, <<"zev-static.json">>, json:encode(Manifest)),
     write(Directory, <<".nojekyll">>, <<>>).
 
@@ -169,11 +195,24 @@ public_link(Source, Value, Mapping) ->
     end.
 
 local_link(Source, Value) ->
-    case uri_string:parse(Value) of
-        #{scheme := _} -> external;
-        #{host := _} -> external;
-        _ -> uri_string:parse(uri_string:resolve(Value, <<"https://static.invalid", Source/binary>>))
+    %% A link naming its own scheme or host is external and need not parse:
+    %% browsers accept addresses uri_string rejects, such as `|` in a query.
+    case re:run(Value, ~B"^(?:[A-Za-z][A-Za-z0-9+.-]*:|//)", [{capture, none}]) of
+        match -> external;
+        nomatch ->
+            case uri_string:resolve(encoded(Value), <<"https://static.invalid", Source/binary>>) of
+                {error, _, _} -> error({unsupported_export_link, Source, Value});
+                Resolved -> uri_string:parse(Resolved)
+            end
     end.
+
+%% Browsers percent-encode the bytes a URI has no character for, such as a
+%% space or a non-ASCII letter, so a local link containing them still resolves.
+encoded(Value) ->
+    << <<(case C > $\s andalso C < 127 andalso not lists:member(C, ~S("<>[\]^`{|})) of
+        true -> <<C>>;
+        false -> <<$%, (binary:encode_hex(<<C>>))/binary>>
+    end)/binary>> || <<C>> <= Value >>.
 
 -doc """
 Reads `zev-static.json` into atom-named manifest fields; entries have binary
@@ -193,11 +232,14 @@ manifest(Directory) ->
 
 -doc """
 Returns `ok` after checking declared regular files and local HTML/CSS destinations
-against a trusted manifest; HTML fragments must match page IDs. External links
-are not fetched. HTML attributes/restrictions: `export/4`.
+against a trusted manifest; HTML fragments must match page IDs. Pages and assets
+named `.html` or `.htm` are inspected as HTML. External links are not fetched.
+HTML attributes/restrictions: `export/4`.
 
 Errors: `duplicate_html_id`, `{missing_export_destination, SourceUrl, Link}`,
-`{missing_export_anchor, SourceUrl, Link}`; missing/non-regular files and malformed
+`{missing_export_anchor, SourceUrl, Link}`, `{unsupported_export_link, SourceUrl, Link}`
+for a local link that cannot be read, such as one with a malformed `%` escape,
+`{export_scan_limit, SourceUrl, Reason}`; missing/non-regular files and malformed
 manifests also raise exceptions. Checks links, not byte integrity or unrelated files.
 """.
 validate(Directory) -> validate(Directory, manifest(Directory)).
@@ -208,8 +250,10 @@ validate(Directory, #{pages := Pages, assets := Assets}) ->
     Files = maps:from_list([{decoded(Url), read(filename:join(Directory, binary_to_list(File)))} ||
         #{url := Url, file := File} <- Entries]),
     true = map_size(Files) =:= length(Entries),
-    Documents = maps:from_list([{decoded(Url), zev_static_html:inspect(maps:get(decoded(Url), Files))} ||
-        #{url := Url} <- Pages]),
+    Documents = #{Url => scanned(Url, fun() -> zev_static_html:inspect(Body, Kind) end) ||
+        {Kind, Listed} <- [{page, Pages}, {asset, Assets}],
+        #{url := Encoded, file := File} <- Listed, html(File),
+        Url <- [decoded(Encoded)], Body <- [maps:get(Url, Files)]},
     maps:foreach(fun(Url, #{links := Links}) ->
         lists:foreach(fun(Link) -> check_link(Url, Link, Files, Documents) end, Links)
     end, Documents),
@@ -220,7 +264,7 @@ validate(Directory, #{pages := Pages, assets := Assets}) ->
                 Pattern = ~B/url\(\s*['"]?([^\s)'"]+)/,
                 lists:foreach(fun([_, {At, Size}]) ->
                     check_link(Url, binary:part(Css, At, Size), Files, #{})
-                end, zev_static_html:matches(Css, Pattern));
+                end, scanned(Url, fun() -> zev_static_html:matches(Css, Pattern) end));
             _ -> ok
         end
     end, Assets),
@@ -230,14 +274,14 @@ check_link(Source, Value, Files, Documents) ->
     case local_link(Source, Value) of
         external -> ok;
         #{path := Raw} = Parts ->
-            Path = decoded(Raw),
+            Path = link_text(Source, Value, Raw),
             case maps:is_key(Path, Files) of
                 true -> ok;
                 false -> error({missing_export_destination, Source, Value})
             end,
             case {maps:find(fragment, Parts), maps:find(Path, Documents)} of
                 {{ok, Fragment}, {ok, #{ids := Ids}}} when Fragment =/= <<>> ->
-                    case lists:member(uri_string:percent_decode(Fragment), Ids) of
+                    case lists:member(link_text(Source, Value, Fragment), Ids) of
                         true -> ok;
                         false -> error({missing_export_anchor, Source, Value})
                     end;
@@ -246,6 +290,26 @@ check_link(Source, Value, Files, Documents) ->
     end.
 
 decoded(Path) -> uri_string:percent_decode(Path).
+
+%% uri_string documents an error tuple for a malformed escape such as `%zz`;
+%% OTP 28 throws it instead.
+link_text(Source, Value, Encoded) ->
+    try uri_string:percent_decode(Encoded) of
+        Text when is_binary(Text) -> Text;
+        _ -> error({unsupported_export_link, Source, Value})
+    catch throw:{error, _, _} -> error({unsupported_export_link, Source, Value})
+    end.
+
+%% Pages end in index.html; an asset with an HTML name is a page to its visitors too.
+html(File) ->
+    lists:member(string:lowercase(filename:extension(File)), [~".html", ~".htm"]).
+
+%% The scanner sees markup, not where it came from; name the file here.
+scanned(Source, Scan) ->
+    try Scan()
+    catch error:{export_scan_limit, Reason}:Stack ->
+        erlang:raise(error, {export_scan_limit, Source, Reason}, Stack)
+    end.
 
 read(Path) ->
     {ok, #file_info{type = regular}} = file:read_link_info(Path),

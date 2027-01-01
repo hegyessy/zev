@@ -38,7 +38,7 @@ A filter selects rows for one query. It leaves the children loaded by `include` 
 
 @snippet record_scope "src/ledger_db.erl · assign/2"
 
-The same reads become `zev_store:all(Store, category)` and `zev_store:all(Store, entry)`. Extra filters narrow the results. Pages, reports, related records, transactions and snapshots keep the restrictions. Looking up someone else's record returns `not_found`.
+The same reads become `zev_store:all(Store, category)` and `zev_store:all(Store, entry)`. Extra filters narrow the results. Pages, reports, related records, transactions and snapshots keep the restrictions. Looking up someone else's record returns `not_found`. Naming a model that has no rule raises `{unknown_model, Model}`, the same error a misspelled model name raises on any store.
 
 `zev_store:create(Store, category, #{name => ~"Food"})` supplies the owner automatically. A conflicting owner returns `{error, forbidden}`. Supply `category_id` when creating an entry. The `through` rule checks that the owner can access that category. Moving an entry checks both its current and proposed categories. Other foreign keys need their own access checks.
 

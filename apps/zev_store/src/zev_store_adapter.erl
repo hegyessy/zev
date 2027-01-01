@@ -87,7 +87,12 @@ passes only select and summary operations with mode `snapshot`. Reads
 by primary key must not request write locks. Optional.
 """.
 -callback begin_snapshot(term()) -> ok | failure().
--doc "End the transaction. Never replay a write after an ambiguous failure.".
+-doc """
+End the transaction. Never replay a write after an ambiguous failure.
+Return `{error, busy}` only when nothing was committed. The store then calls
+`rollback/1`. If that succeeds it keeps the connection and reports busy.
+Any other failure retires the connection.
+""".
 -callback commit(term()) -> ok | failure().
 -doc "Discard the transaction.".
 -callback rollback(term()) -> ok | failure().

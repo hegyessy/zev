@@ -4,6 +4,15 @@ A fixed number of supervised store connections. Add a child specification to
 the application's supervisor. Prepare the database separately with a direct
 store. Connections open asynchronously and check the plan before serving work.
 
+A missing adapter leaves only its diagnostic in the child specification.
+Driver failures during connection and retry report the missing module without
+the settings. For a loadable adapter, OTP supervisor events can still carry
+the setup function and its captured options in the raw event. The standard
+formatter prints the function without those options. If you archive raw
+events, use `{zev_pool, start_link, [lending, fun lending_db:options/0]}` as
+the child start instruction. Load credentials inside `options/0` so the
+supervisor never receives them.
+
     zev_pool:child_spec(lending, #{models => library:models(),
                                    database => "library.sqlite3"}).
 
@@ -27,6 +36,12 @@ a dedicated schema for PostgreSQL. A private in-memory database cannot
 be shared or recovered. Size defaults to one. `timeout` limits a lease in
 milliseconds, default 5000. Connection setup gets five seconds per attempt.
 Retries start at 250 ms and back off to one attempt per slot every 5 seconds.
+
+An `adapter` that is misspelled or missing from the build stops the pool
+from starting, with `{adapter_unavailable, Adapter}` as the reason. A driver
+missing underneath a present adapter is found on connecting. The pool keeps
+retrying and reports `{error, {driver_unavailable, Module}}`. Neither error
+includes the `database` options.
 """.
 -type options() :: #{models := [module()], database := term(), adapter => module(),
                      size => pos_integer(), timeout => pos_integer()}.
@@ -34,10 +49,19 @@ Retries start at 250 ms and back off to one attempt per slot every 5 seconds.
 -doc "A permanent worker for an OTP supervisor.".
 -spec child_spec(atom(), options()) -> supervisor:child_spec().
 child_spec(Name, Options) ->
-    #{id => Name, start => {?MODULE, start_link, [Name, fun() -> Options end]}}.
+    %% OTP includes the start arguments in a supervisor's start_error event.
+    %% Even a fun's captured variables survive in the raw event. When the
+    %% adapter is absent, retain only the diagnostic in the child spec.
+    Adapter = case Options of #{adapter := A} -> A; _ -> zev_sqlite end,
+    Setup = case zev_connection:adapter(Adapter) of
+        ok -> fun() -> Options end;
+        {error, _} = Failure -> fun() -> Failure end
+    end,
+    #{id => Name, start => {?MODULE, start_link, [Name, Setup]}}.
 
 -doc "Start a named pool. The setup function runs when the pool starts.".
--spec start_link(atom(), fun(() -> options())) -> gen_server:start_ret().
+-spec start_link(atom(), fun(() -> options() |
+    {error, {adapter_unavailable, module()} | invalid_adapter})) -> gen_server:start_ret().
 start_link(Name, Setup) -> gen_server:start_link({local, Name}, ?MODULE, Setup, []).
 
 -doc """
@@ -55,6 +79,8 @@ snapshots. Close and migrate only direct stores.
 At capacity return `{error, busy}` immediately. If no connection is ready,
 return the startup error. A lost or expired session returns
 `{error, unavailable}`. A write may have committed. Never replay it blindly.
+A transaction that returns `{error, busy}` was rolled back, and its
+connection goes back to the pool.
 Expiry reclaims the connection but cannot interrupt application code.
 Exceptions in the callback propagate.
 """.
@@ -143,6 +169,8 @@ init(Setup) ->
     %% match, a function_clause stack frame or a supervisor start error.
     case try Setup() catch _:_ -> failed end of
         failed -> {error, pool_setup_failed};
+        {error, {adapter_unavailable, A}} = Error when is_atom(A) -> Error;
+        {error, invalid_adapter} -> {error, invalid_pool_options};
         Options -> configure(Options)
     end.
 
@@ -155,12 +183,15 @@ configure(#{models := [_ | _] = Models, database := Database} = Options) ->
         true ?= is_integer(Timeout) andalso Timeout > 0 andalso Timeout =< 16#ffffffff,
         true ?= is_atom(Adapter) andalso model_list(Models),
         true ?= maps:without([adapter, models, database, size, timeout], Options) =:= #{},
+        %% A packaging mistake does not heal. Refuse to start instead of retrying.
+        ok ?= zev_connection:adapter(Adapter),
         Schemas = zev_model:schemas(Models),
         Open = fun() -> zev_connection:worker(Adapter, Database, Schemas) end,
         [self() ! {connect, 250} || _ <- lists:seq(1, Size)],
         {ok, #pool{open = Open, timeout = Timeout}}
     else
-        false -> {error, invalid_pool_options}
+        false -> {error, invalid_pool_options};
+        {error, _} = Unavailable -> Unavailable
     end;
 configure(_) -> {error, invalid_pool_options}.
 

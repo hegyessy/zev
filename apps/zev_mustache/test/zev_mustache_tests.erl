@@ -38,8 +38,10 @@ asset_binding_override_test() ->
     ?assertEqual(~"/c&amp;d|/c&amp;d", Render(Other, Bound)),
     ?assertEqual(Render(Other, Templates), Render(Other, Bound)),
     Bad = #{urls => #{~"logo" => fun(_, _) -> error(called) end}},
-    ?assertError(template_lambdas_not_supported, Render(Bad, Templates)),
-    ?assertError(template_lambdas_not_supported, Render(Bad, Bound)).
+    Rejected = {template_lambdas_not_supported, [assets, urls, ~"logo"]},
+    ?assertError(Rejected, Render(Bad, Templates)),
+    ?assertError(Rejected, Render(Bad, Bound)),
+    ?assertError(Rejected, Render(Bad, zev_mustache:with_assets(Templates, Bad))).
 
 live_slots_are_lazy_test() ->
     Date = fun(#{state := #{book := Id}}) -> [~"<i>", Id, ~"</i>"] end,
@@ -55,16 +57,22 @@ live_slots_are_lazy_test() ->
     ?assertEqual(~"<i>7</i>", Render(~"{{#data.notes}}{{{live.notes}}}{{/data.notes}}{{{live.date}}}", Pair)),
     ?assertError(live_component_id_required, Render(~"{{{live}}}", Pair)),
     ?assertEqual(~"still ordinary", Render(~"still ordinary{{{live}}}", #{})),
-    ?assertError(template_lambdas_not_supported, Render(~"{{{data.live}}}", #{
-        data => #{live => #{preview => fun() -> ~"<b>forged</b>" end}}
-    })).
+    %% Page data named like a slot stays ordinary data: a map cannot be shown,
+    %% and the function inside is rejected, never called.
+    Forged = #{data => #{live => #{preview => fun() -> ~"<b>forged</b>" end}}},
+    ?assertError(unsupported_term, Render(~"{{{data.live}}}", Forged)),
+    ?assertError({template_lambdas_not_supported, [data, live, preview]},
+        Render(~"{{{data.live.preview}}}", Forged)).
 
 proplist_values_cannot_introduce_callbacks_test() ->
     Marker = #{preview => fun() -> ~"<i>unexpected</i>" end},
     Props = [{~"item", Marker}],
-    ?assertError(template_lambdas_not_supported, render_source(~"{{{data.item}}}", Props)),
-    ?assertError(template_lambdas_not_supported, render_source(~"{{#data.item}}text{{/data.item}}",
-        [{~"item", fun(_, _) -> ~"unexpected" end}])),
+    ?assertError(unsupported_term, render_source(~"{{{data.item}}}", Props)),
+    ?assertError({template_lambdas_not_supported, [data, 1, ~"item", preview]},
+        render_source(~"{{{data.item.preview}}}", Props)),
+    ?assertError({template_lambdas_not_supported, [data, 1, ~"item"]},
+        render_source(~"{{#data.item}}text{{/data.item}}",
+            [{~"item", fun(_, _) -> ~"unexpected" end}])),
     %% A plain property list still supports tagged content and escaping.
     ?assertEqual(~"&lt;name&gt; <b>safe</b>", render_source(~"{{data.name}} {{{data.html}}}",
         [{~"name", ~"<name>"}, {~"html", fragment()}])).
@@ -106,9 +114,158 @@ sections_keep_original_types_test() ->
         #{items => [#{name => <<"<Ada>">>}, #{name => <<"&Bob">>}], absent => false})).
 
 lambdas_rejected_test() ->
-    ?assertError(template_lambdas_not_supported, render_source(
+    ?assertError({template_lambdas_not_supported, [data, value]}, render_source(
         <<"{{#data.value}}example{{/data.value}}">>,
         #{value => fun(_, _) -> <<"<script>bad()</script>">> end})).
+
+%% Request state is general storage. A page renders whatever state holds, as
+%% long as its template does not read the value.
+unread_values_render_test_() ->
+    Clock = fun() -> error(called) end,
+    Unread = #{
+        function => #{clock => Clock},
+        section_function => #{clock => fun(_, _) -> error(called) end},
+        integer_keys => #{cart => #{1 => ~"widget"}},
+        tuple_keys => #{users => #{{team, 7} => ~"Ada"}},
+        string_keys => #{users => #{"ada" => ~"Ada"}},
+        other_keys => #{seen => #{self() => 1, 1.5 => 2, [nested, list] => 3, #{} => 4}},
+        improper_list => #{pair => [1 | 2]},
+        nested => #{list => [#{deep => [Clock, #{2 => Clock}]}]}
+    },
+    [{atom_to_list(Label), [
+        ?_assertEqual(~"static only", render_state(~"static only", State)),
+        ?_assertEqual(~"Welcome, reader.",
+            render_state(~"Welcome, {{state.visitor}}.", State#{visitor => ~"reader"}))
+    ]} || Label := State <- Unread] ++ [
+        ?_assertEqual(~"", render_state(~"{{state.clock.now}}", #{clock => Clock})),
+        ?_assertError({template_lambdas_not_supported, [state, clock]},
+            zev_mustache:render(~"test", #{state => #{clock => Clock},
+                zev_live => #{example => fun(_) -> error(unused) end}},
+                templates(~"{{state.clock}}"))),
+        %% Naming `clock` under data does not read the one in state, and a tag
+        %% inside a section that is not shown reads nothing.
+        ?_assertEqual(~"noon|", zev_mustache:render(~"test",
+            #{data => #{clock => ~"noon"}, state => #{clock => Clock}},
+            templates(~"{{data.clock}}|{{#data.missing}}{{state.clock}}{{/data.missing}}"))),
+        ?_assertEqual(~"reader", render_state(
+            <<"{{data.clock}}{{data.cart}}{{data.users}}{{data.seen}}{{data.pair}}{{data.list}}"
+                "{{data.deep}}{{state.visitor}}">>,
+            lists:foldl(fun maps:merge/2, #{visitor => ~"reader"}, maps:values(Unread))))
+    ].
+
+%% Each way of reading a function fails with the path to it, and never calls it.
+functions_fail_with_their_path_test_() ->
+    Functions = [fun() -> error(called) end, fun(_) -> error(called) end,
+        fun(_, _) -> error(called) end],
+    Reads = [~"{{state.clock}}", ~"{{{state.clock}}}", ~"{{&state.clock}}",
+        ~"{{#state.clock}}shown{{/state.clock}}", ~"{{^state.clock}}shown{{/state.clock}}",
+        ~"{{#state}}{{^clock}}shown{{/clock}}{{/state}}"],
+    [?_assertError({template_lambdas_not_supported, [state, clock]},
+        render_state(Source, #{clock => Function})) || Function <- Functions, Source <- Reads].
+
+function_paths_follow_lists_and_partials_test() ->
+    Price = fun() -> error(called) end,
+    Ctx = #{data => #{items => [#{name => ~"tea", price => 3}, #{<<"name">> => ~"jam", price => Price}]}},
+    Row = ~"{{name}}{{^price}} free{{/price}};",
+    Reader = fun(_, ~"row") -> {ok, Row} end,
+    Options = #{templates => #{
+        ~"names" => bbmustache:parse_binary(~"{{#data.items}}{{name}};{{/data.items}}"),
+        ~"prices" => bbmustache:parse_binary(~"{{#data.items}}{{> row}}{{/data.items}}",
+            [{partial_file_reader, Reader}])}},
+    ?assertEqual(~"tea;jam;", zev_mustache:render(~"names", Ctx, Options)),
+    ?assertError({template_lambdas_not_supported, [data, items, 2, price]},
+        zev_mustache:render(~"prices", Ctx, Options)),
+    ?assertError({template_lambdas_not_supported, [data, 3]},
+        render_source(~"{{#data}}{{.}}{{/data}}", [~"a", ~"b", Price])).
+
+improper_list_fails_with_its_path_test_() ->
+    [?_assertError({unsupported_template_value, [state, pair]},
+        render_state(Source, #{pair => [1 | 2]}))
+        || Source <- [~"{{state.pair}}", ~"{{#state.pair}}x{{/state.pair}}",
+            ~"{{^state.pair}}x{{/state.pair}}"]].
+
+%% A tag names an integer key by its decimal text, and a string key by its text.
+integer_and_string_keys_test() ->
+    State = #{cart => #{1 => ~"widget", -2 => ~"refund", 30 => #{name => ~"<kettle>"}},
+        users => #{"ada" => ~"Ada", {team, 7} => ~"unnamed"}},
+    ?assertEqual(~"widget|refund|&lt;kettle&gt;|Ada", render_state(
+        ~"{{state.cart.1}}|{{state.cart.-2}}|{{state.cart.30.name}}|{{state.users.ada}}", State)),
+    ?assertEqual(~"widget and &lt;kettle&gt;", render_state(
+        ~"{{#state.cart}}{{1}} and {{#30}}{{name}}{{/30}}{{/state.cart}}", State)),
+    %% Only the decimal form names the key; a missing name is empty, as for any map.
+    ?assertEqual(~"||none", render_state(
+        ~"{{state.cart.01}}|{{state.cart.+1}}|{{^state.cart.2}}none{{/state.cart.2}}", State)).
+
+%% When keys of different types share a name, the binary wins, then the
+%% string, the atom, and the integer, in small and large maps alike.
+shared_names_test_() ->
+    Padding = #{Number => Number || Number <- lists:seq(100, 400)},
+    Shared = [
+        {#{1 => ~"integer", ~"1" => ~"binary"}, ~"{{state.1}}", ~"binary"},
+        {#{name => ~"atom", ~"name" => ~"binary"}, ~"{{state.name}}", ~"binary"},
+        {#{name => ~"atom", "name" => ~"string"}, ~"{{state.name}}", ~"string"},
+        {#{1 => ~"integer", '1' => ~"atom"}, ~"{{state.1}}", ~"atom"},
+        {#{1 => ~"integer", '1' => ~"atom", "1" => ~"string", ~"1" => ~"binary", other => ~"kept"},
+            ~"{{state.1}} {{state.other}}", ~"binary kept"}
+    ],
+    [?_assertEqual(Expected, render_state(Source, maps:merge(Extra, State)))
+        || {State, Source, Expected} <- Shared, Extra <- [#{}, Padding]].
+
+%% The prepared bindings depend on what the template names, not on how much
+%% else the request carries.
+unread_state_adds_no_work_test() ->
+    Cart = #{Id => #{name => ~"widget", tags => [~"a", ~"b"]} || Id <- lists:seq(1, 50000)},
+    Calls = fun(Source, State) ->
+        Session = trace:session_create(?MODULE, self(), []),
+        try
+            Normalize = {zev_mustache, normalize, 3},
+            1 = trace:function(Session, Normalize, true, [call_count]),
+            Body = render_state(Source, State),
+            {call_count, Count} = trace:info(Session, Normalize, call_count),
+            {Body, Count}
+        after
+            trace:session_destroy(Session)
+        end
+    end,
+    Small = #{visitor => ~"reader"},
+    Large = maps:merge(Cart, Small#{cart => Cart, clock => fun() -> error(called) end}),
+    ?assertEqual(Calls(~"static only", Small), Calls(~"static only", Large)),
+    ?assertEqual(Calls(~"Welcome, {{state.visitor}}.", Small),
+        Calls(~"Welcome, {{state.visitor}}.", Large)),
+    ?assertMatch({~"widget", Count} when Count < 20, Calls(~"{{state.cart.7.name}}", Large)).
+
+%% Supported data renders byte for byte as it did before unread values were skipped.
+supported_data_is_unchanged_test() ->
+    Page = <<"<h1>{{data.title}}</h1>\n"
+        "{{#data.items}}\n  {{> row}}\n{{/data.items}}\n"
+        "{{^data.items}}\n<p>none</p>\n{{/data.items}}\n"
+        "{{^data.missing}}\n<p>missing</p>\n{{/data.missing}}\n"
+        "{{#data.flags.on}}on{{/data.flags.on}}{{^data.flags.off}}off{{/data.flags.off}}\n"
+        "{{data.count}} {{data.ratio}} {{data.null}}{{data.nil}}|{{data.undefined}}|{{data.string}}|"
+        "{{state.site.name}}|{{params.id}}\n"
+        "{{#data.pairs}}{{label}}{{/data.pairs}} {{#data.tags}}[{{.}}]{{/data.tags}}\n"
+        "{{#data.items}}{{^asset}}no asset{{/asset}}{{/data.items}}">>,
+    Row = <<"<li>{{name}} {{^role}}(guest){{/role}}{{#role}}({{role}}){{/role}}\n"
+        "{{^active}}\n  inactive\n{{/active}}\n</li>\n">>,
+    Reader = fun(_, ~"row") -> {ok, Row} end,
+    Options = #{templates => #{~"page" =>
+        bbmustache:parse_binary(Page, [{partial_file_reader, Reader}])}},
+    Ctx = #{data => #{title => ~"Team <1>",
+            items => [#{name => ~"Ada", role => ~"lead", active => true},
+                #{~"name" => ~"Bob & co", active => false}],
+            flags => #{on => true, off => false}, count => 42, ratio => 1.5,
+            null => null, nil => nil, undefined => undefined, string => "chars",
+            pairs => [{~"label", ~"paired"}], tags => [~"a", ~"b"]},
+        state => #{site => #{~"name" => ~"Fieldnotes"}}, params => #{id => 7}},
+    ?assertEqual(<<"<h1>Team &lt;1&gt;</h1>\n  <li>Ada (lead)\n  </li>\n"
+        "  <li>Bob &amp; co (guest)\n    inactive\n</li>\n<p>missing</p>\nonoff\n"
+        "42 1.5 |undefined|chars|Fieldnotes|7\npaired [a][b]\n">>,
+        zev_mustache:render(~"page", Ctx, Options)).
+
+render_state(Source, State) ->
+    zev_mustache:render(~"test", #{state => State}, templates(Source)).
+
+templates(Source) -> #{templates => #{~"test" => bbmustache:parse_binary(Source)}}.
 
 render_source(Source, Data) ->
     zev_mustache:render(<<"test">>, #{data => Data},

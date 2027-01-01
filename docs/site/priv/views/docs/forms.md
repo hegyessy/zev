@@ -79,7 +79,7 @@ Use `zev_form:cast(Fields, Input, #{partial => true})` when omission means “ke
 <div class="code-block"><div class="code-label">Erlang prompt · fieldnotes/</div><pre tabindex="0"><code>{{data.snippets.form_cast}}</code></pre></div>
 <p>Expect <code>{1, false}</code>. The partial edit has one attribute, and the undeclared <code>owner_id</code> never entered the complete form's attributes.</p></details>
 
-Two tabs changing the same session can produce a 409 conflict. Show the current state and let the visitor decide what to submit again.
+Two tabs changing the same session can produce a 409 conflict. Show the current state and let the visitor decide what to submit again. A request that only reads the session is not affected; see [overlapping requests](/docs/sessions#overlaps).
 
 ## Go further {#next}
 

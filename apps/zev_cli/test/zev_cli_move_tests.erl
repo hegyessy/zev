@@ -26,12 +26,15 @@ end).
 
 unsupported_apps_are_unchanged_test() -> with_app(fun(Root) ->
     Never = fun(_, _, _) -> error(rebar_must_not_run) end,
-    Run = fun() -> zev_cli_move:run(#{root => Root, build_root => Root}, bundle(), #{}, Never) end,
+    Run = fun() -> zev_cli_move:run(#{root => Root, build_root => Root}, offline_bundle(Root), #{}, Never) end,
     put(Root, "rebar.config", "{deps, [{zev, \"~> 0.10.0\"}]}.\n"),
-    ?assertEqual(0, Run()),
+    ?assertEqual({0, ~""}, stderr(Run)),
     Config = iolist_to_binary(["{hex, [{repos, []}]}.\n{deps, [", git(zev, "{tag, \"v0.7.0\"}"), "]}.\n"]),
     put(Root, "rebar.config", Config),
-    ?assertEqual(1, Run()),
+    %% The app's own files decide this refusal, so it comes before any registry
+    %% lookup: a lookup would fail here and report the network instead.
+    ?assertEqual({1, iolist_to_binary(["zev registry: rebar.config already has a hex entry. "
+        "Add this repository to its repos list, then retry:\n", offline_entry(), "\n"])}, stderr(Run)),
     ?assertEqual(Config, zev_cli_files:read(filename:join(Root, "rebar.config")))
 end).
 
@@ -45,3 +48,33 @@ with_app(Fun) ->
     Root = filename:join("/tmp", "zev-move-test-" ++ integer_to_list(erlang:unique_integer([positive]))),
     put(Root, ".zev", "test_app\n"),
     try Fun(Root) after ok = file:del_dir_r(Root) end.
+
+%% A CLI bundle whose registry is a closed loopback port: nothing can answer,
+%% and no test reaches the published registry.
+offline_bundle(Root) ->
+    put(Root, "cli/priv/templates/registry.config.tpl", offline_entry()),
+    filename:join(Root, "cli").
+offline_entry() ->
+    ~"""
+    {hex, [{repos, [#{name => <<"zev">>, repo_url => <<"http://127.0.0.1:1/none">>,
+        repo_public_key => <<"not a key">>}]}]}.
+
+    """.
+
+%% Stand in for the standard error device to read what a command reported.
+stderr(Fun) ->
+    Device = whereis(standard_error), Test = self(),
+    Reader = spawn_link(fun Loop() -> receive {io_request, From, Ref, Request} ->
+        Test ! {stderr, case Request of
+            {put_chars, unicode, M, F, A} -> apply(M, F, A);
+            {put_chars, unicode, Chars} -> Chars
+        end},
+        From ! {io_reply, Ref, ok}, Loop()
+    end end),
+    true = unregister(standard_error), true = register(standard_error, Reader),
+    Result = try Fun() after
+        true = unregister(standard_error), true = register(standard_error, Device),
+        unlink(Reader), exit(Reader, kill)
+    end,
+    {Result, unicode:characters_to_binary(written())}.
+written() -> receive {stderr, Chars} -> [Chars | written()] after 0 -> [] end.

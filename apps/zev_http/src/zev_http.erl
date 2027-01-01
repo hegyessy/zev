@@ -121,18 +121,17 @@ Returns `{ok, Fields}` with binary keys and values, or `{error, Status}`:
 - `400`: malformed encoding, duplicate keys, a field without `=`, or more than
   128 fields.
 - `413`: body larger than 65,536 bytes.
-- `415`: missing or unsupported content type. Parameters such as `charset`
-  are accepted after the form media type.
+- `415`: missing or unsupported content type, including one with bytes that
+  are not valid UTF-8. The media type is case-insensitive and may have
+  surrounding spaces/tabs; parameters such as `charset` are accepted after it.
 
 Empty body returns `{ok, #{}}`. Live components use separate payload and upload decoding.
 """.
 -spec form(context()) -> {ok, #{binary() => binary()}} | {error, 400 | 413 | 415}.
 form(#{request := #{body := Body}}) when byte_size(Body) > 65536 -> {error, 413};
 form(#{request := #{headers := Headers, body := Body}}) ->
-    ContentType = maps:get(<<"content-type">>, Headers, <<>>),
-    [MediaType | _] = binary:split(ContentType, <<";">>, [global]),
-    case string:lowercase(string:trim(MediaType)) of
-        <<"application/x-www-form-urlencoded">> ->
+    case media_type(Headers) of
+        "application/x-www-form-urlencoded" ->
             case zev_query:parse_form(Body) of
                 {ok, Fields} -> {ok, Fields};
                 {error, _} -> {error, 400}
@@ -177,10 +176,7 @@ json_body(Ctx, Options) ->
     case byte_size(Body) > MaxBytes of
         true -> {error, 413};
         false ->
-            ContentType = maps:get(<<"content-type">>, Headers, <<>>),
-            [MediaType | _] = binary:split(ContentType, <<";">>),
-            %% Header bytes need not be valid UTF-8. Only ASCII matches JSON.
-            case string:lowercase(string:trim(binary_to_list(MediaType), both, " \t")) of
+            case media_type(Headers) of
                 "application/json" ->
                     try json:decode(Body) of
                         Value -> {ok, Value}
@@ -190,6 +186,13 @@ json_body(Ctx, Options) ->
                 _ -> {error, 415}
             end
     end.
+
+%% Header bytes need not be valid UTF-8, which `string` requires of a binary.
+%% A byte list is always valid input, and only ASCII matches a media type.
+media_type(Headers) ->
+    ContentType = maps:get(<<"content-type">>, Headers, <<>>),
+    [MediaType | _] = binary:split(ContentType, <<";">>),
+    string:lowercase(string:trim(binary_to_list(MediaType), both, " \t")).
 
 json_body_limit(Options) when Options =:= #{} -> 65536;
 json_body_limit(#{max_bytes := MaxBytes} = Options)

@@ -7,7 +7,9 @@ socket_test() ->
     try
         ets:new(counter, [named_table, public]),
         true = ets:insert(counter, {~"visits", 0}),
-        Dispatch = cowboy_router:compile([{'_', [{"/v1", zev_websocket, #{handler => counter}}]}]),
+        Dispatch = cowboy_router:compile([{'_', [
+            {"/v1", zev_websocket, zev_websocket:options(#{handler => counter})}
+        ]}]),
         {ok, _} = cowboy:start_clear(counter, [{ip, {127,0,0,1}}, {port, 0}],
             #{env => #{dispatch => Dispatch}}),
         try

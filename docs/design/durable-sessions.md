@@ -95,8 +95,8 @@ The single table contains session rows, an ordered expiry entry per session,
 and one metadata row with the count and high-water mark. Each transaction takes a
 transactional write lock on the table before sampling expiry and updates all affected rows together.
 Renewal deletes the old row and creates the new row in that same transaction.
-Version checks reject stale saves/touches/renewals, and retirement cannot be
-undone by a late conditional write. The middleware generates fresh random
+Version checks reject stale saves/renewals, a stale touch of a live row changes
+nothing, and retirement cannot be undone by a late conditional write. The middleware generates fresh random
 identifiers; applications must not deliberately reuse retired keys.
 
 The worker acknowledges results only after `mnesia:sync_transaction/3` and

@@ -12,6 +12,29 @@ defaults_and_optional_callbacks_test() ->
             zev_web:handle(App, zev_web:request(get, <<"/">>)))
     end).
 
+%% `rebar3 eunit --cover` loads an instrumented copy of the app module, so
+%% `code:which/1` no longer answers with the file that locates `priv/`.
+cover_compiled_app_module_test() ->
+    Module = zev_test_cover_app,
+    Beam = code:where_is_file(atom_to_list(Module) ++ ".beam"),
+    Views = filename:join([filename:dirname(filename:absname(Beam)), "priv", "views"]),
+    Started = cover:start(),
+    try
+        %% Under `--cover` the module is instrumented before this test runs.
+        case code:which(Module) of
+            cover_compiled -> ok;
+            _ -> ?assertEqual({ok, Module}, cover:compile_beam(Module))
+        end,
+        ?assertEqual(cover_compiled, code:which(Module)),
+        with_port(false, fun() ->
+            ?assertMatch(#{views := #{directory := Views}}, zev:config(Module)),
+            ?assertMatch(#{status := 200, body := <<"covered">>},
+                zev_web:handle(zev:compile(Module), zev_web:request(get, <<"/">>)))
+        end)
+    after
+        case Started of {ok, _} -> cover:stop(); _ -> ok end
+    end.
+
 configuration_precedence_test() ->
     with_port(false, fun() -> ?assertEqual(4040, maps:get(port, zev:config(zev_test_config_app))) end),
     with_port("5050", fun() ->

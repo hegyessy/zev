@@ -58,7 +58,27 @@ Budget one subscriber per membership with `topics`, up to eight per socket. Add 
 
 Set `max_subscribers`, `max_channel_subscribers` and `max_subscribers_per_identity` on `zev_channels` before startup. The channel default is three quarters of the total. The identity default is half the channel budget up to 32. Both round down with a minimum of one. Use a stable account identity across connections and token renewals. Different identities have separate limits.
 
-Add `zev_websocket` to serve other languages. Mount its Cowboy handler at `/v1` and implement `authenticate/1`. Keep identity and access checks fast. Recheck permissions where you commit writes. The lab uses temporary role tokens on loopback. Use TLS, finite send timeouts and individual credentials in deployment. Native clients may omit Origin. Browser origins get 403 unless you explicitly allow their exact origins in the handler's `origins` list. Origin checks alone cannot identify a user.
+A callback that raises an exception, or returns a value of the wrong shape, ends the membership. A join in progress fails with `unavailable`, the same answer as a full subscriber pool. Read the server log to tell them apart. Only a callback failure writes an error there, such as `Channel callback board_channel:handle_request/2 raised (error), so the membership ended. The command may already have committed.` The log names the callback and the kind of exception only. It leaves out the reason and the arguments because they can hold credentials or user data. Catch and log the cause inside your own callback when you need it. Return `{error, invalid, State}` from `handle_request/2` for a command you do not recognize, so that a mistyped message does not end the membership.
+
+`init/3` returns its options as a map with the keys `topics`, `window` and `signal`. A misspelled key such as `topic`, or a value of the wrong shape, fails the join with `unavailable`. The log names the key: `Channel callback board_channel:init/3 returned invalid options, so the join failed with unavailable: unknown keys [topic].`
+
+`zev_channels:request/3` tells you whether a command ran. `{error, forbidden}` means `authorize/3` refused it and `handle_request/2` did not run. `{error, revoked}` means the caller lost view access and the membership ended before the reply. The command may have committed, for example when it removed the caller's own access. `{error, unavailable}` and `{error, timeout}` leave the write uncertain in the same way. After any of these three, join again and read fresh state before another write. A WebSocket client sees the revoked case as close code 1008 without a reply.
+
+Add `zev_websocket` to serve other languages. Implement `authenticate/1` in the same module, here `board_channel`, and mount the adapter at `/v1` with this entry in your Cowboy route table:
+
+`{"/v1", zev_websocket, zev_websocket:options(#{handler => board_channel})}`
+
+`zev_websocket:options/1` checks the route once, when your application builds its route table. A mistake stops startup with an error that names the option, such as `{invalid_option, websocket, handler, required}` for a missing handler. It also rejects a handler module that lacks one of the five callbacks, an `origins` value that is not a list of binaries, and keys it does not know. A route written without `options/1` gets the same check on every connection attempt instead: the client receives HTTP 500 and the log shows the same error, without the request's headers.
+
+Keep identity and access checks fast. Recheck permissions where you commit writes. The lab uses temporary role tokens on loopback. Use TLS, finite send timeouts and individual credentials in deployment. Native clients may omit Origin. Browser origins get 403 unless you explicitly allow their exact origins, for example with `origins => [~"https://board.example"]` beside `handler`. Origin checks alone cannot identify a user.
+
+If the identity database is down, the client sees a different result depending on which check failed.
+
+- If `authenticate/1` raises, the join returns `forbidden`, just as it does for a wrong credential.
+- If the channel worker's `authorize/3` raises during the join, the join returns `unavailable`. An explicit refusal still returns `forbidden`.
+- If the socket's own `authorize/3` check raises before delivery or on a heartbeat, the socket closes with code 1008.
+
+The server logs one error for each failure, such as `WebSocket callback board_channel:authenticate/1 raised (error) and the client was refused.` The log names the callback and the kind of exception only. It leaves out the reason because that can hold the token. Catch and log the cause inside your own callback when you need it.
 
 To group refreshes across readers, use [mailbox grouping](/docs/live-components#shared) where the application saves changes. To group signals at one membership, return `window => mailbox` in the options from `init/3`. The default is zero, which handles each signal immediately.
 

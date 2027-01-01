@@ -32,7 +32,7 @@ transaction(Db, Begin, Fun, Schemas) ->
     end.
 
 query(Db, Sql, Args) ->
-    case esqlite3:q(Db, iolist_to_binary(Sql), Args) of
+    case zev_sqlite:query(Db, iolist_to_binary(Sql), Args) of
         {error, Code} when Code band 255 =:= 5; Code band 255 =:= 6 -> refuse(busy);
         {error, Code} -> refuse({sqlite, Code});
         Rows -> Rows

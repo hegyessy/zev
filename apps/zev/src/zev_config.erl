@@ -50,12 +50,21 @@ prepare(Module, Overrides, Mode) when is_atom(Module) ->
     {Config, zev_browser:prepare(Module, maps:get(sessions, Config), BrowserMode)}.
 
 priv_dir(Module) ->
-    case code:which(Module) of
+    case beam_file(Module) of
         Beam when is_list(Beam) ->
             Ebin = filename:dirname(filename:absname(Beam)),
             Root = case filename:basename(Ebin) of "ebin" -> filename:dirname(Ebin); _ -> Ebin end,
             filename:join(Root, "priv");
         _ -> error({cannot_locate_priv_directory, Module})
+    end.
+
+%% `rebar3 eunit --cover` replaces a loaded module with an instrumented copy
+%% held in memory, and `code:which/1` then answers `cover_compiled`. The file
+%% it was compiled from is still on the code path.
+beam_file(Module) ->
+    case code:which(Module) of
+        cover_compiled -> code:where_is_file(atom_to_list(Module) ++ code:objfile_extension());
+        Beam -> Beam
     end.
 
 %% Merge option groups, but treat renderer registrations as atomic entries.

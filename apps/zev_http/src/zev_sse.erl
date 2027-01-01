@@ -38,8 +38,10 @@ Byte limit includes the encoded frame. Headers: `text/event-stream; charset=utf-
 and `cache-control: no-store`. Unknown options raise
 `{invalid_option, sse, options, Reason}`; invalid settings fail validation.
 
-Authorization must return `true` before/after each snapshot; `false` sends the
-configured denial event and closes, even before the initial snapshot. Initial
+Authorization must return `true` before each snapshot and again before a frame
+is sent. A snapshot equal to the last frame sent is not sent again and gets no
+second check, so an unchanged stream authorizes once per heartbeat. `false` sends
+the configured denial event and closes, even before the initial snapshot. Initial
 denial without an event, other initial errors and `close` return 503. After
 headers, errors/`close` end the connection without denial events. A watchdog
 bounds snapshot work/writes; duration limits and notifier failure also end streams.

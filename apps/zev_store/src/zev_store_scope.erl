@@ -7,7 +7,8 @@
 %% used by ordinary queries, and retain the write rule alongside them.
 -doc false.
 restrict({{scoped, _}, _, _}, _) -> error(invalid_scope);
-restrict({Connection, Schemas, Lease}, Rules) when is_map(Rules), map_size(Rules) > 0 ->
+restrict({Connection, Schemas, Lease} = Store, Rules) when is_map(Rules), map_size(Rules) > 0 ->
+    [zev_store:schema(Store, M) || M := _ <- Rules],
     Allowed = #{M => resolve(M, Schemas, Rules, 0) || M := _ <- Rules},
     {{scoped, Connection}, Allowed, Lease};
 restrict(_, _) -> error(invalid_scope).
