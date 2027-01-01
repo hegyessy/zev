@@ -10,7 +10,10 @@ Bindings expose `data`, `state`, `params`, and `assets`. All variable syntax,
 including triple braces/ampersands, escapes ordinary values for HTML. Use
 rendered content and live components only in body positions. Partials retain
 Mustache section context. The built-in `asset` section resolves a literal
-`Ctx.assets.urls` alias and escapes its URL.
+`Ctx.assets.urls` alias and escapes its URL. Both assets and live slots
+are optional context data. Standalone callers can omit them. The bundle
+supplies URL mappings and Live supplies `Ctx.zev_live`, a map of trusted
+render functions. Never populate these slots from submitted data.
 
 Rendering skips map entries whose keys appear nowhere in the template or its
 partials. A tag that selects a function as its value, or shows text that is
@@ -26,6 +29,7 @@ Preserves `Options` unchanged when `templates` exists, retaining its allowlist.
 Otherwise merges `discover(Directory)` into `Options`, supplying parsed templates.
 Requests never select/load files.
 """.
+-spec prepare(file:filename_all(), map()) -> map().
 prepare(_Directory, #{templates := _} = Options) -> Options;
 prepare(Directory, Options) -> maps:merge(Options, discover(Directory)).
 
@@ -40,6 +44,7 @@ Loads visible `.mustache` files recursively through `zev_files:scan/1`, excludin
 hidden entries/descendant symlinks. Missing directories yield empty template maps.
 Returns the prepared map from `load/2`, with the same loading errors.
 """.
+-spec discover(file:filename_all()) -> #{templates := map()}.
 discover(Directory) ->
     Names = [binary:part(Name, 0, byte_size(Name) - 9) ||
         {Name, _} <- zev_files:scan(Directory), filename:extension(Name) =:= <<".mustache">>],
@@ -68,6 +73,7 @@ Errors name the template as given, without its extension:
   `{missing_partial, Partial}` when `{{> Partial}}` names a template outside the
   allowlist. `Tag` and `Partial` are binaries as written in the file.
 """.
+-spec load(file:filename_all(), [binary()]) -> #{templates := map()}.
 load(Directory, Names) ->
     Sources = maps:from_list([{Name, read_template(Directory, Name)} || Name <- Names]),
     %% bbmustache parses a partial again inside each template that includes it,
@@ -87,6 +93,7 @@ load(Directory, Names) ->
 -doc """
 Returns the loaded binary template names, in unspecified order.
 """.
+-spec templates(#{templates := map(), _ => _}) -> [binary()].
 templates(#{templates := Templates}) -> maps:keys(Templates).
 
 -doc """
@@ -116,7 +123,9 @@ content/head slots, `{unknown_asset, Alias}`. A variable, section, or inverted
 section selecting a function raises `{template_lambdas_not_supported, Path}`.
 Selecting an improper list raises `{unsupported_template_value, Path}`.
 A lookup through a function for a nested field treats that field as missing.
-Inserting a whole map as text raises `unsupported_term`.
+Inserting a whole map as text raises `unsupported_term`. A tuple such as a date
+counts as present in a section. Printing it raises
+`{unsupported_template_value, Path}`. Format dates in the handler first.
 A variable showing a binary or string that is not valid UTF-8 raises
 `{template_value_not_utf8, Path}`. The error never includes the bytes.
 `Path` lists the keys and 1-based list positions leading to the value, such as
@@ -126,6 +135,7 @@ functions, improper lists, and invalid text do not raise these errors, and a
 section may test invalid text without showing it. Ordinary values are escaped
 even in triple braces; this does not sanitize URLs, scripts, or CSS.
 """.
+-spec render(binary(), map(), #{templates := map(), _ => _}) -> iodata().
 render(Name, Ctx, #{templates := Templates} = Options) ->
     Template = case maps:find(Name, Templates) of
         {ok, Loaded} -> Loaded;
@@ -215,6 +225,8 @@ live_slots(_, Bindings, Where) -> {Bindings, fun(Value) -> serialize(Value, Wher
 serialize({zev_html, _} = Content, _) -> iolist_to_binary(zev_view:content(Content));
 %% A variable tag reached a rejected value: raise its error.
 serialize(Reject, _) when is_function(Reject, 2) -> Reject(~"", none);
+serialize(Value, Where) when is_tuple(Value) ->
+    error({unsupported_template_value, Where(Value)});
 serialize(Value, Where) ->
     case unicode:characters_to_binary(bbmustache:default_value_serializer(Value)) of
         Text when is_binary(Text) -> zev_view:escape(Text);
@@ -244,7 +256,7 @@ locate(Value, {Key, Entry}, Names, Path) when is_binary(Key) ->
 locate(_, _, _, _) -> [].
 
 read_template(Directory, Name) ->
-    case re:run(Name, <<"^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$">>, [{capture, none}]) of
+    case re:run(Name, ~B"^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*\z", [{capture, none}]) of
         match -> ok;
         nomatch -> error({invalid_template_name, Name})
     end,

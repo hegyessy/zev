@@ -180,7 +180,7 @@ load({Url, Name, Path}, Remaining, Limit) ->
 
 validate_name(Name, Path) ->
     %% "@" covers retina names such as icon@2x.png; it is a literal URL path character.
-    Valid = re:run(Name, <<"^[a-zA-Z0-9_.@-]+(/[a-zA-Z0-9_.@-]+)*$">>,
+    Valid = re:run(Name, ~B"^[a-zA-Z0-9_.@-]+(/[a-zA-Z0-9_.@-]+)*\z",
         [{capture, none}]) =:= match andalso
         lists:all(fun(Segment) -> Segment =/= ~"." andalso Segment =/= ~".." end,
             binary:split(Name, ~"/", [global])),

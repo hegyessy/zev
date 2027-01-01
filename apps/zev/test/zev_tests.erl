@@ -129,7 +129,9 @@ invalid_configuration_test() ->
     ?assertError({invalid_option, config, port, {expected_integer_range, 0, 65535}}, zev:config(zev_test_hello_app, #{port => -1})),
     ?assertError({invalid_option, config, ip, expected_ip_tuple}, zev:config(zev_test_hello_app, #{ip => localhost})),
     ?assertError({invalid_option, config, engines, expected_map}, zev:config(zev_test_hello_app, #{views => #{engines => []}})),
-    ?assertError({invalid_option, config, static_prefix, expected_path_prefix}, zev:config(zev_test_hello_app, #{static => #{prefix => <<"/">>}})),
+    [?assertError({invalid_option, config, static_prefix, expected_path_prefix},
+        zev:config(zev_test_hello_app, #{static => #{prefix => Prefix}}))
+        || Prefix <- [~"/", ~"/assets\n"]],
     ?assertError({invalid_option, config, cors, expected_map_or_false}, zev:config(zev_test_hello_app, #{cors => []})),
     ?assertError({invalid_option, cors, origins, expected_nonempty_origin_list},
         zev:config(zev_test_hello_app, #{cors => #{origins => [<<"*">>]}})),
