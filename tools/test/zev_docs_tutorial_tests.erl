@@ -12,13 +12,27 @@ worker_anchor_drift_test() -> temporary(fun(Root) ->
         <<"-export([routes/0, config/0]).\n-export([routes/0, config/0]).\n">>]]
 end).
 
-minimal_guide_requires_exactly_two_blocks_test() -> temporary(fun(Root) ->
+minimal_guide_requires_exactly_three_blocks_test() -> temporary(fun(Root) ->
     App = filename:join(Root, "app"),
-    write(App, "src/hello_app.erl", <<"preserve existing app">>),
-    write(Root, "README.md", <<"## A minimal app\n```erlang\napp\n```\n"
-        "```erlang\ntest\n```\n```erlang\nunexpected\n```\n## Configuration and lifecycle\n">>),
+    write(App, "src/garden.erl", ~"preserve existing app"),
+    write(Root, "README.md", ~"""
+        ```erlang
+        app
+        ```
+        ```mustache
+        home
+        ```
+        ```mustache
+        hello
+        ```
+        ```erlang
+        unexpected
+        ```
+        ## Try it
+
+        """),
     ?assertError({badmatch, _}, zev_docs_tutorial:prepare(Root, "minimal", App)),
-    ?assertEqual({ok, <<"preserve existing app">>}, file:read_file(filename:join(App, "src/hello_app.erl")))
+    ?assertEqual({ok, ~"preserve existing app"}, file:read_file(filename:join(App, "src/garden.erl")))
 end).
 
 malformed_svg_is_rejected_test() -> temporary(fun(Root) ->
