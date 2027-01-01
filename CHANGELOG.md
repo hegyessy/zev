@@ -62,6 +62,17 @@
   exception class. Clients still receive `forbidden` or close code 1008, and
   the log never includes the token, identity, reason or stack trace.
 
+- **Reading a session no longer fails because another tab saved it.** A
+  request that only read the session was answered 409 when another request
+  saved the same session before it finished. It now returns its own response.
+  A write or renewal from a stale session, any request against a cleared,
+  renewed or expired session, and a stream overlapped by a save still get 409;
+  the [session guide](docs/site/priv/views/docs/sessions.md) lists the cases.
+  The memory, Mnesia and Redis stores are updated. A custom store should
+  return the current snapshot, unchanged, for a `touch` with an old version of
+  a live key; the shared store contract now checks this, and until a store is
+  updated its readers keep getting 409.
+
 - **A broken channel callback says so in the log.** When `authorize/3`,
   `init/3`, `view/1` or `handle_request/2` raised or returned the wrong shape,
   the membership ended or the join answered `unavailable` with no log line.
