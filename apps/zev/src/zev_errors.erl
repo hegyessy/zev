@@ -204,7 +204,7 @@ format_exception(_Class, {unsupported_page_method, Method}, _Stack) ->
 format_exception(_Class, {invalid_route_path, Path}, _Stack) ->
     diagnostic("a route path is invalid",
         ["  Path: ", display(Path)],
-        "Use an absolute binary path with one segment at a time; route declarations must not contain percent escapes.",
+        "Use an absolute binary path. Keep spaces, ?, # and % out of literal segments.",
         "routing.md");
 format_exception(_Class, {invalid_parameter, Name}, _Stack) ->
     diagnostic("a route parameter name is invalid or repeated",
@@ -212,9 +212,16 @@ format_exception(_Class, {invalid_parameter, Name}, _Stack) ->
         ["Start parameter names with a letter or underscore, then use only letters, digits, ",
             "and underscores. Name each parameter once per path."],
         "routing.md");
-format_exception(_Class, {duplicate_route, Method}, _Stack) ->
+format_exception(_Class, invalid_routes, _Stack) ->
+    diagnostic("the route table is invalid", [],
+        "Return a proper list of route declarations.", "routing.md");
+format_exception(_Class, {duplicate_route, Method}, Stack) ->
+    Location = case error_cause(Stack) of
+        #{path := Path} when is_binary(Path) -> ["\n  Path: ", display(Path)];
+        _ -> []
+    end,
     diagnostic("two routes resolve to the same method and path shape",
-        ["  Method: ", display(Method)],
+        ["  Method: ", display(Method), Location],
         ["Remove one route or give it a distinct literal path. Parameter names do not make ",
             "otherwise identical paths distinct."],
         "routing.md");

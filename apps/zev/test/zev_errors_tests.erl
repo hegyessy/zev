@@ -1,6 +1,13 @@
 -module(zev_errors_tests).
 -include_lib("eunit/include/eunit.hrl").
 
+duplicate_path_test() ->
+    try zev_router:compile([{~"GET", ~"/a/:id", first}, {~"GET", ~"/a/:name", second}]) of
+        _ -> ?assert(false)
+    catch error:{duplicate_route, ~"GET"} = Reason:Stack ->
+        assert_contains(zev_errors:format({error, Reason, Stack}), ["GET", "/a/:name"])
+    end.
+
 static_name_diagnostic_test() ->
     Path = "/tmp/priv/example/_build/default/lib/app/priv/static/icons/bad name.css",
     Stack = [{zev_assets, load, 3, [{error_info, #{cause => Path}}]}],

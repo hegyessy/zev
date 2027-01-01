@@ -36,7 +36,12 @@ included_assets_test() -> with_files(fun(Dir, Css) ->
             Static#{include => [fun() -> #{Name => ~"invalid"} end]}))
     end, [~"bad name.js", ~"../outside.js", ~"./file.js"]),
     Duplicate = fun() -> #{~"site.css" => ~"duplicate"} end,
-    ?assertError({duplicate_route, ~"GET"}, zev_assets:routes(Static#{include => [Duplicate]})),
+    try zev_assets:routes(Static#{include => [Duplicate]}) of
+        _ -> ?assert(false)
+    catch error:{duplicate_route, ~"GET"} = Reason:Stack ->
+        Message = zev_errors:format({error, Reason, Stack}),
+        ?assertNotEqual(nomatch, binary:match(Message, ~"/nested/assets/site.css"))
+    end,
     ?assertError({duplicate_route, ~"GET"}, zev_assets:routes(Static#{include => Include ++ Include})),
     Public = filename:join(Dir, "public"),
     ok = filelib:ensure_dir(filename:join(Public, "nested/assets/zev-live.js")),

@@ -131,7 +131,8 @@ prepare_static(#{directory := Directory, prefix := Prefix, max_bytes := Limit} =
 unique_urls(Sources) ->
     lists:foldl(fun({Url, _, _}, Seen) ->
         case maps:is_key(Url, Seen) of
-            true -> error({duplicate_route, ~"GET"});
+            true -> error({duplicate_route, ~"GET"}, none,
+                [{error_info, #{module => zev_errors, cause => #{path => Url}}}]);
             false -> Seen#{Url => true}
         end
     end, #{}, Sources),

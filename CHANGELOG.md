@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Duplicate route diagnostics identify the conflicting path, including
+  static asset URLs. Code matching `{duplicate_route, Method}` still works.
+  `zev_router:compile/1` raises `invalid_routes` for a malformed list.
+
 ## 0.14.0
 
 Ze'ev 0.14.0 requires Erlang/OTP 28 or newer. An HTTP client and a

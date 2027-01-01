@@ -4,10 +4,26 @@
 declaration_errors_test() ->
     ?assertError({invalid_route, {~"GET", ~"/"}}, zev_router:compile([{~"GET", ~"/"}])),
     ?assertError({invalid_route, {get, ~"/", home}}, zev_router:compile([{get, ~"/", home}])),
-    ?assertException(error, _, zev_router:compile(invalid)),
+    ?assertError(invalid_routes, zev_router:compile(invalid)),
+    ?assertError(invalid_routes, zev_router:compile([{~"GET", ~"/", home} | invalid])),
     Router = zev_router:compile([{~"GET", ~"/", home}]),
     ?assertEqual({method_not_allowed, [~"GET", ~"HEAD"]},
                  zev_router:match(Router, ~"get", ~"/")).
+
+literal_restrictions_test() ->
+    lists:foreach(fun(Char) ->
+        Path = <<"/a", Char, "b">>,
+        ?assertError({invalid_route_path, Path}, zev_router:compile([{~"GET", Path, page}])),
+        ?assertError({invalid_route_path, Path}, zev_router:path(Path, #{}))
+    end, " ?#%").
+
+duplicate_location_test() ->
+    try zev_router:compile([{~"GET", ~"/a/:id", first}, {~"GET", ~"/a/:name", second}]) of
+        _ -> ?assert(false)
+    catch error:{duplicate_route, ~"GET"} = Reason:Stack ->
+        Message = unicode:characters_to_binary(erl_error:format_exception(error, Reason, Stack)),
+        ?assertNotEqual(nomatch, binary:match(Message, ~"/a/:name"))
+    end.
 
 static_and_parameter_test() ->
     R = zev_router:compile([{<<"GET">>, <<"/users/:id">>, user},
