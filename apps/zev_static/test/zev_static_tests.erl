@@ -144,6 +144,33 @@ html_asset_test() ->
               {~"<a href='/project/legacy/Old.HTM#new'>Anchor</a>", missing_export_anchor}])
     end).
 
+%% A self-contained error page keeps its styles; pages keep CSS in files.
+html_asset_styles_test() ->
+    with_directory(fun(Directory) ->
+        Styled = ~"""
+            <style>
+              body > p { background: url(/not-checked.png) }
+              p::after { content: "<a href='/not-a-link'>" }
+            </style>
+            <p style="color: red">Not found</p><a href="/">Home</a>
+            """,
+        Entries = [{page, ~"/"}, {asset, ~"/404.html"}],
+        Render = fun(Home) -> fun(~"/") -> Home; (~"/404.html") -> Styled end end,
+        _ = zev_static:export(Directory, Entries, Render(~"<p>Home</p>"), #{prefix => ~"/project"}),
+        ?assertEqual(ok, zev_static:validate(Directory)),
+        ?assertEqual(binary:replace(Styled, ~"href=\"/\"", ~"href=\"/project/\""),
+            read(Directory, "404.html")),
+        ?assertError({unsupported_export_element, ~"<style>"},
+            zev_static:export(Directory, Entries, Render(~"<style>p { color: red }</style>"))),
+        ?assertError({unsupported_export_attribute, ~"style"},
+            zev_static:export(Directory, Entries, Render(~"<p style='color: red'>Home</p>"))),
+        lists:foreach(fun({Html, Error}) ->
+            ?assertError(Error, zev_static:export(Directory, Entries,
+                fun(~"/") -> ~"<p>Home</p>"; (~"/404.html") -> Html end))
+        end, [{~"<base href='/'>", {unsupported_export_element, ~"<base href='/'>"}},
+              {~"<img srcset='a.png 2x'>", {unsupported_export_attribute, ~"srcset"}}])
+    end).
+
 letter_case_collision_test() ->
     with_directory(fun(Directory) ->
         Render = fun(Path) -> <<"<p>", Path/binary, "</p>">> end,

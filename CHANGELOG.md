@@ -23,9 +23,10 @@
   `{export_path_case_collision, First, Second}` on every operating system.
   Assets named `.html` or `.htm` have their local links rewritten for the
   prefix and checked like pages. Exports that used to succeed can now fail:
-  rename one of two case-colliding paths, and in `.html` assets fix broken
-  local links and move inline `<style>` or `style` into a CSS file, as pages
-  already require.
+  rename one of two case-colliding paths, and fix broken local links in `.html`
+  assets. A `.html` asset such as a self-contained `404.html` keeps its own
+  `<style>` element and `style` attributes; addresses inside them are not
+  rewritten or checked.
 
 - **A static export accepts the links browsers accept.** A Google Fonts URL
   containing `|`, a `mailto:` subject with a space and similar external links

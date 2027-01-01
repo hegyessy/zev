@@ -2,10 +2,10 @@
 -module(zev_static_html).
 -moduledoc false.
 -compile(warn_missing_doc).
--export([map_links/2, inspect/1, matches/2]).
+-export([map_links/2, inspect/1, inspect/2, matches/2]).
 -define(LINKS, [<<"href">>, <<"src">>, <<"poster">>, <<"action">>]).
 -define(TAG, ~B#<!--.*?-->|<(?:[^>"']|"[^"]*"|'[^']*')*>#).
--define(TOKENS, ~B#<!--.*?-->|(?i:<script\b)(?:[^>"']|"[^"]*"|'[^']*')*>.*?(?i:</script\s*>)|<(?:[^>"']|"[^"]*"|'[^']*')*>#).
+-define(TOKENS, ~B#<!--.*?-->|(?i:<script\b)(?:[^>"']|"[^"]*"|'[^']*')*>.*?(?i:</script\s*>)|(?i:<style\b)(?:[^>"']|"[^"]*"|'[^']*')*>.*?(?i:</style\s*>)|<(?:[^>"']|"[^"]*"|'[^']*')*>#).
 
 map_links(Html, Fun) ->
     replace(Html, [{At, Size, tag(Tag, Fun)} || {At, Size, Tag} <- tags(Html)]).
@@ -17,22 +17,31 @@ tag(Tag, Fun) ->
         lists:member(Name, ?LINKS)],
     replace(Tag, Changes).
 
-inspect(Html) ->
-    {Ids, Links} = lists:foldl(fun({_, _, Tag}, Acc) -> inspect_tag(Tag, Acc) end,
+inspect(Html) -> inspect(Html, page).
+
+%% A page keeps its CSS in files, where `url(...)` destinations are checked.
+%% An HTML asset, such as a self-contained error page, may carry its own
+%% styles; they are written as rendered and their destinations are not checked.
+inspect(Html, Kind) when Kind =:= page; Kind =:= asset ->
+    {Ids, Links} = lists:foldl(fun({_, _, Tag}, Acc) -> inspect_tag(Tag, Kind, Acc) end,
         {[], []}, tags(Html)),
     case length(Ids) =:= length(lists:usort(Ids)) of
         true -> #{ids => Ids, links => Links};
         false -> error(duplicate_html_id)
     end.
 
-inspect_tag(Tag, {Ids, Links}) ->
-    case re:run(Tag, ~B#^<(base|style)(\s|/?>)#,
-            [caseless, {capture, none}]) of
+inspect_tag(Tag, Kind, {Ids, Links}) ->
+    Refused = case Kind of
+        page -> ~B#^<(base|style)(\s|/?>)#;
+        asset -> ~B#^<base(\s|/?>)#
+    end,
+    case re:run(Tag, Refused, [caseless, {capture, none}]) of
         match -> error({unsupported_export_element, Tag});
         nomatch -> ok
     end,
     lists:foldl(fun
         ({<<"id">>, Value, _, _}, {I, L}) -> {[decode(Value) | I], L};
+        ({<<"style">>, _, _, _}, Acc) when Kind =:= asset -> Acc;
         ({Name, _, _, _}, _) when Name =:= <<"srcset">>; Name =:= <<"style">> ->
             error({unsupported_export_attribute, Name});
         ({Name, Value, _, _}, {I, L}) ->
@@ -42,8 +51,8 @@ inspect_tag(Tag, {Ids, Links}) ->
             end
     end, {Ids, Links}, attributes(Tag)).
 
-%% Share one scan for rewriting and inspection. Comments and script contents
-%% stay outside the returned spans; only an element's opening tag is inspected.
+%% Share one scan for rewriting and inspection. Comments and script and style
+%% contents stay outside the returned spans; only an element's opening tag is inspected.
 tags(Html) ->
     lists:filtermap(fun([{At, Size}]) ->
         case binary:part(Html, At, Size) of
