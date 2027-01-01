@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+case "${1:-sqlite}" in
+    sqlite)
+        adapter=zev_sqlite
+        set --
+        unset LEDGER_TEST_PG_PORT LEDGER_TEST_PG_PASSWORD LEDGER_TEST_PG_CA
+        ;;
+    postgres)
+        adapter=zev_postgres
+        set -- -ledger_postgres
+        : "${LEDGER_TEST_PG_PORT:?Run escript scripts/test_postgres --ledger}"
+        ;;
+    *) exit 2 ;;
+esac
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+mkdir _checkouts tests
+for package in zev_http zev_store "$adapter"; do
+    mkdir "_checkouts/$package"
+    src="$here/../../apps/$package"
+    cp -R "$src/src" "$src/rebar.config" "_checkouts/$package/"
+    if [ -d "$src/include" ]; then cp -R "$src/include" "_checkouts/$package/"; fi
+done
+printf '{minimum_otp_vsn, "28"}.\n{deps, [zev_http, zev_store, %s]}.\n' "$adapter" > rebar.config
+(
+    unset LEDGER_TEST_PG_PORT LEDGER_TEST_PG_PASSWORD LEDGER_TEST_PG_CA
+    rebar3 compile
+    ERL_LIBS="$PWD/_build/default/checkouts" erlc -Werror -DTEST -o tests "$here"/*.erl
+)
+erl -noshell "$@" -pa _build/default/checkouts/*/ebin _build/default/lib/*/ebin tests -eval '
+    [non_existing = code:which(M) || M <- [zev, zev_live, zev_channels, zev_websocket]],
+    ok = eunit:test(ledger_scope_tests, [verbose]), halt().'

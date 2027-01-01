@@ -2,11 +2,12 @@
 -mode(compile).
 
 main(["--help"]) ->
-    io:put_chars("Usage: escript scripts/test_postgres [--private-notes | --board]\n"
+    io:put_chars("Usage: escript scripts/test_postgres [--private-notes | --board | --ledger]\n"
         "Requires macOS Apple container 1.5+, running container system, OTP 28+, rebar3 and openssl.\n"
         "Creates a disposable TLS PostgreSQL 17 server for the selected checks.\n"
         "--board also requires Deno 2 and the browsers from (cd tools/browser && deno task browsers).\n");
 main([]) -> main_mode(adapter);
+main(["--ledger"]) -> main_mode(ledger);
 main(["--board"]) -> main_mode(board);
 main(["--private-notes"]) -> main_mode(private_notes);
 main(_) -> main(["--help"]), halt(1).
@@ -81,6 +82,12 @@ fixture(Project, Temp, Name, Mode) ->
         {"ZEV_PG_WRONG_CA", filename:join(Temp, "wrong-ca.crt")},
         {"ZEV_PG_APP_PASSWORD", App}, {"ZEV_PG_CONTAINER", Name}],
     case Mode of
+        ledger ->
+            LedgerEnv = [{"LEDGER_TEST_PG_PORT", integer_to_list(Port)},
+                {"LEDGER_TEST_PG_PASSWORD", Admin},
+                {"LEDGER_TEST_PG_CA", filename:join(Temp, "ca.crt")}],
+            command(["sh", "experiments/ledger/verify", "postgres"], Project, LedgerEnv, 300000),
+            io:put_chars("PostgreSQL ledger checks passed.\n");
         board ->
             BoardEnv = [{"BOARD_TEST_PG_PORT", integer_to_list(Port)},
                 {"BOARD_TEST_PG_PASSWORD", Admin},
