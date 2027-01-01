@@ -164,7 +164,9 @@ statement(C, SQL, Cache) ->
     end.
 
 failure(#error{code = ~"23505"}) -> {error, unique};
-failure(#error{code = ~"23503"}) -> {error, reference};
+%% PostgreSQL 18 reports a delete refused by ON DELETE RESTRICT as 23001;
+%% earlier versions use 23503 for it, as every version does for an insert.
+failure(#error{code = Code}) when Code =:= ~"23503"; Code =:= ~"23001" -> {error, reference};
 failure(#error{code = Code}) when Code =:= ~"55P03"; Code =:= ~"40P01" -> {error, busy};
 failure(_) -> {error, unavailable}.
 
