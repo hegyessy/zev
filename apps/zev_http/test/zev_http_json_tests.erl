@@ -86,7 +86,7 @@ json_limit_precedes_media_type_and_decode_test() ->
         #{request => #{body => ~"x", headers => #{}}}, #{max_bytes => 0})).
 
 json_invalid_options_test_() ->
-    [?_assertError(invalid_json_body_options, zev_http:json_body(#{}, Options)) ||
+    [?_assertError({invalid_option, json_body, _, _}, zev_http:json_body(#{}, Options)) ||
         Options <- [[], undefined, 4, #{max_bytes => -1}, #{max_bytes => 1.0},
             #{max_bytes => infinity}, #{max_bytes => ~"4"}, #{unknown => 1},
             #{max_bytes => 4, unknown => 1}]].

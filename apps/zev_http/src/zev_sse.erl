@@ -8,7 +8,7 @@ Experimental server-sent events from current application state.
 an initial snapshot, then rereads on coalesced `zev_events:publish/1` notifications
 and heartbeats. Suppresses identical frames; heartbeats then send comments.
 No history or `Last-Event-ID` replay; reconnections receive current state.
-Start `zev_web` for the notifier.
+Starting `zev_web` starts `zev_channels`, which owns the notifier.
 
 Callbacks run after middleware returns: fetch fresh state/authorization. HEAD
 sends headers without callbacks. Payloads are UTF-8 data without HTML escaping;
@@ -26,6 +26,7 @@ zero-argument function returning `close` or
 `#{id => BinaryId, event => BinaryName, data => UTF8Iodata}`. ID/name: at most
 256 bytes without CR/LF/NUL; name must be nonempty.
 """.
+-spec response([term()], fun(() -> close | map())) -> zev_http:response().
 response(Topics, Snapshot) -> response(Topics, Snapshot, #{}).
 -doc """
 Builds/validates a 200 response with empty body and stream metadata.
@@ -35,8 +36,8 @@ Options/defaults: `authorize` (zero-argument predicate; default always `true`),
 `heartbeat_ms` (10000, range 1..10000), `max_duration_ms` (300000, 1..300000),
 `max_event_bytes` (65536, 1..16777216), `work_timeout_ms` (5000, positive).
 Byte limit includes the encoded frame. Headers: `text/event-stream; charset=utf-8`
-and `cache-control: no-store`. Unknown options raise
-`{invalid_option, sse, options, Reason}`; invalid settings fail validation.
+and `cache-control: no-store`. Invalid options raise
+`{invalid_option, sse, Key, Reason}`.
 
 Authorization must return `true` before each snapshot and again before a frame
 is sent. A snapshot equal to the last frame sent is not sent again and gets no
@@ -48,6 +49,7 @@ bounds snapshot work/writes; duration limits and notifier failure also end strea
 Callbacks must tolerate repetition and recheck permissions themselves.
 No callbacks/subscriptions run until the middleware chain returns.
 """.
+-spec response([term()], fun(() -> close | map()), map()) -> zev_http:response().
 response(Topics, Snapshot, Options) ->
     zev_options:allowed(Options, [authorize, unauthorized, heartbeat_ms, max_duration_ms, max_event_bytes, work_timeout_ms], sse),
     Stream = maps:merge(#{topics => Topics, snapshot => Snapshot,
@@ -63,21 +65,29 @@ validate(#{status := 200, body := <<>>, headers := Headers, stream := Stream}) -
         heartbeat_ms := Heartbeat, max_duration_ms := Duration, max_event_bytes := Bytes} = Stream,
     true = is_list(Topics) andalso Topics =/= [] andalso length(Topics) =< 16,
     true = lists:all(fun(T) -> erlang:external_size(T) =< 256 end, Topics),
-    true = is_function(Snapshot, 0) andalso is_function(Authorize, 0),
-    true = is_integer(Heartbeat) andalso Heartbeat > 0 andalso Heartbeat =< 10000,
-    true = is_integer(Duration) andalso Duration > 0 andalso Duration =< 300000,
-    true = is_integer(Bytes) andalso Bytes > 0 andalso Bytes =< 16777216,
+    true = is_function(Snapshot, 0),
+    zev_options:require(is_function(Authorize, 0), sse, authorize, {expected_function, 0}),
+    interval(heartbeat_ms, Heartbeat, 10000),
+    interval(max_duration_ms, Duration, 300000),
+    interval(max_event_bytes, Bytes, 16777216),
     WorkTimeout = maps:get(work_timeout_ms, Stream, 5000),
-    true = is_integer(WorkTimeout) andalso WorkTimeout > 0,
+    zev_options:require(is_integer(WorkTimeout) andalso WorkTimeout > 0,
+        sse, work_timeout_ms, expected_positive_integer),
     %% A denial is static application content, validated before streaming starts.
     case maps:find(unauthorized, Stream) of
-        {ok, Event} -> _ = encode(Event, Bytes);
+        {ok, Event} ->
+            try encode(Event, Bytes)
+            catch error:_ -> error({invalid_option, sse, unauthorized, invalid_event}) end;
         error -> ok
     end,
     true = maps:get(<<"content-type">>, Headers) =:= <<"text/event-stream; charset=utf-8">>,
     false = maps:is_key(<<"content-encoding">>, Headers),
     ok;
 validate(_) -> error(invalid_stream_response).
+
+interval(Key, Value, Max) ->
+    zev_options:require(is_integer(Value) andalso Value > 0 andalso Value =< Max,
+        sse, Key, {expected_range, 1, Max}).
 
 -doc false.
 encode(#{id := Id, event := Event, data := Data}, Limit) ->

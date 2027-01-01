@@ -10,6 +10,7 @@ ends at ordinary response return, excluding SSE lifetime.
 -export([middleware/0, middleware/1, format/1]).
 
 -doc "Returns access logging middleware at Logger level `notice`; equivalent to `middleware(#{})`.".
+-spec middleware() -> zev_http:middleware().
 middleware() -> middleware(#{}).
 -doc """
 Returns access middleware; `level` defaults to `notice`.
@@ -21,6 +22,7 @@ Levels: `debug`, `info`, `notice`, `warning`, `error`, `critical`, `alert`,
 Validates responses before logging success. Report: `event => zev_request_completed`,
 `method`, `route`, `status`, `duration_us`; Logger metadata: `zev_component => access`.
 """.
+-spec middleware(#{level => logger:level()}) -> zev_http:middleware().
 middleware(Options) ->
     zev_options:allowed(Options, [level], request_log),
     Level = maps:get(level, Options, notice),
