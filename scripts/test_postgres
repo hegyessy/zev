@@ -2,10 +2,12 @@
 -mode(compile).
 
 main(["--help"]) ->
-    io:put_chars("Usage: escript scripts/test_postgres [--private-notes]\n"
+    io:put_chars("Usage: escript scripts/test_postgres [--private-notes | --board]\n"
         "Requires macOS Apple container 1.5+, running container system, OTP 28+, rebar3 and openssl.\n"
-        "Creates a disposable TLS PostgreSQL 17 fixture and runs the standalone packaged adapter checks.\n");
+        "Creates a disposable TLS PostgreSQL 17 server for the selected checks.\n"
+        "--board also requires Deno 2 and the browsers from (cd tools/browser && deno task browsers).\n");
 main([]) -> main_mode(adapter);
+main(["--board"]) -> main_mode(board);
 main(["--private-notes"]) -> main_mode(private_notes);
 main(_) -> main(["--help"]), halt(1).
 
@@ -79,6 +81,15 @@ fixture(Project, Temp, Name, Mode) ->
         {"ZEV_PG_WRONG_CA", filename:join(Temp, "wrong-ca.crt")},
         {"ZEV_PG_APP_PASSWORD", App}, {"ZEV_PG_CONTAINER", Name}],
     case Mode of
+        board ->
+            BoardEnv = [{"BOARD_TEST_PG_PORT", integer_to_list(Port)},
+                {"BOARD_TEST_PG_PASSWORD", Admin},
+                {"BOARD_TEST_PG_CA", filename:join(Temp, "ca.crt")},
+                {"BOARD_TEST_PG_WRONG_CA", filename:join(Temp, "wrong-ca.crt")}],
+            command(["rebar3", "compile"], Project, [], 300000),
+            [command(["sh", "examples/board/" ++ Step], Project, BoardEnv, 300000)
+                || Step <- ["check", "verify"]],
+            io:put_chars("PostgreSQL board checks passed.\n");
         adapter ->
             consumer(Project, Temp, Name, Env),
             io:put_chars("PostgreSQL adapter checks passed.\n");

@@ -1,10 +1,22 @@
 # Recover a committed board move
 
 Run `rebar3 compile` and `examples/board/check` from the repository root
-on OTP 28. This tests SQLite on disk. Set `BOARD_TEST_PG_PORT` and
-`BOARD_TEST_PG_PASSWORD` for a disposable local PostgreSQL 17 server to
-repeat the same checks in a random schema. The tests create and drop that
-schema in the postgres database using its postgres account.
+on OTP 28. This tests SQLite on disk. For PostgreSQL 17, use a disposable
+local server. The tests create and drop a random schema in the postgres
+database using its postgres account.
+
+On macOS with Apple container 1.5+ running, OpenSSL, Deno 2 and the browsers
+installed as described below, run `escript scripts/test_postgres --board`.
+It provisions a temporary TLS server, checks that an unrelated CA is
+rejected, then runs the store and browser checks. Expect an unknown-CA
+report during that negative test and a final “PostgreSQL board checks passed.”
+
+To use your own disposable fixture, set `BOARD_TEST_PG_PORT`,
+`BOARD_TEST_PG_PASSWORD` and `BOARD_TEST_PG_CA` (a path to the trusted PEM
+CA file) before running `examples/board/check` and `examples/board/verify`.
+The fixture connects to 127.0.0.1 and verifies a certificate for
+`localhost`, including through the fault proxy. Unset those variables
+to return to SQLite.
 
 Each board database holds one card. A move includes a 16–64 character
 operation key, expected revision and destination. A client should generate
@@ -57,7 +69,9 @@ session table. Use serve alone on restarts. For PostgreSQL set
 `$BOARD_DIR/postgres.config` containing one Erlang term. Use the
 `#{connection => Options, schema => Schema}.` shape from `zev_postgres`
 with an existing dedicated schema and a primary using READ COMMITTED.
-Use a verified encrypted connection for remote databases. Keep the
+For TCP, set `ssl => required` and include `{verify, verify_peer}`,
+the trusted CA and the expected server name in `ssl_opts`. See the
+[PostgreSQL example](../../docs/site/priv/docs/snippets/postgres_store.txt). Keep the
 migration role separate and restrict the serving role to normal reads,
 writes and sequence use. The connection pool checks the schema at startup.
 
