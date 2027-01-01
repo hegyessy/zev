@@ -194,18 +194,11 @@ apply_upgrade(Root, Original, Planned, Deps, Target, Rebar) ->
         io:format("Updating dependencies with rebar3 upgrade ~s...~n", [Names]),
         case Rebar(Root, ["upgrade", Names], []) of
             0 -> ok;
-            Code -> throw({dependency_failure, Code})
+            Code -> fail(io_lib:format("rebar3 upgrade exited with status ~b", [Code]))
         end
-    catch Class:Reason ->
-        restore(Root, Original),
-        io:format("Dependency update failed (~p:~p). Original config and lock bytes restored; verifying the original build...~n", [Class, Reason]),
-        Verify = try Rebar(Root, ["eunit"], []) catch _:_ -> 1 end,
-        restore(Root, Original),
-        case Verify of
-            0 -> io:format("Original versions build and tests pass.~n");
-            _ -> io:format("Original files are restored, but verification failed. Fix the reported build/access error, then run bin/zev test.~n")
-        end,
-        throw({cli_error, "Upgrade stopped; original dependency files restored."})
+    catch
+        throw:{cli_error, Message} -> roll_back(Root, Original, string:trim(Message, trailing, "."), Rebar);
+        Class:Reason -> roll_back(Root, Original, io_lib:format("unexpected ~p: ~p", [Class, Reason]), Rebar)
     end,
     io:format("Running tests with rebar3 eunit...~n"),
     TestStatus = try Rebar(Root, ["eunit"], []) catch _:_ -> 1 end,
@@ -217,11 +210,52 @@ apply_upgrade(Root, Original, Planned, Deps, Target, Rebar) ->
             [io:format("  ~s~n", [Command]) || Command <- Commands],
             1
     end.
+
+roll_back(Root, Original, Cause, Rebar) ->
+    io:format("Dependency update failed: ~ts.~n", [Cause]),
+    restore(Root, Original),
+    io:format("Original files restored; verifying the original build...~n"),
+    Verify = try Rebar(Root, ["eunit"], []) catch _:_ -> 1 end,
+    %% rebar3 may have rewritten the lock while verifying.
+    restore(Root, Original),
+    case Verify of
+        0 -> io:format("Original versions build and tests pass.~n");
+        _ -> io:format("Original files are restored, but verification failed. Fix the reported build/access error, then run bin/zev test.~n")
+    end,
+    fail("Upgrade stopped; original dependency files restored.").
+
+%% Put back every file that can be put back. One path that cannot be written
+%% must not leave the others upgraded, or hide which ones still are.
+restore(Root, Original) ->
+    Failed = [{Name, Why} || {Name, Value} <- lists:sort(maps:to_list(Original)),
+        {error, Why} <- [write_value(filename:join(Root, Name), Value)]],
+    case Failed of
+        [] -> ok;
+        _ ->
+            Names = [Name || {Name, _} <- Failed],
+            io:format("Rollback is incomplete. Restored to the original: ~ts.~nNot restored: ~ts.~n"
+                "The app now mixes original and upgraded files. Do not build or commit it until every file is restored.~n",
+                [list(lists:sort(maps:keys(Original)) -- Names),
+                    list([io_lib:format("~ts (~p)", [Name, Why]) || {Name, Why} <- Failed])]),
+            %% The original bytes exist only in this process: keep them.
+            try backup(Root, maps:with(Names, Original)) of
+                Commands ->
+                    io:format("The original content was saved. Clear what blocks each path, then run from the app directory:~n"),
+                    [io:format("  ~s~n", [Command]) || Command <- Commands]
+            catch _:_ -> io:format("The original content could not be saved either. Restore those files from Git or a backup.~n")
+            end,
+            fail(["Upgrade stopped with an incomplete rollback. Not restored: ", list(Names), "."])
+    end.
+list([]) -> "none";
+list(Items) -> lists:join(", ", Items).
+
 write_changed(Root, Before, After) ->
-    [write_value(filename:join(Root, N), V) || {N, V} <- maps:to_list(After), V =/= maps:get(N, Before)], ok.
-restore(Root, Files) -> [write_value(filename:join(Root, N), V) || {N, V} <- maps:to_list(Files)], ok.
-write_value(Path, missing) -> case file:delete(Path) of ok -> ok; {error, enoent} -> ok; Error -> error({restore_failed, Path, Error}) end;
-write_value(Path, Data) -> case file:write_file(Path, Data) of ok -> ok; Error -> error({write_failed, Path, Error}) end.
+    [case write_value(filename:join(Root, N), V) of
+        ok -> ok;
+        {error, Why} -> fail(io_lib:format("cannot write ~ts (~p)", [N, Why]))
+    end || {N, V} <- lists:sort(maps:to_list(After)), V =/= maps:get(N, Before)], ok.
+write_value(Path, missing) -> case file:delete(Path) of {error, enoent} -> ok; Result -> Result end;
+write_value(Path, Data) -> file:write_file(Path, Data).
 backup(Root, Original) ->
     Name = ".zev-upgrade-backup-" ++ integer_to_list(erlang:system_time(microsecond)),
     Dir = filename:join(Root, Name), ok = file:make_dir(Dir),

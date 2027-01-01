@@ -145,6 +145,64 @@ local_git_lifecycle_test_() -> {timeout, 40, fun() -> with_dir(fun(Root) ->
     ?assertEqual(1, zev_cli_upgrade:run(Project,#{target=>"v0.1.0-alpha.9",dry_run=>true},Never))
 end) end}.
 
+%% Root ignores file modes, so a folder in a file's place is what cannot be
+%% written here. The script sorts between the two files that must come back.
+rollback_restores_what_it_can_test() -> with_dir(fun(Root) ->
+    Config = iolist_to_binary(["{deps,[", dep(zev, "mirror", "v0.1.0"), "]}.\n"]),
+    put_file(Root, "rebar.config", Config), put_file(Root, "rebar.config.script", ~"CONFIG.\n"),
+    put_file(Root, "rebar.lock", ~"original lock\n"),
+    {ok, #{deps := Deps}} = zev_cli_deps:inspect(Root),
+    Original = zev_cli_upgrade:snapshot(Root, []),
+    Planned = zev_cli_upgrade:rewrite(Original, Deps, "v0.2.0"),
+    Upgrade = fun(Rebar) -> output(fun() ->
+        try zev_cli_upgrade:apply_upgrade(Root, Original, Planned, Deps, "v0.2.0", Rebar)
+        catch throw:{cli_error, Message} -> Message end
+    end) end,
+    %% The ordinary failure: rebar3 could not update, and every file returns.
+    {Stopped, Ordinary} = Upgrade(fun(_, ["upgrade", "zev"], _) -> put_file(Root, "rebar.lock", ~"upgraded lock\n"), 3;
+        (_, ["eunit"], _) -> 0 end),
+    ?assertEqual("Upgrade stopped; original dependency files restored.", Stopped),
+    ?assertNotEqual(nomatch, binary:match(Ordinary, ~"Dependency update failed: rebar3 upgrade exited with status 3.\n")),
+    ?assertEqual(nomatch, binary:match(Ordinary, ~"dependency_failure")),
+    ?assertEqual({Config, ~"original lock\n"}, {read(Root, "rebar.config"), read(Root, "rebar.lock")}),
+    %% A failed restore: the script cannot be written back.
+    Script = filename:join(Root, "rebar.config.script"),
+    Test = self(),
+    {Incomplete, Output} = Upgrade(fun(_, ["upgrade", "zev"], _) ->
+            ok = file:delete(Script), ok = file:make_dir(Script),
+            put_file(Root, "rebar.lock", ~"upgraded lock\n"), 1;
+        (_, ["eunit"], _) -> Test ! verified, 0 end),
+    ?assertEqual("Upgrade stopped with an incomplete rollback. Not restored: rebar.config.script.", Incomplete),
+    ?assertEqual({Config, ~"original lock\n"}, {read(Root, "rebar.config"), read(Root, "rebar.lock")}),
+    ?assert(filelib:is_dir(Script)),
+    [?assertNotEqual({Line, nomatch}, {Line, binary:match(Output, Line)}) || Line <- [
+        ~"Restored to the original: rebar.config, rebar.lock.\n",
+        ~"Not restored: rebar.config.script (eisdir).\n",
+        ~"The app now mixes original and upgraded files."]],
+    ?assertEqual(nomatch, binary:match(Output, ~"write_failed")),
+    %% The only copy of the original script was in memory; it is kept, with
+    %% the command that puts it back once the folder is out of the way.
+    [Saved] = filelib:wildcard(filename:join(Root, ".zev-upgrade-backup-*/rebar.config.script")),
+    ?assertEqual({ok, ~"CONFIG.\n"}, file:read_file(Saved)),
+    ?assertNotEqual(nomatch, binary:match(Output, ~"/rebar.config.script' 'rebar.config.script'\n")),
+    %% A half-restored app is not built to "verify the original".
+    receive verified -> error(verified_a_mixed_app) after 0 -> ok end
+end).
+
+output(Fun) ->
+    Leader = group_leader(), Test = self(),
+    Collector = spawn_link(fun Loop() -> receive {io_request, From, Ref, Request} ->
+        Test ! {output, case Request of
+            {put_chars, _, M, F, A} -> apply(M, F, A);
+            {put_chars, _, Chars} -> Chars
+        end},
+        From ! {io_reply, Ref, ok}, Loop()
+    end end),
+    group_leader(Collector, self()),
+    Result = try Fun() after group_leader(Leader, self()), unlink(Collector), exit(Collector, kill) end,
+    {Result, unicode:characters_to_binary(printed())}.
+printed() -> receive {output, Chars} -> [Chars | printed()] after 0 -> [] end.
+
 %% A stand-in git on PATH answers for the repository: no test reaches a remote.
 git_deadline_test_() -> {timeout, 20, fun() -> with_git(~"exec sleep 30\n", fun(Root) ->
     Started = erlang:monotonic_time(millisecond),
