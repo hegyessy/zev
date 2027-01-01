@@ -157,7 +157,10 @@ read_capacity(Options) ->
             Where = lists:duplicate(N, {id, gt, 0}),
             zev_store:all(S, library_book, #{where => Where})
         end,
-        ?assertEqual({ok, [Book]}, Read(300)),
+        %% A statement longer than 4,096 bytes is sent without being prepared.
+        %% This is the longest the 128-comparison budget allows: about 4,400.
+        ?assertEqual({ok, [Book]}, zev_store:all(S, library_book,
+            #{where => lists:duplicate(127, {catalog_number, eq, null})})),
         ?assertEqual(0, prepared(S)),
         [?assertEqual({ok, [Book]}, Read(N)) || N <- lists:seq(1, 20)],
         ?assertEqual(16, prepared(S)),
