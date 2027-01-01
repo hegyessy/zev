@@ -24,7 +24,8 @@ portable_test_() ->
                            {backfill_validation, fun backfill_validation/1},
                            {borrower_report, fun borrower_report/1}, {book_counts, fun book_counts/1},
                            {handled_constraint, fun handled_constraint/1},
-                           {owner_exit, fun owner_exit/1}, {batch, fun batch/1}]].
+                           {owner_exit, fun owner_exit/1}, {batch, fun batch/1},
+                           {unknown_model, fun unknown_model/1}]].
 
 durable_test_() ->
     [{atom_to_list(A) ++ " " ++ atom_to_list(Name),
@@ -336,6 +337,83 @@ batch_errors(S) ->
     ?assertEqual({ok, [Before, After]}, zev_store:all(S, library_member)),
     ?assertEqual({ok, []}, zev_store:all(S, library_book)).
 
+%% Every function that can name a model, by argument, row, change or page
+%% continuation. The model `nope` is not in the store's list.
+model_calls() ->
+    Row = #{id => 1, name => ~"Ada", '__meta__' => #{model => nope, revision => ~"r"}},
+    New = #{model => nope, original => new, submitted => #{}, changes => #{}, errors => #{}},
+    Edit = New#{original := Row},
+    Member = zev_model:change(library_member, #{name => ~"Ada"}),
+    [{{new, 2}, fun(S) -> zev_store:new(S, nope) end},
+     {{create, 3}, fun(S) -> zev_store:create(S, nope, #{}) end},
+     {{update, 3}, fun(S) -> zev_store:update(S, Row, #{name => ~"Kim"}) end},
+     {{save, 2}, fun(S) -> zev_store:save(S, New) end},
+     {{save, 2}, fun(S) -> zev_store:save(S, Edit) end},
+     {{save_all, 2}, fun(S) -> zev_store:save_all(S, [New]) end},
+     {{save_all, 2}, fun(S) -> zev_store:save_all(S, [Member, Edit]) end},
+     {{delete, 2}, fun(S) -> zev_store:delete(S, Row) end},
+     {{get, 3}, fun(S) -> zev_store:get(S, nope, 1) end},
+     {{all, 2}, fun(S) -> zev_store:all(S, nope) end},
+     {{all, 3}, fun(S) -> zev_store:all(S, nope, #{limit => 1}) end},
+     {{page, 3}, fun(S) -> zev_store:page(S, nope, #{limit => 1}) end},
+     {{page, 2}, fun(S) -> zev_store:page(S, {page, nope, #{limit => 1}, #{id => 1}}) end},
+     {{summarize, 3}, fun(S) ->
+         zev_store:summarize(S, nope, #{group_by => id, select => #{total => count}})
+      end},
+     {{load, 3}, fun(S) -> zev_store:load(S, Row, []) end},
+     {{scope, 2}, fun(S) -> zev_store:scope(S, #{nope => #{name => ~"Ada"}}) end}].
+
+%% A function added to zev_store must join the table or this list.
+model_calls_cover_exports_test() ->
+    Other = [{open, 2}, {open, 3}, {close, 1}, {temporary, 2}, {temporary, 3}, {plan, 1},
+             {migrate, 1}, {transaction, 2}, {snapshot, 2}, {maintenance, 3}, {schema, 2},
+             {module_info, 0}, {module_info, 1}],
+    Covered = lists:usort([Function || {Function, _} <- model_calls()]),
+    ?assertEqual(lists:sort(zev_store:module_info(exports)), lists:sort(Covered ++ Other)).
+
+%% The failure names the model. Neither the reason nor a stack frame's
+%% arguments may carry the store's schemas.
+unknown_model(Call, Handle) ->
+    try Call(Handle) of
+        Result -> error({returned, Result})
+    catch error:Reason:Stack ->
+        ?assertEqual({unknown_model, nope}, Reason),
+        ?assertEqual([], [Frame || {_, _, Args, _} = Frame <- Stack, is_list(Args)])
+    end.
+
+unknown_model(S) ->
+    Scoped = zev_store:scope(S, #{library_member => #{name => ~"Ada"}}),
+    %% A second scope is refused before its rules are read.
+    Calls = fun(Handle) ->
+        [Call || {Name, Call} <- model_calls(),
+                 Name =/= {scope, 2} orelse element(1, element(1, Handle)) =/= scoped]
+    end,
+    Check = fun(Handle) -> [unknown_model(Call, Handle) || Call <- Calls(Handle)], ok end,
+    ok = Check(S),
+    ok = Check(Scoped),
+    ?assertError({unknown_model, library_book}, zev_store:all(Scoped, library_book)),
+    [begin
+        ?assertEqual(ok, zev_store:transaction(Store, Check)),
+        ?assertEqual(ok, zev_store:snapshot(Store, Check)),
+        %% Nothing was written, inside or outside a transaction.
+        ?assertEqual({ok, []}, zev_store:all(S, library_member)),
+        %% An uncaught failure rolls the transaction back and frees the connection.
+        ?assertError({unknown_model, nope}, zev_store:transaction(Store, fun(Tx) ->
+            {ok, _} = zev_store:create(Tx, library_member, #{name => ~"Ada"}),
+            zev_store:all(Tx, nope)
+        end)),
+        ?assertError({unknown_model, nope}, zev_store:snapshot(Store, fun(View) ->
+            zev_store:get(View, nope, 1)
+        end)),
+        ?assertEqual({ok, []}, zev_store:all(S, library_member))
+     end || Store <- [S, Scoped], supports_scope(Store)],
+    ?assertMatch({ok, #{name := ~"Ada"}}, zev_store:create(S, library_member, #{name => ~"Ada"})).
+
+%% The memory adapter rejects scoped work, so it cannot open a transaction.
+supports_scope({{scoped, _}, _, _} = Scoped) ->
+    zev_store:all(Scoped, library_member) =/= {error, unsupported};
+supports_scope(_) -> true.
+
 search(S) ->
     {ok, A} = zev_store:create(S, library_book, #{title => ~"100%_雪"}),
     {ok, B} = zev_store:create(S, library_book, #{title => ~"Other", catalog_number => ~"a%_雪b"}),
@@ -415,9 +493,10 @@ page_validation_test() ->
              Q#{where => [{seek, [{id, asc}], #{id => 1}}]},
              Q#{where => [{id, in, [1 | bad]}]}, Q#{order_by => [{id, asc} | bad]}]],
         [?assertEqual({error, invalid_query}, zev_store:page(S, Bad)) || Bad <-
-            [done, {page, unknown, Q, #{}}, {page, library_book, Q, #{id => 0}},
+            [done, {page, library_book, Q, #{id => 0}},
              {page, library_book, Q#{order_by => [{title,asc}]}, #{id => 1, title => null}},
-             {page, library_book, Q, #{id => ~"unexpected"}}]]
+             {page, library_book, Q, #{id => ~"unexpected"}}]],
+        ?assertError({unknown_model, unknown}, zev_store:page(S, {page, unknown, Q, #{}}))
     end).
 
 book_pages(S) ->
