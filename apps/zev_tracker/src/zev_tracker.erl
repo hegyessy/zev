@@ -139,6 +139,10 @@ Produce one packet and the next stream state. Use one stream per peer.
 If a stream is lost, rotate the origin epoch before sending again to any
 receiver retaining the old sequence. A wholesale replacement can be
 smaller as a snapshot, so the change count never exceeds the local limit.
+
+A tracker whose epoch is below the stream's breaks the increasing-epoch
+rule of `new/2` and raises `stale_epoch`. The error carries neither the
+tracker nor the stream. Start the origin again with a higher epoch.
 """.
 -spec next(tracker(), stream()) -> {packet(), stream()}.
 next(#local{epoch = E, entries = Rows, limit = Limit},
@@ -154,7 +158,10 @@ next(#local{epoch = E, entries = Rows, limit = Limit},
             end;
         _ -> snapshot(E, N, Rows)
     end,
-    {Packet, #stream{epoch = E, seq = N, sent = Rows}}.
+    {Packet, #stream{epoch = E, seq = N, sent = Rows}};
+%% A missing clause would raise function_clause with the tracker, and so
+%% every identity and metadata value, in the frame.
+next(#local{}, #stream{}) -> error(stale_epoch).
 
 snapshot(E, N, Rows) ->
     {snapshot, E, N, [{Key, Id, Meta} || Key := {Id, Meta} <- Rows]}.

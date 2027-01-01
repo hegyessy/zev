@@ -84,6 +84,34 @@ boot_and_key_reuse_test() ->
     {ok, D} = zev_replica:accept({delta,5,4,{[{2,new,3}],[],[]}},6,C),
     ?assertEqual({5,#{2 => {new,3}}}, zev_replica:view(7,D)).
 
+%% A restart that reuses an older boot number breaks the increasing-epoch rule.
+%% The error names the mistake and repeats no identity or metadata.
+stale_epoch_does_not_echo_presence_test() ->
+    Marker = ~"PRESENCE-MARKER",
+    Track = fun(Epoch) ->
+        {ok, _, T} = zev_tracker:track(self(), {user, Marker}, #{name => Marker},
+            zev_tracker:new(Epoch, 10)),
+        T
+    end,
+    Current = Track(9),
+    Stale = Track(7),
+    try
+        {{snapshot,9,1,[_]}, Stream} = zev_tracker:next(Current, zev_tracker:stream()),
+        {Class, Reason, Stack} = try zev_tracker:next(Stale, Stream) of _ -> error(expected_failure)
+            catch C:R:S -> {C, R, S} end,
+        ?assertEqual({error, stale_epoch}, {Class, Reason}),
+        Printed = iolist_to_binary(io_lib:format("~0tp", [{Class, Reason, Stack}])),
+        ?assertEqual(nomatch, binary:match(Printed, Marker)),
+        %% The stream is a value: the same and a higher epoch still send.
+        ?assertMatch({{renew,9,2}, _}, zev_tracker:next(Current, Stream)),
+        Rotated = Track(10),
+        ?assertMatch({{snapshot,10,2,[_]}, _}, zev_tracker:next(Rotated, Stream)),
+        _ = zev_tracker:untrack(self(), Rotated)
+    after
+        _ = zev_tracker:untrack(self(), Current),
+        _ = zev_tracker:untrack(self(), Stale)
+    end.
+
 atomic_validation_test() ->
     {ok,R} = zev_replica:accept({snapshot,1,1,[{1,a,0}]},1,empty()),
     lists:foreach(fun(Packet) ->
