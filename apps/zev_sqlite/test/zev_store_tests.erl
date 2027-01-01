@@ -448,9 +448,13 @@ queries(S) ->
     ?assertEqual([~"b"], Titles(#{where => [{title, in, [~"a",~"b",~"c"]},
         {published, gte, {1980,1,1}}], order_by => [{title, asc}], limit => 1})),
     ?assertEqual([Odd,~"b"], Titles(#{where => [{published, ne, null}, {published, lte, {1999,1,1}}]})),
+    %% As in SQL, a comparison with a value skips the undated book. Read it separately.
+    ?assertEqual([~"c"], Titles(#{where => [{published, ne, {1980,2,1}}]})),
+    ?assertEqual([~"a"], Titles(#{where => [{published, eq, null}]})),
     [?assertEqual({error, invalid_query}, zev_store:all(S, library_book, Invalid))
         || Invalid <- [#{where => #{other => 1}}, #{where => [{id,in,1}]},
-            #{where => [{id,not_in,[]}]},
+            #{where => [{id,not_in,[]}]}, #{where => [{published,lt,null}]},
+            #{where => [{published,in,[null]}]},
             #{where => #{available => 1}}, #{include => [invalid]}, #{order_by => [{title, bad}]},
             #{order_by => [{title, asc}, {title, desc}]}, #{limit => 0}, #{wher => []}]].
 
@@ -688,6 +692,23 @@ summary_validation_test() ->
             #{group_by => id, select => #{value => Expr}}))
             || Expr <- [{related, loans, due}, {min, available}]]
     end).
+
+%% PostgreSQL returns at most 1664 columns and SQLite 2000. A wider summary
+%% is a mistake in the query, not an outage.
+summary_width_test_() ->
+    Select = fun(N) -> #{list_to_atom("n" ++ integer_to_list(I)) => count || I <- lists:seq(1, N)} end,
+    [{atom_to_list(A) ++ " summary_width", {timeout, 20, fun() ->
+        with_database(A, fun(Open) -> with_store(Open, fun(S) ->
+            {ok, _} = zev_store:create(S, library_book, #{title => ~"Dune"}),
+            Q = #{group_by => id, select => Select(1663)},
+            {ok, [Widest]} = zev_store:summarize(S, library_book, Q),
+            ?assertEqual(1664, map_size(Widest)),
+            [?assertEqual({error, invalid_query},
+                          zev_store:summarize(S, library_book, Q#{select := Select(N)}))
+                || N <- [1664, 2500]],
+            ?assertEqual({ok, []}, zev_store:all(S, library_loan))
+        end) end)
+    end}} || A <- [zev_memory | databases()]].
 
 parent_groups_test_() ->
     [{atom_to_list(A) ++ " parent_groups", fun() ->

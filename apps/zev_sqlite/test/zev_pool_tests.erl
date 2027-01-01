@@ -10,7 +10,7 @@ pool_test_() ->
        fun() -> database(A, fun(Opts) -> run(Test, Opts) end) end}}
      || A <- Adapters, Test <- [startup, ownership, scoped, concurrent, abandoned, expired, lost,
                                 lost_wait, waiting, authorization, overflow, delayed_offer,
-                                late_caller, lost_offer, once]].
+                                late_caller, lost_offer, once, stray]].
 
 database(zev_sqlite, Test) ->
     File = filename:join(os:getenv("TMPDIR", "/tmp"), binary:encode_hex(crypto:strong_rand_bytes(12))),
@@ -259,6 +259,19 @@ check(once) ->
     ?assertEqual(2, counters:get(Count, 1)),
     ?assertThrow(oops, timed(1000, fun(_) -> throw(oops) end)),
     ready(1);
+%% A message outside the pool's protocol is a mistake in the caller. It
+%% must not cost the application its pool or the connections in it.
+check(stray) ->
+    Pool = whereis(?MODULE),
+    Workers = process_info(Pool, links),
+    [?assertEqual({error, invalid_request}, gen_server:call(?MODULE, Stray))
+        || Stray <- [hello, {borrow}, {borrow, soon}, {wait, soon}, {status, 1}]],
+    ok = gen_server:cast(?MODULE, hello),
+    ?MODULE ! hello,
+    ?assertEqual({ok, #{idle => 1, borrowed => 0}}, zev_pool:status(?MODULE)),
+    ?assertEqual(Pool, whereis(?MODULE)),
+    ?assertEqual(Workers, process_info(Pool, links)),
+    ?assertEqual({ok, []}, borrow(fun books/1));
 check(lost) ->
     ?assertEqual({error, unavailable}, borrow(fun(S) -> zev_store:transaction(S, fun create/1) end)),
     ready(1),
