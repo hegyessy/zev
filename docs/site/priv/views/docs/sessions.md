@@ -4,7 +4,7 @@ A session lets your app remember a browser between requests. Here a form and a J
 
 Start with the preferences page from [Forms](/docs/forms#add). It already has sessions set up. In another generated app, run `bin/zev add sessions --dry-run` from the app folder, then `bin/zev add sessions` and `bin/zev build`.
 
-The session [origin](/docs/glossary#origin) must match the scheme, host and port you open in the browser. Setup generates `origin => development`, which follows the local server's printed address unless you set `APP_ORIGIN`. A packaged app needs an explicit origin. See [configuration](/docs/configuration#sessions).
+The session [origin](/docs/glossary#origin) must match the scheme, host and port you open in the browser. A browser leaves out the usual port of a scheme, so `https://app.example.com:443` is the same origin as `https://app.example.com`. Setup generates `origin => development`, which follows the local server's printed address unless you set `APP_ORIGIN`. A packaged app needs an explicit origin. See [configuration](/docs/configuration#sessions).
 
 With the server stopped, add the API routes. This short module keeps the form's explicit origin of `http://127.0.0.1:4000`. If you're following the Fieldnotes tutorial, use [the full application module](/docs/fieldnotes-sessions#api) to preserve your other routes.
 

@@ -28,7 +28,9 @@ Defaults: `origins => []`, `errors => text` (alternative `json`). Invalid/unknow
 settings raise `{invalid_option, csrf, Key, Reason}`.
 
 Session origin is always allowed; extra origins must be exact pathless HTTP(S)
-origins. Check Origin first, Referer only when absent. Missing/malformed evidence,
+origins. A configured origin may write its scheme's default port
+(`https://app.test:443`): it means the same origin without it, which is what
+browsers send. Check Origin first, Referer only when absent. Missing/malformed evidence,
 fresh sessions or missing/ambiguous/wrong tokens return 403. Form parsing retains
 the parser status (e.g. 400/413) with `invalid_csrf_submission`. JSON errors expose
 an `error` code; text uses generic rejection. Missing session middleware raises
@@ -36,9 +38,10 @@ an `error` code; text uses generic rejection. Missing session middleware raises
 """.
 middleware(Options) ->
     zev_options:allowed(Options, [origins, errors], csrf),
-    ExtraOrigins = maps:get(origins, Options, []),
-    zev_options:require(is_list(ExtraOrigins) andalso lists:all(fun zev_origin:valid/1, ExtraOrigins),
+    Origins = maps:get(origins, Options, []),
+    zev_options:require(is_list(Origins) andalso lists:all(fun zev_origin:valid/1, Origins),
         csrf, origins, expected_origin_list),
+    ExtraOrigins = lists:map(fun zev_origin:canonical/1, Origins),
     Format = maps:get(errors, Options, text),
     zev_options:require(lists:member(Format, [text, json]), csrf, errors, expected_text_or_json),
     fun(Ctx, Next) ->

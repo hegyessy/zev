@@ -26,6 +26,11 @@ letters/digits/underscores/hyphens), and exact pathless HTTP(S) `origin`.
 Defaults: `development_http => false`, `same_site => lax`, `errors => text`.
 Alternatives: `same_site => strict | none`, `errors => json`.
 
+Write the origin as the browser shows it. A scheme's default port may be
+written or left out: `https://app.test:443` and `https://app.test` are one
+origin, as are `http://localhost:80` and `http://localhost`. Any other port is
+part of the origin.
+
 Normal operation requires HTTPS: Secure, HttpOnly, Path=/ cookie named
 `__Host-zev_<namespace>`. `development_http => true` permits only loopback HTTP,
 names it `zev_dev_<namespace>`, omits Secure, and forbids `same_site => none`.
@@ -234,8 +239,10 @@ config(Options) ->
     end,
     Name = case Dev of true -> <<"zev_dev_", Namespace/binary>>;
                             false -> <<"__Host-zev_", Namespace/binary>> end,
-    Config#{cookie => Name, cookie_options => #{path => <<"/">>, secure => not Dev,
-        http_only => true, same_site => Site}}.
+    %% CSRF and callback checks compare this with the bytes a browser sends.
+    Config#{origin => zev_origin:canonical(Origin), cookie => Name,
+        cookie_options => #{path => <<"/">>, secure => not Dev,
+            http_only => true, same_site => Site}}.
 
 require(Test, Key, Reason) -> zev_options:require(Test, sessions, Key, Reason).
 

@@ -104,6 +104,26 @@ early_error_headers_test() ->
     PublicAllowed = Public(#{<<"origin">> => <<"https://spa.test">>}),
     ?assertNot(maps:is_key(<<"access-control-allow-credentials">>, PublicAllowed)).
 
+%% A browser never sends a scheme's default port, so an allowlist entry that
+%% writes it must match the origin without it. Any other port stays exact.
+default_port_origin_test() ->
+    Options = #{origins => [~"https://spa.test:443", ~"http://localhost:80", ~"https://admin.test:8443"]},
+    M = zev_cors:middleware(Options),
+    Early = zev_cors:early_error_headers(Options),
+    Allow = fun(Origin) ->
+        Preflight = M(ctx(~"OPTIONS", #{~"origin" => Origin,
+            ~"access-control-request-method" => ~"POST"}), fun(_) -> error(not_called) end),
+        Ordinary = M(ctx(~"GET", #{~"origin" => Origin}), fun(_) -> zev_http:text(<<>>) end),
+        {maps:get(status, Preflight),
+         [maps:get(~"access-control-allow-origin", Headers, none) || Headers <-
+            [maps:get(headers, Preflight), maps:get(headers, Ordinary), Early(#{~"origin" => Origin})]]}
+    end,
+    [?assertEqual({204, [Origin, Origin, Origin]}, Allow(Origin)) ||
+        Origin <- [~"https://spa.test", ~"http://localhost", ~"https://admin.test:8443"]],
+    [?assertEqual({Origin, {403, [none, none, none]}}, {Origin, Allow(Origin)}) ||
+        Origin <- [~"https://spa.test:443", ~"http://localhost:80", ~"https://admin.test",
+            ~"https://spa.test:8443", ~"http://spa.test"]].
+
 invalid_config_test() ->
     ?assertError({invalid_option, cors, options, {unknown_keys, [alpha, zeta]}},
         zev_cors:middleware(#{origins => [<<"https://spa.test">>],

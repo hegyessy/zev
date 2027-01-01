@@ -36,6 +36,34 @@ configuration_test() ->
     ?assertEqual(~"no-store", maps:get(~"cache-control", FormHeaders)),
     ?assertEqual(~"same-origin", maps:get(~"referrer-policy", FormHeaders)).
 
+%% The callback URL and the session origin may each write the scheme's default
+%% port or leave it out: all four pairs name one origin. No authority runs
+%% here, so a request that passes the origin check finds the provider unavailable.
+default_port_callback_test() ->
+    Client = zev_supabase:new(#{url => ~"https://localhost:1", key => ~"sb_publishable_synthetic"}),
+    {ok, Store} = zev_session_memory:start_link(#{}),
+    Recover = fun(Callback, Origin) ->
+        Connection = zev_supabase_web:new(#{client => Client, authority => onboarding_authority,
+            callback_url => Callback}),
+        Session = zev_session:middleware(#{store => {zev_session_memory, Store},
+            namespace => ~"onboarding", origin => Origin}),
+        Parent = self(),
+        Pipeline = zev_http:pipeline([Session, zev_supabase_web:middleware(Connection)], fun(Ctx) ->
+            Parent ! {recovered, zev_supabase_web:recover(~"alice@example.test", Ctx)},
+            zev_http:text(~"ok")
+        end),
+        Pipeline(#{request => #{method => ~"GET", headers => #{}, body => <<>>,
+            query_string => <<>>}, state => #{}}),
+        receive {recovered, Result} -> Result after 1000 -> error(missing_result) end
+    end,
+    try
+        [?assertEqual({Callback, Origin, {error, unavailable}}, {Callback, Origin, Recover(Callback, Origin)}) ||
+            Callback <- [~"https://app.test:443/auth/callback", callback()],
+            Origin <- [~"https://app.test:443", ~"https://app.test"]],
+        ?assertError(supabase_callback_origin_mismatch,
+            Recover(~"https://app.test:8443/auth/callback", ~"https://app.test:443"))
+    after gen_server:stop(Store) end.
+
 context(Connection) -> #{zev_supabase => Connection, zev_session => #{config => #{origin => ~"https://app.test"}}}.
 callback() -> ~"https://app.test/auth/callback".
 

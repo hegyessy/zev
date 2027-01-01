@@ -153,6 +153,36 @@ origin_policy_test() -> with_app(fun(Pipeline) ->
     ?assertMatch(#{status := 403}, Handler(request(<<"POST">>, NoOrigin#{<<"referer">> => <<"https://app.test@evil.test/form">>}, <<>>)))
 end).
 
+%% An operator may write the default port; a browser never sends it. Both
+%% spellings configure one origin. Any other port remains a different origin.
+default_port_origin_test_() ->
+    [?_test(begin
+        {ok, Pid} = zev_session_memory:start_link(#{}),
+        try
+            Session = zev_session:middleware(Options#{store => {zev_session_memory, Pid},
+                namespace => ~"test", errors => json}),
+            Pipeline = fun(Handler) -> zev_http:pipeline([Session,
+                zev_csrf:middleware(#{origins => [~"https://spa.test:443", ~"https://admin.test:8443"],
+                    errors => json})], Handler) end,
+            Read = Pipeline(fun(Ctx) -> zev_http:text(maps:get(csrf, maps:get(state, Ctx))) end),
+            #{body := Token, cookies := Cookies} = Read(request(~"GET", #{}, <<>>)),
+            [{Name, {Id, _}}] = maps:to_list(Cookies),
+            H = #{~"cookie" => <<Name/binary, "=", Id/binary>>, ~"x-csrf-token" => Token},
+            Post = fun(Headers) ->
+                maps:get(status, Read(request(~"POST", maps:merge(H, Headers), <<>>)))
+            end,
+            [?assertEqual({Origin, 200}, {Origin, Post(#{~"origin" => Origin})}) ||
+                Origin <- [Sent, ~"https://spa.test", ~"https://admin.test:8443"]],
+            ?assertEqual(200, Post(#{~"referer" => <<Sent/binary, "/form?q=x">>})),
+            [?assertEqual({Origin, 403}, {Origin, Post(#{~"origin" => Origin})}) ||
+                Origin <- [Configured, ~"https://spa.test:443", ~"https://admin.test",
+                    ~"https://admin.test:443", <<Sent/binary, ":8443">>]],
+            ?assertEqual(403, Post(#{~"referer" => <<Configured/binary, "/form">>}))
+        after gen_server:stop(Pid) end
+    end) || {#{origin := Configured} = Options, Sent} <- [
+        {#{origin => ~"https://app.test:443"}, ~"https://app.test"},
+        {#{origin => ~"http://localhost:80", development_http => true}, ~"http://localhost"}]].
+
 cross_session_and_rotation_test() -> with_app(fun(Pipeline) ->
     {Cookie, Token} = boot(Pipeline), {OtherCookie, OtherToken} = boot(Pipeline),
     Read = Pipeline(fun(Ctx) -> zev_http:text(maps:get(csrf, maps:get(state, Ctx))) end),
