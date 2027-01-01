@@ -1,6 +1,6 @@
 // From the repository root on OTP 28:
 // deno run --allow-run=escript --allow-net=127.0.0.1 experiments/channels/journeys.ts
-import { type Client, connect, type Json, startServer } from './client.ts';
+import { type Client, closed, connect, type Json, startServer } from './client.ts';
 
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw Error(message);
@@ -20,16 +20,6 @@ function accepted(reply: Json) {
 function rejected(reply: Json, reason: string) {
   equal([reply.ok, reply.error], [false, reason], 'request rejection');
   check(!('state' in reply), 'rejection included a snapshot');
-}
-
-async function closed(peer: Client) {
-  const { promise, reject } = Promise.withResolvers<never>();
-  const timer = setTimeout(() => reject(Error('socket stayed open')), 5000);
-  try {
-    return (await Promise.race([peer.closed, promise])).code;
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 // Deno's WebSocket constructor cannot set a browser Origin. Send the same

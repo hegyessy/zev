@@ -136,6 +136,16 @@ export class Client {
   }
 }
 
+export async function closed(peer: Client) {
+  const { promise, reject } = Promise.withResolvers<never>();
+  const timer = setTimeout(() => reject(Error('socket stayed open')), 5000);
+  try {
+    return (await Promise.race([peer.closed, promise])).code;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function connect(server: Pick<Server, 'url'>, { autoSeen = true } = {}): Promise<Client> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(server.url);

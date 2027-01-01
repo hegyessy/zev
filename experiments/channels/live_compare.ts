@@ -3,7 +3,7 @@
 import { assert, assertEquals } from '@std/assert';
 import { isolated, key, origin, pause, start } from '../commons/lab.ts';
 import { attr, cohort, connect, type Session } from '../commons/live.ts';
-import { connect as socket, type Server, startServer } from './client.ts';
+import { closed, connect as socket, type Server, startServer } from './client.ts';
 import { pace, targets } from './load.ts';
 
 async function move(page: Session, fields: Record<string, string>, ackMs: number[]) {
@@ -130,8 +130,45 @@ async function bridge(server: Server) {
       assertEquals(second.state.cards[0].lane, 'todo');
       assertEquals(second.state.cards[0].rev, page.field('task-1', 'rev'));
       assert(second.state.cards[0].rev !== card.rev);
+      // The writer disappears after commit. Other consumers must still see the move.
+      const reader = await socket(server);
+      try {
+        const joinBoard = (token: string) => ({ op: 'join', topic: 'board', token });
+        assertEquals((await reader.request(joinBoard(server.reader))).state, second.state);
+        const stale = { card: 1, rev: second.state.cards[0].rev, to: 'doing' };
+        client.send({ id: 90, op: 'lose', ...stale });
+        assertEquals(await closed(client), 1011);
+        assert(!client.inbox.some((m) => m.id === 90));
+        const third = await reader.next();
+        assertEquals(third.topic, 'board');
+        assertEquals(third.state.version, 9);
+        assertEquals(third.state.cards[0].lane, 'doing');
+        assertEquals(await server.command('next'), third.state);
+        await page.until((html) => attr(html, 'board', 'version') === '9');
+        assertEquals(page.field('task-1', 'rev'), third.state.cards[0].rev);
+        const replacement = await socket(server);
+        try {
+          const denied = await replacement.request(joinBoard(server.denied));
+          assertEquals([denied.ok, denied.error], [false, 'forbidden']);
+          assert(!('state' in denied));
+          assertEquals((await replacement.request(joinBoard(server.writer))).state, third.state);
+          const conflict = await replacement.request({ op: 'move', ...stale, to: 'done' });
+          assertEquals([conflict.ok, conflict.error], [false, 'conflict']);
+          assertEquals((await server.command('status')).version, 9);
+          assertEquals((await replacement.request({ op: 'leave' })).ok, true);
+        } finally {
+          replacement.close();
+          await replacement.closed;
+        }
+        assertEquals((await reader.request({ op: 'leave' })).ok, true);
+      } finally {
+        reader.close();
+        await reader.closed;
+      }
       await server.command('leave');
-      console.log(JSON.stringify({ app: 'bridge', erlang: [6, 7, 8], live_to_ws: 7, ws_to_live: 8 }));
+      console.log(
+        JSON.stringify({ app: 'bridge', erlang: [6, 7, 8, 9], live_to_ws: 7, ws_to_live: 8, rejoined: 9 }),
+      );
     } finally {
       client.close();
       await client.closed;
