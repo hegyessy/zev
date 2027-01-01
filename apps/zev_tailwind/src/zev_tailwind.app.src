@@ -1,6 +1,6 @@
 {application, zev_tailwind, [
     {description, "Optional standalone Tailwind CSS build integration"},
-    {vsn, "0.12.0"},
+    {vsn, "0.13.0"},
     {modules, []},
     {registered, []},
     {applications, [kernel, stdlib, crypto]}

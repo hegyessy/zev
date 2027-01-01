@@ -423,7 +423,11 @@ catalog() ->
         (entry(<<"release-0-12-0">>, <<"Release 0.12.0">>, <<"Release history">>,
             <<"Release changes and coordinated upgrade instructions.">>,
             [{<<"changes">>, <<"Changes">>}, {<<"upgrade">>, <<"Upgrade">>}]))
-            #{template => <<"docs/history/0-12-0">>, engine => markdown}
+            #{template => <<"docs/history/0-12-0">>, engine => markdown},
+        (entry(<<"release-0-13-0">>, <<"Release 0.13.0">>, <<"Release history">>,
+            <<"Release changes and coordinated upgrade instructions.">>,
+            [{<<"changes">>, <<"Changes">>}, {<<"upgrade">>, <<"Upgrade">>}]))
+            #{template => <<"docs/history/0-13-0">>, engine => markdown}
     ].
 
 entry(Slug, Title, Group, Description, Sections) ->
