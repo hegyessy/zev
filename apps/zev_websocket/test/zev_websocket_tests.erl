@@ -36,6 +36,61 @@ burst(N, S) when N =< 513 ->
         {[{close, 1008, _}], _} -> N
     end.
 
+join_budget_test() ->
+    Join = #{id => 1, op => join, topic => room, token => invalid},
+    S = lists:foldl(fun(Token, Acc) ->
+        {#{~"error" := ~"forbidden"}, Next} = text(send(Join#{token => Token}, Acc)),
+        receive checked -> ok after 1000 -> error(no_check) end,
+        Next
+    end, socket(), [invalid, throws, invalid]),
+    ?assertMatch({[{close, 1008, _}], _}, send(Join, S)),
+    receive checked -> error(extra_check) after 0 -> ok end.
+
+join_budget_denied_membership_test() ->
+    Join = #{id => 1, op => join, topic => denied, token => alice},
+    S = lists:foldl(fun(_, Acc) ->
+        {[], Pending} = send(Join, Acc),
+        {#{~"error" := ~"forbidden"}, Next} = next(Pending),
+        Next
+    end, socket(), lists:seq(1, 3)),
+    ?assertMatch({[{close, 1008, _}], _}, send(Join, S)).
+
+join_budget_capacity_is_not_forbidden_test() ->
+    Join = #{id => 1, op => join, topic => busy, token => alice},
+    S = lists:foldl(fun(_, Acc) ->
+        {[], Pending} = send(Join, Acc),
+        {#{~"error" := ~"unavailable"}, Next} = next(Pending),
+        Next
+    end, socket(), lists:seq(1, 3)),
+    {_, Joined} = join(~"a", S),
+    ok = zev_websocket:terminate(stop, #{}, Joined).
+
+join_budget_across_leaves_test() ->
+    S = lists:foldl(fun(_, Acc) ->
+        {_, Joined} = join(~"a", Acc),
+        {#{~"ok" := true}, Next} = text(send(#{slot => a, id => 2, op => leave}, Joined)),
+        Next
+    end, socket(), lists:seq(1, 16)),
+    ?assertMatch({[{close, 1008, _}], _},
+        send(#{id => 1, op => join, topic => room, token => alice}, S)).
+
+command_budget_test() ->
+    {_, S1} = join(~"a", socket()),
+    {_, S2} = join(~"b", S1),
+    {_, S3} = join(~"c", S2),
+    Full = lists:foldl(fun({Slot, Id}, Acc) ->
+        {[], Next} = send(#{id => Id, op => block, slot => Slot}, Acc),
+        Next
+    end, S3, [{Slot, Id} || Slot <- [a, b], Id <- lists:seq(1, 8)]),
+    Echo = #{id => 1, op => echo, slot => c},
+    ?assertMatch({#{~"error" := ~"unavailable"}, _}, text(send(Echo, Full))),
+    ?assertMatch({#{~"error" := ~"unavailable"}, _},
+        text(send(#{id => 1, op => join, topic => room, token => alice}, Full))),
+    {#{~"ok" := true}, Room} = text(send(#{id => 9, op => leave, slot => a}, Full)),
+    {[], Sent} = send(Echo, Room),
+    {#{~"echo" := true}, Done} = next(Sent),
+    ok = zev_websocket:terminate(stop, #{}, Done).
+
 identity_test() ->
     Join = #{id => 1, op => join, topic => board, token => alice},
     {[], S} = send(Join#{topic => denied}, socket()),
@@ -58,7 +113,7 @@ slot_limit_test() ->
 
 blocked_join_test() ->
     {[], Pending} = send(#{id => 1, slot => a, op => join, topic => slow, token => alice}, socket()),
-    Pid = receive {blocked, P} -> P after 1000 -> error(no_join) end,
+    Pid = receive {websocket_join_blocked, P} -> P after 1000 -> error(no_join) end,
     Monitor = monitor(process, Pid),
     {_, S} = join(~"b", Pending),
     ok = zev_websocket:terminate(stop, #{}, S),
@@ -70,9 +125,9 @@ blocked_slot_test() ->
     Pending = lists:foldl(fun(Id, Acc) ->
         {[], Next} = send(#{id => Id, op => block, slot => a}, Acc),
         Next
-    end, S, lists:seq(1, 128)),
-    ?assertMatch({[{close, 1008, _}], _}, send(#{id => 128, op => echo, slot => a}, Pending)),
-    ?assertMatch({#{~"error" := ~"unavailable"}, _}, text(send(#{id => 129, op => echo, slot => a}, Pending))),
+    end, S, lists:seq(1, 8)),
+    ?assertMatch({[{close, 1008, _}], _}, send(#{id => 8, op => echo, slot => a}, Pending)),
+    ?assertMatch({#{~"error" := ~"unavailable"}, _}, text(send(#{id => 9, op => echo, slot => a}, Pending))),
     {_, S2} = join(~"b", Pending),
     {[], S3} = send(#{id => 2, op => echo, slot => b}, S2),
     {#{~"slot" := ~"b", ~"id" := 2, ~"echo" := true}, S4} = next(S3),
@@ -164,14 +219,17 @@ event(S) ->
 next(S) -> text(event(S)).
 text({[{text, Data}], S}) -> {json:decode(iolist_to_binary(Data)), S}.
 
+authenticate(~"invalid") -> self() ! checked, {error, forbidden};
+authenticate(~"throws") -> self() ! checked, error(unavailable);
 authenticate(Token) -> {ok, {self(), Token}}.
 
 authorize(_, ~"denied", join) -> false;
 authorize({Owner, _}, ~"private", view) -> Owner =/= self();
 authorize(_, _, _) -> true.
 
+init(_, ~"busy", _) -> {error, unavailable};
 init({Owner, _}, ~"slow", _) ->
-    Owner ! {blocked, self()},
+    Owner ! {websocket_join_blocked, self()},
     receive resume -> {ok, #{}, #{}} end;
 init({Owner, _}, ~"room", Params) ->
     Owner ! {member, self()},

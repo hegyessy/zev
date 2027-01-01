@@ -147,34 +147,10 @@ save(Statement, Columns, Args) ->
     end.
 
 rows(_, {error, Code}) -> failure(Code);
-rows(Columns, Rows) ->
-    try
-        {ok, [#{K => decode(T, V) || {K, T} <- Columns && V <- Row} || Row <- Rows]}
-    catch
-        throw:invalid_row -> {error, invalid_row}
-    end.
+rows(Columns, Rows) -> zev_sqlite_dialect:rows(Columns, Rows).
 
 -doc false.
-encode(true) -> 1;
-encode(false) -> 0;
-encode(Value) when is_tuple(Value) -> zev_iso8601:format(Value);
-encode(Value) -> Value.
-
-decode(_, undefined) -> null;
-decode(boolean, 1) -> true;
-decode(boolean, 0) -> false;
-decode(integer, N) when is_integer(N) -> N;
-decode(text, Text) when is_binary(Text) ->
-    case zev_model:valid(text, Text) of
-        true -> Text;
-        false -> throw(invalid_row)
-    end;
-decode(Type, Text) when Type =:= date; Type =:= timestamp ->
-    case zev_iso8601:parse(Type, Text) of
-        {ok, Value} -> Value;
-        error -> throw(invalid_row)
-    end;
-decode(_, _) -> throw(invalid_row).
+encode(Value) -> zev_sqlite_dialect:encode(Value).
 
 %% SQLite implements ON DELETE RESTRICT via a trigger (1811). Missing targets
 %% during insert and update give the ordinary foreign key code (787).

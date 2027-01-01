@@ -60,7 +60,7 @@ Put GET and POST behind `zev:browser()`. The POST handler checks the answer. On 
             zev_http:redirect(~"/welcome")
     end.</code></pre></div>
 
-To sign in, wrap the form in `zev_passkey:get/3`. Look up the passkey named in the posted answer, check it and store the new counter.
+To sign in, create a ceremony with `zev_passkey:start()`, wrap the form in `zev_passkey:get/3` and save the ceremony with `zev_passkey:keep/2`. Reserve `start/1` for registration. Look up the passkey named in the posted answer, check it and store the new counter.
 
 <div class="code-block"><div class="code-label">Signing in</div><pre tabindex="0"><code>sign_in(#{state := #{form := #{~"credential" := Credential}}} = Ctx) -&gt;
     maybe
@@ -73,7 +73,7 @@ To sign in, wrap the form in `zev_passkey:get/3`. Look up the passkey named in t
         _ -&gt; zev_http:redirect(~"/welcome")
     end.</code></pre></div>
 
-A ceremony lasts ten minutes. Use each challenge once. Renewing the session removes it, and showing the form again starts a new one. Refuse a new passkey whose `id` is already stored. In tests, `zev_webauthn_test` simulates a device and can supply both valid and invalid answers.
+A ceremony lasts ten minutes. Each verification attempt consumes the challenge before checking the answer. Show a fresh form after a failure. Renew the session on success. Refuse a new passkey whose `id` is already stored. In tests, `zev_webauthn_test` simulates a device and can supply both valid and invalid answers.
 
 Passkeys need JavaScript. Offer a recovery process if someone who loses every passkey should be able to regain access. Changing the site's host name orphans every passkey made under the old one. User verification is always required, and the make of device is not checked.
 

@@ -10,7 +10,7 @@ Erlang calls a required set of functions a **behaviour**. An adapter declares on
 
 <div class="table-scroll" tabindex="0" role="region" aria-label="Adapter behaviours"><table><thead><tr><th>Job</th><th>Behaviour</th><th>Supplied modules</th></tr></thead><tbody>
 <tr><td>Rendering</td><td><code>zev_renderer</code></td><td><code>zev_mustache</code>, <code>zev_markdown</code>, <code>zev_content</code></td></tr>
-<tr><td>Sessions</td><td><code>zev_session_store</code></td><td><code>zev_session_memory</code>, <code>zev_session_mnesia</code></td></tr>
+<tr><td>Sessions</td><td><code>zev_session_store</code></td><td><code>zev_session_memory</code>, <code>zev_session_mnesia</code>, <a href="/docs/sessions#redis"><code>zev_session_redis</code></a> (source preview)</td></tr>
 <tr><td>Records</td><td><code>zev_store_adapter</code></td><td><code>zev_sqlite</code>, <code>zev_postgres</code></td></tr>
 </tbody></table></div>
 
@@ -35,6 +35,28 @@ A page selects `#{engine => markdown}` in `zev_view:template/3`. Follow [Markdow
 In an app directory, run `bin/zev add data`. It adds `zev_store` and `zev_sqlite`. Build with a C compiler installed. [Data stores](/docs/state) shows the model, supervised connection and explicit setup.
 
 SQLite uses a table per model, with typed columns and foreign keys. Call `zev_store:temporary(Models, Fun)` to run a test on a fresh database in memory. Use [PostgreSQL](/docs/postgresql) to share a database between servers.
+
+### Edit a JSON document in SurrealDB {#surrealdb}
+
+**Source preview.** Try two edits to one article. The first saves a new title. The second uses an older **revision**, a value that identifies the copy you read. SurrealDB rejects that edit so both people can review the current title.
+
+Use the standalone `zev_surrealdb` client directly. It works with one JSON document at a time. Choose [record storage](/docs/state) for models, relationships, migrations and transactions across records.
+
+With the SurrealDB 4.0.2 server binary, start a temporary database in one terminal. These public example credentials are only for this disposable local process.
+
+@snippet surrealdb_start "Terminal 1 · local database" terminal
+
+Leave the server running. In another terminal, from the Ze'ev source directory with OTP 28 and rebar3, create an empty table and a database user and open the Erlang shell.
+
+@snippet surrealdb_setup "Terminal 2 · framework root" terminal
+
+Expect four `OK` results, then an Erlang prompt. Paste the following lines. The JSON object is an Erlang map with UTF-8 binary keys.
+
+@snippet surrealdb_edit "Erlang shell · edit a draft"
+
+The stale edit returns `{error, conflict}`. The next read still shows “Spring planting”. Deleting with the current revision returns `ok`, and the last read returns `not_found`. Exit with `q().` and stop the server with Ctrl+C. Its data disappears.
+
+For a persistent database use an HTTPS origin, omit `development_http` and supply credentials from server configuration. Use a direct RPC endpoint that returns uncompressed JSON with a Content-Length header. Reserve a schemaless table for this client and give the database user access to every document in it. Authorize readers and editors in your app. Keep the revision alongside each draft. If a write returns `{error, unavailable}`, it may already have succeeded. Read the document and compare the result before deciding whether to submit another edit.
 
 ## Change implementations {#swap}
 

@@ -1,0 +1,1 @@
+surreal start --bind 127.0.0.1:18993 --user local --pass local-only memory

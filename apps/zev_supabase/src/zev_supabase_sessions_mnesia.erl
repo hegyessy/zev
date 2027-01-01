@@ -65,21 +65,24 @@ open(#{table := Table} = Store, Client) ->
     catch _:_ -> {error, storage_key_schema_or_origin} end.
 
 %% All mutations, the expiry index, count and clock watermark commit together.
-%% A timeout after transaction entry is an uncertain write, never a retry signal.
+%% Only our explicit abort before the first write has a known outcome.
 commit(#{table := Table} = Store, Changes, {HighWater, Anchor}, Deadline) ->
     try
-        {atomic, Clock} = mnesia:sync_transaction(fun() ->
+        case mnesia:sync_transaction(fun() ->
             mnesia:write_lock_table(Table),
             {Wall, Mono} = zev_supabase_sessions_clock:sample(),
-            true = Mono < Deadline,
+            Mono < Deadline orelse mnesia:abort(request_expired),
             #{count := Count, high_water := Previous} = Meta = metadata(Store),
             Delta = maps:fold(fun(Key, Row, N) -> N + change(Store, Key, Row) end, 0, Changes),
             NextCount = Count + Delta, true = NextCount >= 0,
             Now = max(Previous, max(Wall, HighWater + max(0, Mono - Anchor))),
             put_meta(Store, Meta#{count => NextCount, high_water => Now}),
             {Now, Mono}
-        end, [], 5),
-        ok = mnesia:sync_log(), {ok, Clock}
+        end, [], 5) of
+            {atomic, Clock} -> ok = mnesia:sync_log(), {ok, Clock};
+            {aborted, request_expired} -> {error, expired};
+            {aborted, _} -> {error, unavailable}
+        end
     catch _:_ -> {error, unavailable} end.
 
 change(#{table := Table} = Store, Key, Row) ->

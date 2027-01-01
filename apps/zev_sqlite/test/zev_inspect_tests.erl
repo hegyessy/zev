@@ -205,7 +205,8 @@ nested_sql(S) ->
     ?assertNot(maps:is_key(sql, Other)).
 
 large_sql(S) ->
-    Where = lists:duplicate(250, {title, eq, ~"Private"}),
+    %% Exceed the SQL trace size while staying within the model query budget.
+    Where = lists:duplicate(80, {loans, none, []}),
     {{ok, []}, #{statements := [#{sql := too_large}, #{sql := Text}]}} =
         zev_inspect:trace(S, #{sql => true}, fun(Db) ->
             {ok, []} = zev_store:all(Db, library_book, #{where => Where}),

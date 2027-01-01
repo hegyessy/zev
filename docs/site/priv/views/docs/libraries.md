@@ -28,10 +28,12 @@ Terms: [middleware](/docs/glossary#middleware), [adapter](/docs/glossary#adapter
 <tr><td><code>zev_store</code></td><td>Models, queries, transactions and connection supervision.</td><td><a href="/docs/state">Guide</a></td></tr>
 <tr><td><code>zev_sqlite</code></td><td>Native tables in a SQLite file. Build with a C compiler.</td><td><a href="/docs/adapters#sqlite">Guide</a></td></tr>
 <tr><td><code>zev_postgres</code></td><td>PostgreSQL adapter for a shared database.</td><td><a href="/docs/postgresql">Guide</a></td></tr>
+<tr><td><code>zev_surrealdb</code></td><td>Read and edit individual JSON documents in SurrealDB 4. Source preview.</td><td><a href="/docs/adapters#surrealdb">Document edits</a></td></tr>
 <tr><td><code>zev_supabase</code></td><td>Supabase Auth and Data API access; independently usable with OTP only.</td><td><a href="/docs/supabase">Guide</a></td></tr>
 <tr><td><code>zev_supabase_web</code></td><td>Optional sign-in, registration/recovery, durable session setup, protected routes and scoped Supabase access for browser sessions and bearer APIs.</td><td><a href="/docs/supabase">Guide</a></td></tr>
 <tr><td><code>zev_session</code></td><td>Server-side sessions; each session change completes as one operation.</td><td><a href="/docs/sessions">Guide</a></td></tr>
 <tr><td><code>zev_session_mnesia</code></td><td>Mnesia session store that survives restarts, for a single server.</td><td><a href="/docs/durable-sessions">Guide</a></td></tr>
+<tr><td><code>zev_session_redis</code></td><td>Share browser sessions on a Redis or Valkey primary. Source preview.</td><td><a href="/docs/sessions#redis">Guide</a></td></tr>
 <tr><td><code>zev_csrf</code></td><td>Session-bound CSRF protection for forms and browser APIs.</td><td><a href="/docs/sessions#add">Guide</a></td></tr>
 <tr><td><code>zev_passkey</code></td><td>Experimental passkey sign-in for apps with sessions: one-time challenge, the <code>&lt;pass-key&gt;</code> browser element, and answer checks.</td><td><a href="/docs/auth#passkeys">Guide</a></td></tr>
 <tr><td><code>zev_webauthn</code></td><td>Experimental passkey (WebAuthn) checks and a simulated device for tests; independently usable with OTP only.</td><td><a href="/docs/auth#passkeys">Guide</a></td></tr>

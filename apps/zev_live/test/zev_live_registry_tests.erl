@@ -6,11 +6,12 @@ limits_validation_test() ->
     Previous = application:get_env(zev_live, limits),
     try
         application:unset_env(zev_live, limits),
-        ?assertMatch(#{max_connections := 256, max_connections_per_session := 16}, zev_live_config:limits()),
+        ?assertMatch(#{max_connections := 256, max_anonymous_connections := 224, max_connections_per_session := 16}, zev_live_config:limits()),
         lists:foreach(fun(Value) ->
             application:set_env(zev_live, limits, Value),
             ?assertError(invalid_live_limits, zev_live_config:limits())
-        end, [[], #{unknown => 1}, #{max_connections => 0}, #{max_connections => infinity},
+        end, [[], #{unknown => 1}, #{max_anonymous_connections => 0},
+            #{max_connections => 4, max_anonymous_connections => 5}, #{max_connections => 0}, #{max_connections => infinity},
             #{max_connections_per_session => -1}, #{request_bytes => 16777217},
             #{render_bytes => 2097153}, #{output_bytes => 2097153}, #{frame_bytes => 1},
             #{callback_timeout_ms => 300001}, #{transport_timeout_ms => 1}]),
@@ -19,6 +20,30 @@ limits_validation_test() ->
             frame_bytes := 1638400},
             zev_live_config:limits())
     after restore_limits(Previous) end.
+
+signed_in_capacity_test() ->
+    with_limits(#{max_connections => 8}, fun() ->
+        lists:foreach(fun(N) ->
+            Id = integer_to_binary(N),
+            {ok, _} = attach(Id, Id, Id, self())
+        end, lists:seq(1, 7)),
+        Full = {error, {capacity, anonymous}},
+        ?assertEqual(Full, zev_live_registry:available(~"tab", ~"b", ~"new", #{params => #{user_id => 1}})),
+        ?assertEqual(Full, attach(~"new", ~"tab", ~"new", self())),
+        ?assertMatch({ok, _}, attach(~"replace", ~"1", ~"1", self())),
+        Context = #{state => #{user_id => ~"verified"}},
+        ok = zev_live_registry:available(~"tab", ~"b", ~"signed", Context),
+        {ok, Signed} = zev_live_registry:attach(~"signed", ~"tab", ~"b", self(),
+            (args(~"signed"))#{context => Context}),
+        ?assertEqual({error, {capacity, node}},
+            zev_live_registry:available(~"second", ~"b", ~"signed", Context)),
+        {ok, Pid} = zev_live_registry:lookup(~"replace", ~"1"),
+        Ref = monitor(process, Pid), exit(Pid, kill), down(Ref, Pid),
+        ?assertMatch({ok, _}, attach(~"new", ~"tab", ~"new", self())),
+        Watch = monitor(process, Signed), exit(Signed, kill), down(Watch, Signed),
+        ?assertEqual(Full, attach(~"guest", ~"other", ~"guest", self())),
+        ok = zev_live_registry:available(~"second", ~"b", ~"signed", Context)
+    end).
 
 fair_admission_and_replacement_test() -> with_limits(#{max_connections => 3, max_connections_per_session => 2}, fun() ->
     {ok, A1} = attach(~"a1", ~"tab1", ~"a", self()),
@@ -44,7 +69,7 @@ fair_admission_and_replacement_test() -> with_limits(#{max_connections => 3, max
 end).
 
 simultaneous_admission_test() ->
-    with_limits(#{max_connections => 8, max_connections_per_session => 2}, fun() ->
+    with_limits(#{max_connections => 8, max_anonymous_connections => 8, max_connections_per_session => 2}, fun() ->
         Owner = self(),
         %% All 32 pass preflight before any attach. Only attach reserves a slot.
         Tabs = [spawn_link(fun() ->
@@ -71,7 +96,7 @@ death_behind_admission_test() ->
         %% Queue the calls ahead of the document's death notification.
         ok = sys:suspend(zev_live_registry),
         {Check, Start} = try
-            Preflight = gen_server:send_request(zev_live_registry, {available, ~"next", ~"a", ~"a"}),
+            Preflight = gen_server:send_request(zev_live_registry, {available, ~"next", ~"a", ~"a", 1}),
             Attach = gen_server:send_request(zev_live_registry,
                 {attach, ~"new", ~"next", ~"a", self(), args(~"a")}),
             exit(Old, kill),

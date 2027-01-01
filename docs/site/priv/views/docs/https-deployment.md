@@ -8,6 +8,10 @@ You will serve the forms app over [HTTPS](/docs/glossary#https), keep its HTTP l
 
 <h2 id="1-keep-the-apps-listener-private">1. Keep the app's listener private</h2>
 
+For Live, limit simultaneous streams per client address at your trusted proxy, for example to 16 per address. Count across cookies and use the address observed at the trusted edge. Allow for shared networks. Live reserves one eighth of the node limit (rounded down) for requests where your authentication middleware assigns a verified integer or nonempty binary `user_id` in `state`. Never copy that value from client input. Keep checking access in each component. See [Live limits](/docs/live-member-editor#limits).
+
+Rate-limit requests that start new sessions at the proxy. For example, begin with ten new form or token requests per minute per client address and tune for shared networks. Budget total new sessions over the idle lifetime below the store capacity. The memory store defaults to 10,000 sessions and 30 minutes idle. When full it refuses new sessions with 503.
+
 The session [origin](/docs/glossary#origin) must match the browser’s public HTTPS address, without a path or trailing slash. Ze'ev does not derive it from `Host` or forwarded headers.
 
 `127.0.0.1` allows a proxy on the same machine to reach the app. Keep port 4000 closed to public connections. A proxy elsewhere needs a private network connection restricted to that proxy.

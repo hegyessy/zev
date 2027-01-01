@@ -1,0 +1,11 @@
+children() ->
+    Options = [{name, {local, fieldnotes_redis}}, {host, "127.0.0.1"}, {port, 6379}],
+    [#{id => fieldnotes_redis, start => {eredis, start_link, [Options]}}].
+
+config() ->
+    Store = zev_session_redis:new(#{connection => fieldnotes_redis,
+        prefix => ~"fieldnotes-dev"}),
+    #{port => 4000,
+      views => #{layout => ~"layouts/site"},
+      sessions => #{store => {zev_session_redis, Store},
+          origin => ~"http://127.0.0.1:4000", development_http => true}}.

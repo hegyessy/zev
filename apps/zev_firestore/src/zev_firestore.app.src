@@ -1,6 +1,6 @@
 {application, zev_firestore, [
     {description, "Revision-checked Firestore documents for Erlang"},
-    {vsn, "0.11.1"},
+    {vsn, "0.12.0"},
     {modules, []},
     {registered, []},
     {applications, [kernel, stdlib, crypto, public_key, ssl]}

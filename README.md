@@ -232,7 +232,7 @@ See [CLI diagnostics](https://hegyessy.github.io/zev-docs/docs/cli/) for what it
 
 ## Upgrade an app
 
-Read the [0.11.1 release notes](https://hegyessy.github.io/zev-docs/docs/release-0-11-1/)
+Read the [0.12.0 release notes](https://hegyessy.github.io/zev-docs/docs/release-0-12-0/)
 before changing dependencies. Check for removed packages and any steps
 needed to preserve application data.
 
@@ -455,6 +455,7 @@ resource refresh. See [Templates](https://hegyessy.github.io/zev-docs/docs/templ
 | zev_env | Explicit environment settings and secret-file reads | OTP only |
 | zev_session | Optional server-side sessions and bounded memory store | HTTP, OTP crypto |
 | zev_session_mnesia | Optional durable session adapter | Session; OTP Mnesia |
+| zev_session_redis | [Shared sessions on Redis or Valkey](docs/site/priv/views/docs/sessions.md) (source preview) | Session, eredis, OTP SSL |
 | zev_csrf | Session-bound protection for forms and JSON requests | Session, HTTP |
 | zev_cors | Explicit browser cross-origin permissions | HTTP |
 | zev_webauthn | Experimental passkey (WebAuthn) checks and a simulated test device | OTP crypto only |
@@ -462,6 +463,7 @@ resource refresh. See [Templates](https://hegyessy.github.io/zev-docs/docs/templ
 | zev_store | Models, queries, transactions and supervised connections | OTP crypto |
 | zev_sqlite | Native SQLite tables | Store, esqlite (needs a C compiler) |
 | zev_postgres | PostgreSQL tables | Store, epgsql, OTP SSL |
+| zev_surrealdb | Optional [revision-checked JSON documents](docs/site/priv/views/docs/adapters.md) in SurrealDB 4 (source preview) | OTP public_key, SSL, crypto |
 | zev_supabase | Optional HTTP Data API, Auth and server token handles | OTP public_key, SSL, crypto |
 | zev_firestore | Optional [revision-checked Firestore documents](docs/site/priv/views/docs/adapters.md) (source preview) | OTP public_key, SSL, crypto |
 | zev_supabase_web | Optional sign-in, protected routes and scoped Supabase contexts | Supabase, HTTP, session, env |
@@ -490,7 +492,7 @@ You need the [tools](#scaffold-an-application) listed above.
 
    ```erlang
    {deps, [
-       {zev_router, "~> 0.11.1"}
+       {zev_router, "~> 0.12.0"}
    ]}.
    ```
 
