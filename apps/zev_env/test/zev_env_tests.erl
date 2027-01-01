@@ -53,6 +53,20 @@ secret_display_and_errors_test() -> with_env("secret-sentinel-9281", fun(Name) -
     end
 end).
 
+%% A plain key, or a value revealed twice, is the accident the wrapper covers:
+%% the whole exception, stack frames included, must not repeat the argument.
+reveal_of_a_plain_value_does_not_echo_it_test() ->
+    Marker = ~"secret-sentinel-4417",
+    [begin
+        {Class, Reason, Stack} = try zev_env:reveal(Value) of _ -> error(expected_failure)
+            catch C:R:S -> {C, R, S} end,
+        ?assertEqual({error, invalid_secret}, {Class, Reason}),
+        Printed = iolist_to_binary(io_lib:format("~0tp", [{Class, Reason, Stack}])),
+        ?assertEqual(nomatch, binary:match(Printed, Marker))
+    end || Value <- [Marker, binary_to_list(Marker), {zev_secret, Marker},
+                     {zev_secret, fun(_) -> Marker end}, #{key => Marker}]],
+    ok.
+
 file_sources_test() -> with_env(false, fun(Name) -> with_file(fun(Path) ->
     ok = file:write_file(Path, <<"# Local only\r\nZEV_ENV_TEST_VALUE='hello # world'\r\nEMPTY=\nLITERAL=\"${HOME}\\n\"\n">>),
     Local = zev_env:from_file(Path),

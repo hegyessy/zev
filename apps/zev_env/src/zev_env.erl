@@ -10,7 +10,8 @@ pass its map when needed.
 Names are strings/binaries, at most 128 bytes: ASCII letter/underscore, then
 letters/digits/underscores. Looked-up values are UTF-8 binaries up to 65536 bytes.
 Errors omit values: invalid names raise `invalid_environment_name`; lookup/type
-errors raise `{invalid_environment, NameBinary, Reason}`.
+errors raise `{invalid_environment, NameBinary, Reason}`; `reveal/1` of anything
+but a secret raises `invalid_secret`.
 """.
 -compile(warn_missing_doc).
 -include_lib("kernel/include/file.hrl").
@@ -118,9 +119,13 @@ secret_file(Name, Local) ->
 wrap(Value) -> {zev_secret, fun() -> Value end}.
 -doc """
 Reveals plaintext from `secret/0`; keep it out of configuration summaries/diagnostics.
+Any other argument, such as a plain binary or a value revealed twice, raises
+`invalid_secret`. The error and its stack trace omit the argument.
 """.
 -spec reveal(secret()) -> binary().
-reveal({zev_secret, Read}) when is_function(Read, 0) -> Read().
+reveal({zev_secret, Read}) when is_function(Read, 0) -> Read();
+%% A missing clause would raise function_clause with the argument in the frame.
+reveal(_) -> error(invalid_secret, []).
 
 lookup(Name0, Local) ->
     Name = name(Name0),
