@@ -43,7 +43,7 @@ The handler receives a map describing one request, called the context.
 
 @snippet context "Erlang · the context for GET /hello/Ada"
 
-`zev_http:param(~"name", Ctx)` reads a captured value from `params`. Ze'ev decodes it once. Validate it in your handler. `state` holds values from middleware.
+`zev_http:param(~"name", Ctx)` reads a captured value from `params`. Ze'ev decodes it once and preserves the bytes. For example, `%FF` gives `<<255>>`. Before using a parameter as UTF-8 text or JSON, check that `unicode:characters_to_binary(Value)` returns a binary. Return 400 for an `error` or `incomplete` tuple. `state` holds values from middleware.
 
 ### Answer {#responses}
 
@@ -86,6 +86,8 @@ Literal segments win from left to right regardless of declaration order. A param
 | Unsupported method for a known path | 405 with `Allow` |
 | Well-formed path with no matching route | 404 |
 | Malformed path | 400 |
+
+In route declarations and path helper patterns, literal segments cannot contain a space, `?`, `#` or `%`. Pass these characters in a parameter value so the helper encodes them.
 
 Paths are case-sensitive. Trailing and repeated slashes matter. One parameter captures one nonempty segment. The router has no wildcards, optional segments or automatic slash redirects. Duplicate shapes for one method fail at startup, even with different parameter names. The router rejects encoded slashes, backslashes, control bytes and dot segments. Paths allow 8192 bytes and 128 segments.
 

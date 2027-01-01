@@ -12,7 +12,7 @@ before method selection. Explicit HEAD wins; otherwise HEAD falls back to GET.
 never create atoms.
 """.
 -compile(warn_missing_doc).
--export([compile/1, match/3, routes/1, path/2, path/3, prefix/2]).
+-export([compile/1, match/3, routes/1, path/2, path/3, prefix/2, format_error/2]).
 -export_type([router/0, route/0]).
 
 -doc "Compiled routing table returned by `compile/1`; its representation is private.".
@@ -24,17 +24,30 @@ never create atoms.
 Compiles declarations, storing targets uninterpreted.
 
 Methods contain uppercase ASCII letters only. Paths start with `/`, using literal
-segments or whole `:name` parameters, without percent escapes. Parameter names
+segments or whole `:name` parameters. Literals cannot contain a space, `?`,
+`#` or `%`. Supply such values through parameters in `path/2` or `path/3`. Parameter names
 are unique per route: letters/digits/underscores, starting with letter/underscore.
 
-Use a three-element tuple with a binary method. Other shapes raise
+Pass a proper list or get `invalid_routes`. Each entry must be a
+three-element tuple with a binary method. Other shapes raise
 `{invalid_route, Route}`. Invalid field values raise `invalid_method`, `invalid_route_path`, or
 `invalid_parameter` errors with the offending value. Duplicate method/path shapes
 raise `{duplicate_route, Method}`, even with different parameter names.
+The exception metadata identifies the second path declaration.
 """.
 -spec compile([route()]) -> router().
 compile(Routes) ->
-    lists:foldl(fun compile_route/2, #{}, Routes).
+    compile_routes(Routes, #{}).
+
+compile_routes([], Router) -> Router;
+compile_routes([Route | Rest], Router) ->
+    compile_routes(Rest, compile_route(Route, Router));
+compile_routes(_, _) -> error(invalid_routes).
+
+-doc false.
+format_error({duplicate_route, Method}, [{_, _, _, Info} | _]) ->
+    #{cause := #{path := Path}} = proplists:get_value(error_info, Info),
+    #{general => io_lib:format("Duplicate ~ts route at ~tp", [Method, Path])}.
 
 %% Construct from decoded values, encoding each segment exactly once. This
 %% validates construction, not method/target selection among overlapping routes.
@@ -216,7 +229,7 @@ compile_route({Method, Path, Target}, Router) when is_binary(Method) ->
         true -> ok
     end,
     {Parts, Names} = route_parts(Path),
-    insert(Router, Parts, Method, {Target, Names});
+    insert(Router, Parts, Method, {Target, Names}, Path);
 compile_route(Route, _) -> error({invalid_route, Route}).
 
 %% Shared declaration validation for matching and path construction.
@@ -256,14 +269,15 @@ valid_name(<<First, Rest/binary>>) when
     end, binary_to_list(Rest));
 valid_name(_) -> false.
 
-insert(Node, [], Method, Entry) ->
+insert(Node, [], Method, Entry, Path) ->
     Leaf = maps:get(routes, Node, #{}),
     case maps:is_key(Method, Leaf) of
-        true -> error({duplicate_route, Method});
+        true -> error({duplicate_route, Method}, none,
+            [{error_info, #{module => ?MODULE, cause => #{path => Path}}}]);
         false -> Node#{routes => Leaf#{Method => Entry}}
     end;
-insert(Node, [Part | Rest], Method, Entry) ->
-    Child = insert(maps:get(Part, Node, #{}), Rest, Method, Entry),
+insert(Node, [Part | Rest], Method, Entry, Path) ->
+    Child = insert(maps:get(Part, Node, #{}), Rest, Method, Entry, Path),
     Node#{Part => Child}.
 
 lookup(Node, [], Values) ->
