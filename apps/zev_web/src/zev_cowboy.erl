@@ -9,7 +9,7 @@ responses, cookies and experimental SSE to Cowboy.
 """.
 -compile(warn_missing_doc).
 -behaviour(cowboy_middleware).
--export([start/3, stop/1, addr/1, child_spec/3, execute/2]).
+-export([start/3, stop/1, addr/1, child_spec/3, execute/2, format_report/1]).
 
 -doc """
 Starts a named cleartext listener: `{ok, Pid}` or `{error, Reason}`.
@@ -25,6 +25,14 @@ Total body-read deadline returns 408; byte overflow returns 413, before the
 pipeline. `early_error_headers` decorates those responses, not failures of
 Cowboy's separate fixed header-parser limits. Start `zev_web` and dependencies
 before listeners.
+
+`early_error_headers` cannot change that status. If it raises, or returns
+anything but a map of headers `zev_http:header/3` accepts, the 408 or 413 is
+sent with the framework's own headers only, and one error is logged: a report
+with `event => zev_cowboy_callback_failed`, `callback => early_error_headers`
+and `class` (`error`, `exit`, `throw` or `bad_return`), under Logger metadata
+`zev_component => listener`. The reason, the returned value and the request
+are not logged.
 """.
 -spec start(term(), zev_web:app(), map()) -> {ok, pid()} | {error, term()}.
 start(Name, App, Options) ->
@@ -101,10 +109,36 @@ execute(Req0, #{app := App, max_body_bytes := Limit, body_timeout_ms := Timeout}
             end,
             Response = zev_http:header(<<"x-content-type-options">>, <<"nosniff">>,
                 zev_http:text(Status, Body)),
-            EarlyErrorHeaders = maps:get(early_error_headers, Env),
-            Headers = EarlyErrorHeaders(cowboy_req:headers(Req1)),
-            reply(maps:fold(fun zev_http:header/3, Response, Headers), Req1, Env)
+            reply(decorate(maps:get(early_error_headers, Env), Req1, Response), Req1, Env)
     end.
+
+%% Application code, run where no diagnostics boundary exists. Whatever it
+%% does, the client is owed the 413 or 408, so a failure leaves the response
+%% as the framework built it.
+decorate(EarlyErrorHeaders, Req, Response) ->
+    try EarlyErrorHeaders(cowboy_req:headers(Req)) of
+        Headers ->
+            try maps:fold(fun zev_http:header/3, Response, Headers)
+            catch error:_ -> callback_failed(bad_return), Response
+            end
+    catch Class:_ -> callback_failed(Class), Response
+    end.
+
+%% Log fixed fields only: the reason and stack trace can carry request headers.
+callback_failed(Class) ->
+    logger:error(#{event => zev_cowboy_callback_failed,
+        callback => early_error_headers, class => Class},
+        #{zev_component => listener, report_cb => fun ?MODULE:format_report/1}).
+
+-doc false.
+format_report(#{callback := Callback, class := bad_return}) ->
+    {"Listener callback ~ts did not return a map of valid response headers; "
+     "the response was sent without them. The value is not logged because it can hold request data.",
+        [Callback]};
+format_report(#{callback := Callback, class := Class}) ->
+    {"Listener callback ~ts raised (~ts); the response was sent without its headers. "
+     "The reason is not logged because it can hold request data.",
+        [Callback, Class]}.
 
 read_body(Req, Limit, Deadline) ->
     case cowboy_req:body_length(Req) of

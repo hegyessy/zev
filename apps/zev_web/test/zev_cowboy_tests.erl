@@ -1,5 +1,6 @@
 -module(zev_cowboy_tests).
 -include_lib("eunit/include/eunit.hrl").
+-export([log/2]).
 
 http_test_() ->
     {setup, fun setup/0, fun cleanup/1, fun({_, Port}) -> [
@@ -32,6 +33,91 @@ handler_idle_deadline_test_() ->
             end) end}
     end || {Name, Timeout, Expected} <-
         [{zev_http_short_idle, 50, closed}, {zev_http_long_idle, 1000, ok}]].
+
+%% `early_error_headers` is application code on a path with no diagnostics
+%% boundary. Whatever it does, the client still gets the 413 or 408 with the
+%% framework's own headers, and the operator gets one report that names the
+%% callback and nothing from the request.
+early_error_headers_failure_test_() ->
+    [{atom_to_list(Class), {setup,
+        fun() -> setup({zev_http_early_error, Class},
+            #{body_timeout_ms => 150, early_error_headers => Callback}) end,
+        fun cleanup/1,
+        fun({_, Port}) -> ?_test(early_error_headers_failure(Port, Class)) end}}
+     || {Class, Callback} <- [
+        {error, fun(#{~"x-secret" := Secret}) -> error({lookup_failed, Secret}) end},
+        {throw, fun(#{~"x-secret" := Secret}) -> throw(Secret) end},
+        {exit, fun(#{~"x-secret" := Secret}) -> exit(Secret) end},
+        {bad_return, fun(#{~"x-secret" := Secret}) -> [{~"x-echo", Secret}] end},
+        {bad_return, fun(#{~"x-secret" := Secret}) -> #{~"x-echo" => binary_to_list(Secret)} end},
+        {bad_return, fun(#{~"x-secret" := Secret}) -> #{~"content-length" => Secret} end}]].
+
+early_error_headers_failure(Port, Class) ->
+    Secret = ~"early-error-secret-4f1c",
+    lists:foreach(fun({Status, Body, Headers, Sent}) ->
+        {Response, Events} = logged(fun() ->
+            request(Port, ~"POST", ~"/echo", [~"x-secret: ", Secret, ~"\r\n" | Headers], Sent)
+        end),
+        {Status, ResponseHeaders, Body} = Response,
+        ?assertEqual(~"nosniff", maps:get(~"x-content-type-options", ResponseHeaders)),
+        ?assertEqual(~"text/plain; charset=utf-8", maps:get(~"content-type", ResponseHeaders)),
+        ?assertNot(maps:is_key(~"x-echo", ResponseHeaders)),
+        [#{level := error, msg := {report, Report},
+           meta := #{zev_component := listener, report_cb := Format}} = Event] = Events,
+        ?assertEqual(#{event => zev_cowboy_callback_failed,
+            callback => early_error_headers, class => Class}, Report),
+        {Text, Args} = Format(Report),
+        Line = unicode:characters_to_binary(io_lib:format(Text, Args)),
+        ?assertNotEqual(nomatch, binary:match(Line, ~"early_error_headers")),
+        Said = case Class of
+            bad_return -> ~"did not return a map";
+            _ -> <<"raised (", (atom_to_binary(Class))/binary, ")">>
+        end,
+        ?assertNotEqual(nomatch, binary:match(Line, Said)),
+        Logged = unicode:characters_to_binary(io_lib:format("~0tp ~ts", [Event, Line])),
+        [?assertEqual({Private, nomatch}, {Private, binary:match(Logged, Private)}) ||
+            Private <- [Secret, ~"lookup_failed", ~"/echo", ~"123456789"]]
+    end, [{413, ~"Payload Too Large", [~"content-length: 9\r\n"], ~"123456789"},
+          {408, ~"Request Timeout", [~"content-length: 8\r\n"], ~"1"}]),
+    %% The listener still serves, and a request that fits never runs the callback.
+    ?assertMatch({{200, _, ~"12345678"}, []}, logged(fun() ->
+        request(Port, ~"POST", ~"/echo", [~"content-length: 8\r\n"], ~"12345678")
+    end)).
+
+early_error_headers_success_test_() ->
+    {setup,
+        fun() -> setup(zev_http_early_error_ok, #{early_error_headers =>
+            fun(#{~"x-tenant" := Tenant}) -> #{~"x-tenant" => Tenant, ~"vary" => ~"X-Tenant"} end}) end,
+        fun cleanup/1,
+        fun({_, Port}) -> ?_test(begin
+            {{413, Headers, ~"Payload Too Large"}, Events} = logged(fun() ->
+                request(Port, ~"POST", ~"/echo",
+                    [~"x-tenant: blue\r\n", ~"content-length: 9\r\n"], ~"123456789")
+            end),
+            ?assertMatch(#{~"x-tenant" := ~"blue", ~"vary" := ~"X-Tenant",
+                ~"x-content-type-options" := ~"nosniff"}, Headers),
+            ?assertEqual([], Events)
+        end) end}.
+
+%% Collect the listener's own log events while Fun runs. The request process
+%% logs, so wait for the response before reading the mailbox.
+logged(Fun) ->
+    Console = case logger:get_handler_config(default) of
+        {ok, #{level := Level}} -> Level;
+        _ -> none
+    end,
+    _ = logger:set_handler_config(default, level, none),
+    ok = logger:add_handler(?MODULE, ?MODULE, #{level => all, config => self()}),
+    try Fun() of
+        Result -> timer:sleep(50), {Result, logged()}
+    after
+        ok = logger:remove_handler(?MODULE),
+        _ = logger:set_handler_config(default, level, Console)
+    end.
+
+logged() -> receive {log, Event} -> [Event | logged()] after 0 -> [] end.
+
+log(Event, #{config := Owner}) -> Owner ! {log, Event}, ok.
 
 setup() ->
     setup(zev_http_test, #{}).
