@@ -1,0 +1,9 @@
+Client = zev_firestore:new(#{project => ~"demo-zev", collection => ~"notes",
+                             emulator_port => 18587}).
+Id = binary:encode_hex(crypto:strong_rand_bytes(12)).
+{ok, #{revision := First}} = zev_firestore:create(Client, Id, #{~"title" => ~"Draft"}).
+{ok, #{revision := Next}} =
+    zev_firestore:replace(Client, Id, First, #{~"title" => ~"Published"}).
+{error, conflict} = zev_firestore:replace(Client, Id, First, #{~"title" => ~"Old draft"}).
+{ok, #{data := #{~"title" := ~"Published"}}} = zev_firestore:get(Client, Id).
+ok = zev_firestore:delete(Client, Id, Next).

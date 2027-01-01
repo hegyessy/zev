@@ -24,6 +24,7 @@ packages() ->
         "zev_markdown" => ["zev_markdown", "zev_files", "zev_view", "zev_http", "mork",
             "gleam_stdlib", "gleam_regexp", "splitter", "casefold"],
         "zev" => Zev, "zev_dev" => ["zev_dev" | Zev],
+        "zev_firestore" => ["zev_firestore"],
         "zev_frontmatter" => ["zev_frontmatter", "yamerl"],
         "zev_content" => ["zev_content", "zev_view", "zev_http", "zev_files", "zev_router"],
         "zev_supabase_web" => ["zev_supabase_web", "zev_supabase", "zev_http", "zev_session", "zev_env"],

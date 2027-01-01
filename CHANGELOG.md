@@ -11,6 +11,10 @@
   Replacing or deleting a document checks the revision you read, so a stale
   editor can reload the latest changes before trying again.
 
+- Save a [Firestore document](docs/site/priv/views/docs/adapters.md)
+  only if nobody else has edited it. The optional `zev_firestore` client
+  returns a conflict when the saved revision has changed.
+
 ## 0.12.0
 
 Ze'ev 0.12.0 still requires Erlang/OTP 28 or newer. This release
