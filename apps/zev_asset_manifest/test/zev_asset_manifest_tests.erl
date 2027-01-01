@@ -96,7 +96,7 @@ urls_test() ->
 
 base_test_() ->
     Good = [~"/", ~"/static", ~"/nested/assets", ~"/v1.0/assets", ~"https://cdn.example",
-        ~"https://cdn.example/", ~"https://cdn.example:8443/assets", ~"http://localhost:8080/assets",
+        ~"https://cdn.example/", ~"https://cdn.example:8443/assets", ~"http://localhost:8080/assets", ~"http://LOCALHOST/static",
         ~"http://127.0.0.1:8080/static", ~"http://127.2.3.4/static", ~"http://[::1]:8080/assets",
         ~"https://[2001:db8::1]/assets"],
     Bad = [~"", ~"static", ~"//cdn.example/static", ~"/static/", ~"/static//x", ~"/.hidden", ~"/a/../b",
@@ -204,3 +204,10 @@ temporary(Fun) ->
     Root = filename:join(Temporary, "zev-manifest-" ++ integer_to_list(erlang:unique_integer([positive]))),
     ok = file:make_dir(Root),
     try Fun(Root) after file:del_dir_r(Root) end.
+
+decode_reasons_test() ->
+    lists:foreach(fun({Input, Reason}) ->
+        ?assertError({invalid_asset_manifest, Reason}, zev_asset_manifest:decode(Input))
+    end, [{~"[", invalid_json}, {<<255>>, invalid_json}, {~"[]", expected_object},
+          {~B|{"version":1e999}|, invalid_json}, {~"-1e999", invalid_json},
+          {~"null", expected_object}, {~B|{"x":1,"x":2}|, {duplicate_field, ~"x"}}]).

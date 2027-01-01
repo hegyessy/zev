@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Asset manifests accept case-insensitive localhost base URLs and distinguish malformed JSON from values of the wrong shape.
+
 - Passkey forms acquire a fresh answer on each attempt, preserve the submitter and run normal form validation and submit listeners. Invalid registration arguments now raise `{invalid_option, passkey, Key, Reason}`.
 
 - WebAuthn validates server options and stored passkey fields separately from browser answers. Catch `{invalid_option, webauthn, Key, Reason}` for configuration mistakes. User identifiers must contain 1 to 64 bytes.

@@ -40,20 +40,21 @@ Exact fields: `version` (1), `build`, `entries`, `files`; file objects have exac
 non-whitespace are rejected. Entry/file validation: `create/2`.
 
 Raises `{invalid_asset_manifest, Reason}`; JSON reasons include `expected_binary`,
-`input_limit`, `invalid_json`, `trailing_json`, `{duplicate_field, Key}`,
+`input_limit`, `expected_object`, `invalid_json`, `trailing_json`, `{duplicate_field, Key}`,
 `invalid_fields`, `unsupported_version`, `build_mismatch`.
 """.
 -spec decode(binary()) -> manifest().
 decode(Binary) when is_binary(Binary), byte_size(Binary) =< ?MAX_INPUT ->
     try
         %% Default JSON decoding discards duplicate keys before validation.
-        {Raw, _, Rest} = json:decode(Binary, ok, #{
+        json:decode(Binary, ok, #{
             object_start => fun(_) -> #{} end,
             object_push => fun(Key, Value, Acc) ->
                 require(not maps:is_key(Key, Acc), {duplicate_field, Key}),
                 Acc#{Key => Value}
             end,
-            object_finish => fun(Acc, Old) -> {Acc, Old} end}),
+            object_finish => fun(Acc, Old) -> {Acc, Old} end})
+    of {Raw, _, Rest} ->
         require(re:run(Rest, ~B"^[ \t\r\n]*\z", [{capture, none}]) =:= match, trailing_json),
         fields(Raw, [~"version", ~"build", ~"entries", ~"files"]),
         require(maps:get(~"version", Raw) =:= 1, unsupported_version),
@@ -67,8 +68,9 @@ decode(Binary) when is_binary(Binary), byte_size(Binary) =< ?MAX_INPUT ->
         require(maps:get(~"build", Raw) =:= build(Manifest), build_mismatch),
         Manifest
     catch
-        error:{invalid_asset_manifest, _} = Reason -> error(Reason);
-        error:_ -> invalid(invalid_json)
+        error:unexpected_end -> invalid(invalid_json);
+        error:{invalid_byte, _} -> invalid(invalid_json);
+        error:{unexpected_sequence, _} -> invalid(invalid_json)
     end;
 decode(Binary) when is_binary(Binary) -> invalid(input_limit);
 decode(_) -> invalid(expected_binary).
@@ -189,7 +191,7 @@ join_url(Base, Build, Path) ->
 Validates an asset base; returns `ok`, or raises
 `{invalid_asset_manifest, invalid_base}`.
 
-Accepts rooted paths, HTTPS URLs, or HTTP URLs hosted on `localhost`, `::1`, or
+Accepts rooted paths, HTTPS URLs, or HTTP URLs hosted on `localhost` (case-insensitive), `::1`, or
 `127.0.0.0/8`. Explicit ports: 1..65535. Only printable ASCII; no credentials,
 queries, or fragments. Paths follow `create/2`'s segment rules, also allowing
 empty paths and `/`. Rejects general trailing slashes, percent escapes,
@@ -208,7 +210,7 @@ validate_base(Base) when is_binary(Base), byte_size(Base) > 0 ->
             Host = maps:get(host, Parts, <<>>),
             Scheme = maps:get(scheme, Parts, <<>>),
             require(valid_host(Host), invalid_base),
-            require(Scheme =:= ~"https" orelse (Scheme =:= ~"http" andalso loopback(Host)), invalid_base),
+            require(Scheme =:= ~"https" orelse (Scheme =:= ~"http" andalso loopback(string:lowercase(Host))), invalid_base),
             Port = maps:get(port, Parts, 443),
             require(is_integer(Port) andalso Port > 0 andalso Port =< 65535, invalid_base),
             require(base_path(maps:get(path, Parts, <<>>)), invalid_base)
