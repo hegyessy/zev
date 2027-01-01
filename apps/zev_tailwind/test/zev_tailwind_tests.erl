@@ -56,7 +56,8 @@ bounded_download_test() -> with_compiler(fun(_, Exe) ->
         try install(Response, Exe, SHA, Limit) of
             _ -> error(accepted)
         catch throw:{tailwind_error, Message} ->
-            Text = lists:flatten(Message),
+            ?assertEqual(Message, lists:flatten(Message)),
+            Text = Message,
             ?assert(length(Text) < 150),
             ?assert(string:find(Text, Expected) =/= nomatch),
             ?assertEqual(nomatch, string:find(Text, "PRIVATE"))
@@ -104,13 +105,15 @@ install(Response, Exe, SHA, Limit) ->
 
 config_boundaries_test() -> with_compiler(fun(Root, _) ->
     #{input := _, output := _} = Config = zev_tailwind:config(Root),
+    ok = file:write_file(filename:join(Root, "assets/tailwind.css"), ~"body{}"),
+    ?assertEqual(ok, zev_tailwind:build(unicode:characters_to_binary(Root))),
     [begin
         write_config(Root, Config#{Key => Value}),
         ?assertThrow({tailwind_error, _}, zev_tailwind:config(Root))
     end || {Key, Value} <- [{input, "assets/../priv/secret.css"},
         {input, "/tmp/input.css"}, {output, "priv/static/site.css"},
         {output, "priv/static/built/../../escape.css"}, {version, "latest"},
-        {version, 4}, {version, "4.3.3\n"}, {version, [invalid]}]],
+        {unknown, true}, {input, [invalid]}, {version, 4}, {version, "4.3.3\n"}, {version, [invalid]}]],
     ok = file:delete(filename:join(Root, "tailwind.config")),
     ?assertEqual(none, zev_tailwind:start(Root))
 end).
@@ -140,3 +143,10 @@ invalid_output_test() -> with_compiler(fun(Root, _) ->
     ?assertEqual(ok, zev_tailwind:build(Root)),
     ?assertEqual({ok, ~"noisy"}, file:read_file(filename:join(Root, "priv/static/built/tailwind.css")))
 end).
+
+download_tls_policy_test() ->
+    Options = zev_tailwind:tls_options([~"test CA"]),
+    ?assertEqual(verify_peer, proplists:get_value(verify, Options)),
+    ?assertEqual([~"test CA"], proplists:get_value(cacerts, Options)),
+    Check = proplists:get_value(customize_hostname_check, Options),
+    ?assert(is_function(proplists:get_value(match_fun, Check), 2)).

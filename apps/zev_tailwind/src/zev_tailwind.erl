@@ -20,7 +20,7 @@ platform SHA-256 checksums, and input/output paths.
 -compile(warn_missing_doc).
 -include_lib("kernel/include/file.hrl").
 -ifdef(TEST).
--export([install_url/5]).
+-export([install_url/5, tls_options/1]).
 -endif.
 -export([config/1, platform/0, start/1, publish/1, discard/1, cancel/1, build/1]).
 
@@ -30,12 +30,14 @@ Reads/validates `Root/tailwind.config`: one map with exact `X.Y.Z` string
 Returns the map or `none` if absent. Relative charlist paths must stay beneath
 `assets/` (input) and `priv/static/built/` (output), excluding `.`/`..` components.
 The platform checksum is validated at build start. Invalid configuration throws
-`{tailwind_error, Message}`.
+`{tailwind_error, Message}` with a flat string. Unknown keys are rejected.
 """.
+-spec config(file:filename_all()) -> map() | none.
 config(Root) ->
     case file:consult(filename:join(Root, "tailwind.config")) of
         {error, enoent} -> none;
         {ok, [#{version := Version, checksums := Checksums, input := Input, output := Output} = Config]} ->
+            true_or_fail(map_size(Config) =:= 4, "Unknown setting in tailwind.config."),
             true_or_fail(valid_version(Version),
                 "tailwind.config needs an exact Tailwind release version."),
             true_or_fail(is_map(Checksums), "tailwind.config needs release checksums."),
@@ -50,6 +52,8 @@ valid_version(Value) when is_binary(Value); is_list(Value) ->
 valid_version(_) -> false.
 
 relative(Path, Parent) when is_list(Path) ->
+    true_or_fail(lists:all(fun(C) -> is_integer(C) andalso C > 0 andalso C =< 16#10ffff end, Path),
+        "Tailwind paths must be relative strings."),
     Parts = filename:split(Path),
     true_or_fail(filename:pathtype(Path) =:= relative andalso
         lists:prefix(filename:split(Parent), Parts) andalso
@@ -75,6 +79,7 @@ Returns this platform's compiler asset filename string, used as a `checksums` ke
 Supports macOS/Linux ARM64/x64 and Windows x64; Linux selects musl when its loader
 is found. Unsupported platforms throw `{tailwind_error, Message}`.
 """.
+-spec platform() -> string().
 platform() ->
     Arch = erlang:system_info(system_architecture),
     CPU = case re:run(Arch, "^(aarch64|arm64)", [{capture, none}]) of
@@ -104,6 +109,7 @@ Installation may perform network/file I/O before returning. Configured checksums
 are mandatory and verified before execution. Configuration/download/verification
 failures throw `{tailwind_error, Message}`; OS/file operations may raise other errors.
 """.
+-spec start(file:filename_all()) -> none | #{port := port(), stage := file:filename_all(), output := file:filename_all()}.
 start(Root0) ->
     Root = filename:absname(Root0),
     case config(Root) of
@@ -146,9 +152,13 @@ install(Exe, Version, Asset, SHA) ->
     io:format("Tailwind: downloading ~s (~s); verifying SHA-256.~n", [Version, Asset]),
     {ok, _} = application:ensure_all_started(ssl),
     URL = "https://github.com/tailwindlabs/tailwindcss/releases/download/v" ++ Version ++ "/" ++ Asset,
-    TLS = [{verify, verify_peer}, {cacerts, public_key:cacerts_get()},
-        {customize_hostname_check, [{match_fun, public_key:pkix_verify_hostname_match_fun(https)}]}],
+    TLS = tls_options(public_key:cacerts_get()),
     install_url(URL, {ssl, TLS}, Exe, SHA, 256 * 1024 * 1024).
+
+-doc false.
+tls_options(CAs) ->
+    [{verify, verify_peer}, {cacerts, CAs},
+        {customize_hostname_check, [{match_fun, public_key:pkix_verify_hostname_match_fun(https)}]}].
 
 -doc false.
 install_url(URL, Options, Exe, SHA, Limit) ->
@@ -264,11 +274,16 @@ Requires a `start/1` handle after observed zero exit; does not wait/check exit.
 Publication failures throw `{tailwind_error, Message}`. Directory creation can fail before
 staging cleanup starts; call `cancel/1` in the caller's `after` to attempt cleanup.
 """.
+-spec publish(#{stage := file:filename_all(), output := file:filename_all(), _ => _}) -> ok.
 publish(#{stage := Stage, output := Output}) ->
     check(filelib:ensure_dir(Output), Output),
     %% Stage beside the destination for an atomic rename, even if _build is on
     %% another filesystem. Never truncate the last successful public stylesheet.
-    Temp = Output ++ ".zev-" ++ unique(),
+    Suffix = ".zev-" ++ unique(),
+    Temp = case is_binary(Output) of
+        true -> iolist_to_binary([Output, Suffix]);
+        false -> Output ++ Suffix
+    end,
     try
         case file:copy(Stage, Temp) of {ok, _} -> ok; {error, R} -> fail(io_lib:format("Cannot stage CSS: ~p", [R])) end,
         check(file:rename(Temp, Output), Output)
@@ -277,6 +292,7 @@ publish(#{stage := Stage, output := Output}) ->
 Attempts staged CSS deletion; returns `ok`, ignoring deletion errors.
 Does not stop the compiler; use `cancel/1` if it may still run.
 """.
+-spec discard(#{stage := file:filename_all(), _ => _}) -> ok.
 discard(#{stage := Stage}) -> file:delete(Stage), ok.
 
 -doc """
@@ -285,6 +301,7 @@ Throws `{tailwind_error, Message}` if exit cannot be confirmed. Otherwise
 returns `ok`. Accepts a `start/1` handle. Normally called in `after`, including
 after successful publication. Uses platform commands to terminate processes.
 """.
+-spec cancel(#{port := port(), stage := file:filename_all(), _ => _}) -> ok.
 cancel(#{port := Port} = Build) ->
     try
         case stop_compiler(Port) of
@@ -333,6 +350,7 @@ after startup. Nonzero exit/timeout throws `{tailwind_error, Message}`, preservi
 previous CSS. Compiler/staging cleanup runs on success/failure.
 Installation/verification errors: `start/1`.
 """.
+-spec build(file:filename_all()) -> ok.
 build(Root) ->
     case start(Root) of
         none -> ok;
@@ -354,7 +372,7 @@ check(ok, _) -> ok;
 check({error, Reason}, Path) -> fail(io_lib:format("Cannot write ~ts: ~p", [Path, Reason])).
 true_or_fail(true, _) -> ok;
 true_or_fail(false, Message) -> fail(Message).
-fail(Message) -> throw({tailwind_error, Message}).
+fail(Message) -> throw({tailwind_error, lists:flatten(Message)}).
 
 %% A compiler can emit arbitrary bytes or split a Unicode character across
 %% two port messages. Never replace its exit status with an I/O exception.
