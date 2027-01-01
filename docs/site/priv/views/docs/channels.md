@@ -53,7 +53,13 @@ Use positive integer request IDs through 9007199254740991, unique while outstand
 
 From the checkout root run `examples/channels/verify` to test [two isolated consumers](https://github.com/hegyessy/zev/tree/main/examples/channels). For a known recipient, an ordinary Erlang send is enough. Use `zev_events` for local wakeups. Use `zev_channels` when each reader needs authorization, command replies and paced updates. Start the application and implement `authorize/3`, `init/3`, `view/1` and `handle_request/2`. Publish after committing. See `h(zev_channels).` in the compiled Erlang shell for the message shapes.
 
-Add `zev_websocket` to serve other languages. Mount its Cowboy handler at `/v1` and implement `authenticate/1`. Keep identity and access checks fast. Recheck permissions where you commit writes. The lab uses temporary role tokens on loopback. Use TLS, finite send timeouts and individual credentials in deployment. Native clients may omit Origin. Browser origins get 403 unless you explicitly allow their exact origins in the handler's `origins` list. Origin checks alone cannot identify a user.
+Add `zev_websocket` to serve other languages. Implement `authenticate/1` in the same module, here `board_channel`, and mount the adapter at `/v1` with this entry in your Cowboy route table:
+
+`{"/v1", zev_websocket, zev_websocket:options(#{handler => board_channel})}`
+
+`zev_websocket:options/1` checks the route once, when your application builds its route table. A mistake stops startup with an error that names the option, such as `{invalid_option, websocket, handler, required}` for a missing handler. It also rejects a handler module that lacks one of the five callbacks, an `origins` value that is not a list of binaries, and keys it does not know. A route written without `options/1` gets the same check on every connection attempt instead: the client receives HTTP 500 and the log shows the same error, without the request's headers.
+
+Keep identity and access checks fast. Recheck permissions where you commit writes. The lab uses temporary role tokens on loopback. Use TLS, finite send timeouts and individual credentials in deployment. Native clients may omit Origin. Browser origins get 403 unless you explicitly allow their exact origins, for example with `origins => [~"https://board.example"]` beside `handler`. Origin checks alone cannot identify a user.
 
 If `authenticate/1` or `authorize/3` raises an exception, for example because the identity database is down, the client gets the same answer as for a wrong credential: `forbidden` on join, or close code 1008 afterwards. The server logs one error for each failure, such as `WebSocket callback board_channel:authenticate/1 raised (error) and the client was refused.` The log names the callback and the kind of exception only. It leaves out the reason because that can hold the token. Catch and log the cause inside your own callback when you need it.
 

@@ -10,6 +10,99 @@
 -define(TOKEN, ~"TOKEN-MARKER").
 -define(IDENTITY, ~"IDENTITY-MARKER").
 -define(COOKIE, ~"session=COOKIE-MARKER").
+-define(ORIGIN, ~"https://ORIGIN-MARKER.example").
+
+options_test() ->
+    Valid = #{handler => ?MODULE, origins => [~"https://board.example"]},
+    ?assertEqual(Valid, zev_websocket:options(Valid)),
+    ?assertEqual(#{handler => ?MODULE}, zev_websocket:options(#{handler => ?MODULE})),
+    lists:foreach(fun({Key, Reason, Options}) ->
+        ?assertError({invalid_option, websocket, Key, Reason}, zev_websocket:options(Options))
+    end, invalid_options()).
+
+%% Each mistake, with the option and reason it must be reported under.
+invalid_options() ->
+    Valid = #{handler => ?MODULE},
+    [{handler, required, #{}},
+     {handler, required, #{origins => []}},
+     %% A loaded module with none of the callbacks, one with all but
+     %% authenticate/1, one that does not exist, and a name that is not a module.
+     {handler, expected_channel_module, #{handler => lists}},
+     {handler, expected_channel_module, #{handler => zev_websocket_channel_only}},
+     {handler, expected_channel_module, #{handler => zev_websocket_no_such_module}},
+     {handler, expected_channel_module, #{handler => ~"zev_websocket_tests"}},
+     %% A binary, character lists, and an improper list.
+     {origins, expected_binary_list, Valid#{origins => ?ORIGIN}},
+     {origins, expected_binary_list, Valid#{origins => [binary_to_list(?ORIGIN)]}},
+     {origins, expected_binary_list, Valid#{origins => [?ORIGIN | ?ORIGIN]}},
+     {options, {unknown_keys, [orgins, timeout]}, Valid#{timeout => 60000, orgins => []}},
+     {options, expected_map, [{handler, ?MODULE}]}].
+
+%% A route mounted without options/1 is checked on each upgrade. The exception
+%% names the option and carries neither the request nor the supplied value.
+invalid_options_keep_the_request_private_test() ->
+    Req = #{headers => request_headers(), pid => self(), streamid => 1},
+    lists:foreach(fun({Key, Reason, Options}) ->
+        try zev_websocket:init(Req, Options) of
+            Result -> error({accepted, Key, element(1, Result)})
+        catch Class:Raised:Stack ->
+            ?assertEqual({error, {invalid_option, websocket, Key, Reason}}, {Class, Raised}),
+            assert_private({Raised, Stack})
+        end
+    end, invalid_options()).
+
+%% The same through a real listener, where Cowboy and OTP write the crash reports.
+listener_test() ->
+    {ok, Started} = application:ensure_all_started(cowboy),
+    Dispatch = cowboy_router:compile([{'_', [
+        {"/v1", zev_websocket, zev_websocket:options(#{handler => ?MODULE})},
+        {"/unchecked", zev_websocket, #{}}
+    ]}]),
+    {ok, _} = cowboy:start_clear(?MODULE, [{ip, {127, 0, 0, 1}}, {port, 0}],
+        #{env => #{dispatch => Dispatch}}),
+    try
+        Port = ranch:get_port(?MODULE),
+        ?assertMatch(<<"HTTP/1.1 101 ", _/binary>>, upgrade(Port, ~"/v1")),
+        {Response, Events} = logged(all, fun() ->
+            Status = upgrade(Port, ~"/unchecked"),
+            {Status, cowboy_report()}
+        end),
+        ?assertMatch({<<"HTTP/1.1 500 ", _/binary>>, _}, Response),
+        {_, Report} = Response,
+        %% OTP's crash report for the request process precedes Cowboy's.
+        ?assertMatch([_ | _], [E || #{msg := {report, #{label := {proc_lib, crash}}}} = E <- Events]),
+        Logged = unicode:characters_to_binary(io_lib:format("~0tp", [[Report | Events]])),
+        ?assertNotEqual(nomatch, binary:match(Logged, ~"{invalid_option,websocket,handler,required}")),
+        assert_private([Report | Events])
+    after
+        ok = cowboy:stop_listener(?MODULE),
+        lists:foreach(fun application:stop/1, lists:reverse(Started))
+    end.
+
+upgrade(Port, Path) ->
+    {ok, Socket} = gen_tcp:connect({127, 0, 0, 1}, Port, [binary, {active, false}]),
+    ok = gen_tcp:send(Socket, [~"GET ", Path, ~" HTTP/1.1\r\nHost: localhost\r\n",
+        ~"Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n",
+        ~"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
+        [[Name, ~": ", Value, ~"\r\n"] || Name := Value <- request_headers()], ~"\r\n"]),
+    {ok, Status} = gen_tcp:recv(Socket, 13, 5000),
+    ok = gen_tcp:close(Socket),
+    Status.
+
+%% Cowboy logs the crash after it answers, from the connection process.
+cowboy_report() ->
+    receive
+        {log, #{msg := {report, #{label := {error_logger, error_msg}}}} = Event} -> Event
+    after 2000 -> error(no_cowboy_report)
+    end.
+
+request_headers() ->
+    #{~"cookie" => ?COOKIE, ~"authorization" => <<"Bearer ", (?TOKEN)/binary>>}.
+
+assert_private(Term) ->
+    Text = unicode:characters_to_binary(io_lib:format("~0tp", [Term])),
+    ?assertEqual(nomatch, binary:match(Text,
+        [?TOKEN, ?IDENTITY, ~"COOKIE-MARKER", ~"ORIGIN-MARKER"])).
 
 origin_test() ->
     Allowed = ~"https://board.example",
@@ -184,28 +277,40 @@ assert_callback_report(Function, Arity, Events) ->
     Line = unicode:characters_to_binary(io_lib:format(Text, Args)),
     Name = iolist_to_binary(io_lib:format("~ts:~ts/~B", [?MODULE, Function, Arity])),
     ?assertNotEqual(nomatch, binary:match(Line, Name)),
+    assert_private({Event, Line}),
     Logged = unicode:characters_to_binary(io_lib:format("~0tp ~ts", [Event, Line])),
-    ?assertEqual(nomatch, binary:match(Logged,
-        [?TOKEN, ?IDENTITY, ~"COOKIE-MARKER", ~"identity_service_down"])).
+    ?assertEqual(nomatch, binary:match(Logged, ~"identity_service_down")).
 
 %% Run Fun while the identity service is down for this socket process.
 outage(Fun) ->
     put(outage, true),
     try Fun() after erase(outage) end.
 
-%% Collect the log events this process emits while Fun runs.
-logged(Fun) ->
-    ok = logger:add_handler(?MODULE, ?MODULE, #{level => all, config => self()}),
+%% Collect the log events this process emits while Fun runs, or with `all`
+%% those of every process. The expected errors stay off the console.
+logged(Fun) -> logged(self(), Fun).
+
+logged(From, Fun) ->
+    Console = case logger:get_handler_config(default) of
+        {ok, #{level := Level}} -> Level;
+        _ -> none
+    end,
+    _ = logger:set_handler_config(default, level, none),
+    ok = logger:add_handler(?MODULE, ?MODULE, #{level => all, config => {self(), From}}),
     try Fun() of
         Result -> {Result, logged()}
     after
-        ok = logger:remove_handler(?MODULE)
+        ok = logger:remove_handler(?MODULE),
+        _ = logger:set_handler_config(default, level, Console)
     end.
 
 logged() -> receive {log, Event} -> [Event | logged()] after 0 -> [] end.
 
 %% Logger handlers run in the process that logs.
-log(#{meta := #{pid := Owner}} = Event, #{config := Owner}) -> Owner ! {log, Event}, ok;
+log(#{meta := #{pid := Pid}} = Event, #{config := {Owner, From}})
+        when From =:= all; From =:= Pid ->
+    Owner ! {log, Event},
+    ok;
 log(_, _) -> ok.
 
 socket() -> socket(#{}).
