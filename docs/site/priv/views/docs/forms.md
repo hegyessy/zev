@@ -20,7 +20,7 @@ Create the page and template. GET shows the saved name. POST checks the submitte
 
 @snippet form_template "priv/views/preferences.mustache"
 
-From `fieldnotes/`, run `bin/zev server --port 4000`. Open [preferences](http://127.0.0.1:4000/preferences). Submit a blank name to see the error. Save `Ada` and reload. The name stays in the input.
+From `fieldnotes/`, run `bin/zev server --port 4000`. Open [preferences](http://127.0.0.1:4000/preferences). Submit a blank name to see the error. Save `Ada` and reload. The name stays in the input. This example keeps sessions in memory, so restarting the app clears the name. To keep it across app restarts, use a [Redis or Valkey session store](/docs/sessions#redis).
 
 `fields/0` maps the browser's `name` field to `display_name` in Erlang. `zev_form:cast/2` converts declared fields and collects errors. It ignores undeclared fields. The page trims the text, checks its length and saves the name in the session only when both checks pass.
 

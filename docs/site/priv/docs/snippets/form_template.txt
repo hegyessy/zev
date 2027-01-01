@@ -1,5 +1,5 @@
 <h1>Your display name</h1>
-<p>Saved for this browser until the session expires or the app restarts.</p>
+<p>This browser remembers your name for the current session.</p>
 <form action="/preferences" method="post">
   <input type="hidden" name="csrf" value="{{state.csrf}}">
   <label for="name">Name</label>
