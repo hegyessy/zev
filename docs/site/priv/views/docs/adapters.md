@@ -44,6 +44,22 @@ Install the new [library](/docs/libraries#install), configure it, and start any 
 
 Adapters must return the behaviour's result shapes. Renderers escape visitor text. Stores report unsupported operations and outages; Ze'ev does not switch stores silently. Session stores check versions and commit completely or not at all, preventing lost updates. See [data failures](/docs/models#use) and [session failures](/docs/sessions#limits).
 
+## Protect a Firestore edit {#firestore}
+
+Two editors open the same note. Keep the revision from the original read alongside each draft. When one editor saves, Firestore checks that revision in the write itself. A second save with the old revision returns `{error, conflict}`. Show both versions and let the editor decide how to combine them.
+
+Try the source preview with OTP 28, rebar3 and Java 25. In an empty temporary folder, start the [Firestore emulator](https://firebase.google.com/docs/emulator-suite/connect_firestore) for a local demo project. Leave this terminal running.
+
+@snippet firestore_emulator "Terminal · temporary folder" terminal
+
+When the emulator prints its local endpoint, open a second terminal in the Ze'ev checkout. Run `cd apps/zev_firestore` and then `rebar3 shell --apps zev_firestore`. At the Erlang prompt, paste these expressions.
+
+@snippet firestore_edit "Erlang shell"
+
+The second edit conflicts, the read still shows `Published`, and the delete returns `ok`. Exit with `q().` and stop the emulator with Ctrl+C. To run the same checks with competing writers, keep the emulator running and run `ZEV_FIRESTORE_EMULATOR_PORT=18587 rebar3 eunit` from `apps/zev_firestore`.
+
+Each replacement writes the entire document. A lost reply can mean the change already took effect. Read again before deciding what to do. See `h(zev_firestore).` in the shell for supported values and authentication. Use this client directly for individual documents. For joins, enforced references or transactions spanning several models, use a [relational store](/docs/state). The document API cannot roll back a failed batch inside a larger transaction.
+
 ## Implement an adapter {#write}
 
 Start with the behaviour and its closest supplied implementation, and use the shared contract tests where they exist.

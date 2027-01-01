@@ -19,6 +19,7 @@ Terms: [middleware](/docs/glossary#middleware), [adapter](/docs/glossary#adapter
 <tr><td><code>zev_html</code></td><td>Build HTML trees from Erlang values, check them and render escaped HTML.</td><td><a href="/docs/html">Guide</a></td></tr>
 <tr><td><code>zev_mustache</code></td><td>Mustache renderer adapter for zev_view.</td><td><a href="/docs/templates">Guide</a></td></tr>
 <tr><td><code>zev_markdown</code></td><td>Static Markdown <a href="/docs/glossary#template">templates</a> and metadata.</td><td><a href="/docs/markdown">Guide</a></td></tr>
+<tr><td><code>zev_firestore</code></td><td>Read and edit one Firestore document with revision checks. Source preview.</td><td><a href="/docs/adapters#firestore">Guide</a></td></tr>
 <tr><td><code>zev_frontmatter</code></td><td>YAML front matter, independent of rendering and routing.</td><td><a href="/docs/markdown">Guide</a></td></tr>
 <tr><td><code>zev_content</code></td><td>Prepared content collections with article lookup and listings.</td><td><a href="/docs/content-collections">Guide</a></td></tr>
 <tr><td><code>zev_static</code></td><td>HTML/asset export from explicit paths and a rendering function.</td><td><a href="/docs/static-export">Guide</a></td></tr>
