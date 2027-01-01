@@ -1,0 +1,13 @@
+#selection nav { display: flex; gap: .4rem; margin: 1rem 0 }
+#selection nav a { text-decoration: none; padding: .6rem 1.2rem; background: #f0f3ee; border-radius: 2rem; font-weight: 600 }
+#selection nav [aria-current=page] { background: #155742; color: white }
+#selection ul { list-style: none; padding: 0; margin: 0 }
+#selection li { border-top: 1px solid #e0e8e2 }
+#selection li a { display: flex; gap: 1rem; align-items: center; justify-content: space-between; padding: 1rem 0; text-decoration: none }
+#selection li a:hover strong { text-decoration: underline }
+#selection li span { font-size: .8rem; border-radius: 1rem; padding: .18rem .65rem; text-transform: capitalize }
+#selection .open { background: #fff1d7; color: #874814 }
+#selection .done { background: #e1efe4; color: #29553a }
+#selection .index { margin: .85rem 0; text-transform: uppercase }
+#saved { overflow-wrap: anywhere }
+#route-status { color: #684515 }

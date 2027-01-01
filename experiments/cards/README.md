@@ -1,5 +1,7 @@
 # Attach a file without blocking the shared card
 
+For the separate [board history example](#share-a-board-selection), open `/board`.
+
 Use disposable files on a private development computer. Anyone who can
 reach this loopback app can read the card and download its current file.
 Every local visitor starts with edit access. Nothing here is durable.
@@ -94,3 +96,64 @@ directory when running the browser test.
 | Receiving | [1200 px](screenshots/progress-1200.png) | [390 px](screenshots/progress-390.png) |
 | Accepted | [1200 px](screenshots/complete-1200.png) | [390 px](screenshots/complete-390.png) |
 | Rejected | [1200 px](screenshots/rejected-1200.png) | [390 px](screenshots/rejected-390.png) |
+
+## Share a board selection
+
+Start the same server from the repository root with
+`escript experiments/cards/run`. Open [the trail board](http://127.0.0.1:4498/board).
+This is a separate in-memory example with eight cards. Its content is
+independent of the single attachment demo at `/`.
+
+1. Disable JavaScript and click **Done**, then **Clear the switchbacks**.
+   The address ends in `/board?card=2`. Copy it to another window or reload.
+   Both requests render the detail on the server. Back returns to the list.
+2. Enable JavaScript and open `/board` again. Save one crew memo. Type
+   another without saving. Choose **Open**, then open a card from the
+   keyboard. Back restores the filtered list, the focused link and the
+   previous scroll position. Forward returns to the detail. Your draft
+   stays in the memo region. Type `stats` at the terminal to see one save.
+3. Open card 1. Type `delete` in the terminal. The selection reports
+   **Card removed** and a direct GET returns 404. Type `deny` to remove
+   board access for everyone. A direct GET returns 403 and Live clears
+   the memo and card data. Type `allow` to restore access. Restart the
+   example to restore the deleted card.
+
+### How the browser and server agree
+
+- [The server](trail_board.erl) renders ordinary links first. With Live
+  unavailable, selection remains ordinary GET navigation and memo editing
+  is unavailable. A full reload reads the saved memo. Unsaved text stays
+  only in the mounted document. It never appears in a shared URL.
+- Once connected, [the browser](history.js) replaces the current entry
+  when refining a filter and pushes an entry when opening a card or
+  returning via **All cards**. The separate attachment demo, modified
+  clicks and new tabs use normal navigation. No framework redirect or
+  successful-submit replacement behavior changes.
+- The selection has a dedicated Live region. A change event sends the
+  canonical path and a fresh request ID. The server checks access and
+  matches a fixed list of destinations on each read. A hidden region
+  receives rendered results. Only the current ID can replace the visible
+  selection, except that denial always clears it. Keep the mirrored markup
+  to headings, text and links without IDs, forms or scripts.
+- Back and Forward read the URL again. The last 32 remembered places live
+  in the tab's memory. A new selection focuses the heading unless the
+  user is editing the memo when the response arrives. A lost
+  connection offers a normal reload link while reconnecting. Reconnection
+  rechecks the current selection. The memo uses a different region and
+  saves only on explicit submit. Access is checked again on each write.
+
+[LiveView navigation](https://hexdocs.pm/phoenix_live_view/live-navigation.html)
+distinguishes patching parameters on a mounted view from navigating to a
+new one. Here the app owns the same-page policy for one finite set of URLs.
+There is no general router or change to the Live protocol.
+
+Run `escript experiments/cards/run test` from the root. From `tools/browser`,
+run `deno test --config deno.json --frozen -A ../../experiments/cards/history_test.ts live_client_test.ts`
+with the browsers installed as above. Expect Chromium and WebKit to pass,
+including the delayed first response, interrupted selection, ordinary
+navigation, saved memo count and existing replacement checks.
+
+| Selection | Desktop | Narrow |
+| --- | --- | --- |
+| Board | [1200 px](screenshots/board-1200.png) | [390 px](screenshots/board-390.png) |
+| Card and draft | [1200 px](screenshots/detail-1200.png) | [390 px](screenshots/detail-390.png) |
