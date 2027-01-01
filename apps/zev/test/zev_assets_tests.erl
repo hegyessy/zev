@@ -34,7 +34,7 @@ included_assets_test() -> with_files(fun(Dir, Css) ->
     lists:foreach(fun(Name) ->
         ?assertError({invalid_static_name, Name}, zev_assets:routes(
             Static#{include => [fun() -> #{Name => ~"invalid"} end]}))
-    end, [~"bad name.js", ~"../outside.js", ~"./file.js"]),
+    end, [~"site.css\n", ~"bad name.js", ~"../outside.js", ~"./file.js"]),
     Duplicate = fun() -> #{~"site.css" => ~"duplicate"} end,
     try zev_assets:routes(Static#{include => [Duplicate]}) of
         _ -> ?assert(false)

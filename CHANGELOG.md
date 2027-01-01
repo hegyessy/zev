@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Template names, static asset names and static URL prefixes now reject
+  a trailing newline before reading files or registering routes.
+  Printing a tuple such as a date in Mustache raises
+  `{unsupported_template_value, Path}` in place of `unsupported_term`.
+  Format dates before passing them to a template.
+
 - Replace matches on `{invalid_option, engines, Name, expected_renderer_registration}`
   with `{invalid_option, view, engines, expected_renderer_registration}`.
   This keeps the supplied alias private. A renderer that returns a non-map

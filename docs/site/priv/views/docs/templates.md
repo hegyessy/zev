@@ -10,7 +10,7 @@ Nested folders are fine: `~"members/show"` selects `priv/views/members/show.must
 
 ## Use it {#use}
 
-Double braces display a value. A `#` tag opens a section that repeats for each item in a list, or shows once for any other value that is present. A `^` tag shows its section when the value is absent. Seven things count as absent: a missing field, `false`, `undefined`, `null`, `nil`, an empty list (`[]`) and empty text (`~""`). Everything else is present, including `0` and an empty map. In double braces `false` displays as `false`; the other absent values display nothing.
+Double braces display a value. A `#` tag opens a section that repeats for each item in a list, or shows once for any other value that is present. A `^` tag shows its section when the value is absent. Seven things count as absent: a missing field, `false`, `undefined`, `null`, `nil`, an empty list (`[]`) and empty text (`~""`). Everything else is present, including `0` and an empty map. A date tuple can open a section. To display it, format it as text in your handler first. In double braces `false` displays as `false`; the other absent values display nothing.
 
 @snippet team_basic_template "priv/views/team.mustache"
 

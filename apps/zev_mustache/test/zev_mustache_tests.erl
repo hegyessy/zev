@@ -1,6 +1,10 @@
 -module(zev_mustache_tests).
 -include_lib("eunit/include/eunit.hrl").
 
+trailing_newline_name_test() ->
+    Name = ~"nested/page\n",
+    ?assertError({invalid_template_name, Name}, zev_mustache:load(".", [Name])).
+
 escape_and_content_slot_test() ->
     Templates = #{templates => #{<<"layout">> =>
         bbmustache:parse_binary(<<"<title>{{data.title}}</title><main>{{{content}}}</main>">>)}},
@@ -185,6 +189,12 @@ absent_and_present_values_test_() ->
         ?_assertEqual(~"none|[a][]", render_source(
             ~"{{^data.user.name}}none{{/data.user.name}}|{{#data.rows}}[{{.}}]{{/data.rows}}",
             #{user => undefined, rows => [~"a", undefined]}))].
+
+date_as_text_test() ->
+    Data = #{issued => {2027, 1, 1}},
+    ?assertEqual(~"yes", render_source(~"{{#data.issued}}yes{{/data.issued}}", Data)),
+    ?assertError({unsupported_template_value, [data, issued]},
+        render_source(~"{{data.issued}}", Data)).
 
 lambdas_rejected_test() ->
     ?assertError({template_lambdas_not_supported, [data, value]}, render_source(

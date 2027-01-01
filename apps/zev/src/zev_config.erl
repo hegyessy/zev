@@ -204,7 +204,7 @@ validate_static(Static) ->
     integer_range(max_bytes, maps:get(max_bytes, Static), 0, infinity),
     Prefix = maps:get(prefix, Static),
     require(is_binary(Prefix) andalso
-        re:run(Prefix, <<"^(/[a-zA-Z0-9_-]+)+$">>, [{capture, none}]) =:= match, static_prefix, expected_path_prefix).
+        re:run(Prefix, ~B"^(/[a-zA-Z0-9_-]+)+\z", [{capture, none}]) =:= match, static_prefix, expected_path_prefix).
 
 directory(Scope, Path) ->
     zev_options:require((is_list(Path) andalso Path =/= []) orelse
