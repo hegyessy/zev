@@ -33,7 +33,8 @@ load(Root, Articles, Limit, Styles) when is_integer(Limit), Limit > 0 ->
                 check_size(Size, Remaining, Name, Limit),
                 {ok, Bytes} = file:read_file(Path),
                 check_size(byte_size(Bytes), Remaining, Name, Limit),
-                Response = zev_http:response(200, #{<<"content-type">> => Type,
+                Hash = binary:encode_hex(crypto:hash(sha256, Bytes), lowercase),
+                Response = zev_http:response(200, #{~"etag" => <<$", Hash/binary, $">>,<<"content-type">> => Type,
                     <<"cache-control">> => <<"no-cache">>,
                     <<"x-content-type-options">> => <<"nosniff">>}, Bytes),
                 {Acc#{{Slug, Asset} => Response}, Remaining - byte_size(Bytes)};
@@ -49,7 +50,7 @@ check_size(Size, Remaining, Name, Limit) ->
         false -> error({content_asset_size_limit, Name, Limit})
     end.
 valid_name(Name) ->
-    re:run(Name, <<"^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$">>, [{capture, none}]) =:= match.
+    re:run(Name, ~B"^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\z", [{capture, none}]) =:= match.
 
 %% Bound collections additionally publish developer-owned adjacent CSS.
 %% Template sources, scripts, and other active documents stay private.

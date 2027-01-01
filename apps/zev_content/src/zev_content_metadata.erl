@@ -72,7 +72,7 @@ prepare(Name, Bundle, Meta0, Options, Files) ->
             IndexUrl = zev_router:path(index_path(Path), #{}),
             Presentation#{metadata => styles(Name, Bundle,
                 Meta#{url => Url, index_url => IndexUrl}, Files)};
-        _ -> #{metadata => Meta}
+        _ -> #{metadata => maps:without([url, index_url], Meta)}
     end.
 
 styles(Name, Bundle, Meta, Files) ->
