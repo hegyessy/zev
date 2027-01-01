@@ -23,6 +23,7 @@ the usual runtime checks. The transform never runs view code.
     (Kind =:= integer orelse Kind =:= float orelse Kind =:= char))).
 
 -doc "Request line and column locations for diagnostics.".
+-spec parse_transform_info() -> #{error_location := column}.
 parse_transform_info() -> #{error_location => column}.
 
 -doc """
@@ -30,6 +31,8 @@ Pass through the original forms, adding any diagnostic forms next to their
 function. OTP associates them with the current file and handles warnings
 according to the caller's compiler options.
 """.
+-spec parse_transform([erl_parse:abstract_form() | erl_parse:form_info()], [compile:option()]) ->
+    [erl_parse:abstract_form() | erl_parse:form_info()].
 parse_transform(Forms, _Options) ->
     lists:flatmap(fun
         ({function, _, _, _, Clauses} = Form) -> scan(Clauses) ++ [Form];

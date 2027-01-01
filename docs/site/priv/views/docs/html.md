@@ -61,6 +61,18 @@ Create `priv/views/welcome.mustache` containing `<h1>Welcome, {{data.badge}}!</h
 
 Use `zev:fragment(Tree)` for a Zev HTML tree and `zev_view:fragment(Ctx, Name)` for a named template. Insert fragments where HTML elements belong. Keep ordinary values in attributes. A complete `zev_html:document/1` can be the whole response when the layout is disabled. Putting it in a fragment or another layout raises a `nested_document` error.
 
+A `zev_html:tree()` still needs rendering. The `{zev_html, Iodata}` value that a layout receives from `zev_view` already contains rendered HTML. Use `zev:fragment/1` to convert a tree and `zev_view:content/1` to read the resulting slot.
+
+### Escaping by context
+
+| Where the value goes | Characters escaped |
+| --- | --- |
+| Ordinary Zev HTML text | Ampersand, less-than and greater-than |
+| Zev HTML attributes | The same three plus double quotes |
+| `zev_view:escape/1` and rewritten static links | All five, including single and double quotes |
+
+Zev HTML also replaces a NUL character with U+FFFD in ordinary text and attribute values. The view and link helpers leave other bytes alone. Pass original values to each helper so entity references are escaped only once.
+
 ## Limits {#limits}
 
 Use UTF-8 binaries such as `~"Hello"` for text. Convert character lists with `zev_html:text/1` and integers with `integer_to_binary/1`.
