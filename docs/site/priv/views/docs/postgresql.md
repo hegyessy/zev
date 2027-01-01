@@ -38,6 +38,8 @@ Exit with `q().` to close the pool. For a complete application with separate tes
 
 Transactions use PostgreSQL's read committed isolation. Two queries in one transaction can see different committed values. A primary-key lookup in a transaction locks the row for editing. Keep transactions short. When several reads must see the same data, use `zev_store:snapshot/2`.
 
-The adapter sets a 500 ms lock timeout and a five-second statement timeout. These apply to database work after you [borrow a connection](/docs/state#limits). A lost reply during commit leaves the result uncertain. Check the saved record before deciding whether to retry. The pool replaces failed connections without replaying writes.
+For TCP, keep `ssl => required` and `{verify, verify_peer}` as shown. The adapter rejects a missing or opportunistic TLS policy before connecting.
+
+The adapter sets a 500 ms lock timeout and a five-second statement timeout. Migrations use both limits. For a long index build, open a dedicated offline connection with `statement_timeout_ms => 120000` beside `connection` and `schema`. This raises the per-statement budget on that connection to two minutes. These apply to database work after you [borrow a connection](/docs/state#limits). A lost reply during commit leaves the result uncertain. Check the saved record before deciding whether to retry. The pool replaces failed connections without replaying writes.
 
 For isolated tests use `zev_store:temporary({zev_postgres, Connection}, Models, Fun)` with a dedicated test database that allows temporary tables. Each callback has its own session. Native SQL can still access other schemas.
