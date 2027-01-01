@@ -51,6 +51,43 @@ form_limits_test() ->
 form_content_type_test() ->
     ?assertEqual({error, 415}, zev_http:form(#{request => #{body => <<>>, headers => #{}}})).
 
+%% Cowboy passes header bytes through unchanged, so a client can send a
+%% content type that is not UTF-8. That is the client's error: 415, no exception.
+form_media_type_test_() ->
+    Form = <<"application/x-www-form-urlencoded">>,
+    Fields = {ok, #{<<"name">> => <<"ada">>}},
+    [?_assertEqual(Expected, form_with(ContentType)) ||
+        {ContentType, Expected} <- [
+            {<<" \tApplication/X-WWW-Form-URLEncoded\t ; charset=utf-8">>, Fields},
+            {<<Form/binary, ";charset=", 255>>, Fields},
+            {<<"text/plain">>, {error, 415}},
+            {<<255, Form/binary>>, {error, 415}},
+            {<<Form/binary, 255>>, {error, 415}},
+            {<<"application/x-www-form-", 255, "urlencoded">>, {error, 415}},
+            {<<255>>, {error, 415}},
+            %% An overlong encoding, a UTF-16 surrogate, and a cut-off sequence.
+            {<<192, 128, Form/binary>>, {error, 415}},
+            {<<237, 160, 128, Form/binary>>, {error, 415}},
+            {<<Form/binary, 226, 130>>, {error, 415}},
+            %% Only spaces and tabs are trimmed; other whitespace stays in the value.
+            {<<"\v", Form/binary>>, {error, 415}},
+            {<<Form/binary, 194, 160>>, {error, 415}}
+        ]].
+
+form_media_type_any_byte_test() ->
+    Form = <<"application/x-www-form-urlencoded">>,
+    lists:foreach(fun(Byte) ->
+        Expected = case Byte =:= $\s orelse Byte =:= $\t of
+            true -> {ok, #{<<"name">> => <<"ada">>}};
+            false -> {error, 415}
+        end,
+        ?assertEqual({Byte, Expected}, {Byte, form_with(<<Byte, Form/binary>>)})
+    end, lists:seq(0, 255)).
+
+form_with(ContentType) ->
+    zev_http:form(#{request => #{body => <<"name=ada">>,
+        headers => #{<<"content-type">> => ContentType}}}).
+
 redirect_test() ->
     ?assertMatch(#{status := 303, headers := #{<<"location">> := <<"/members/1">>}, body := <<>>},
         zev_http:redirect(<<"/members/1">>)),

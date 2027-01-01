@@ -67,8 +67,10 @@ submitted(#{request := #{headers := Headers}} = Ctx) ->
     Header = maps:find(<<"x-csrf-token">>, Headers),
     ContentType = maps:get(<<"content-type">>, Headers, <<>>),
     [Media | _] = binary:split(ContentType, <<";">>, [global]),
-    case string:lowercase(string:trim(Media)) of
-        <<"application/x-www-form-urlencoded">> ->
+    %% Header bytes need not be valid UTF-8, which `string` requires of a binary.
+    %% Compare a byte list as `zev_http:form/1` does: only ASCII matches a form.
+    case string:lowercase(string:trim(binary_to_list(Media), both, " \t")) of
+        "application/x-www-form-urlencoded" ->
             case zev_http:form(Ctx) of
                 {ok, Fields} ->
                     FormToken = maps:find(<<"csrf">>, Fields),

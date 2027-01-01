@@ -57,6 +57,36 @@ forms_and_ambiguity_test() -> with_app(fun(Pipeline) ->
         #{method => <<"POST">>, headers => Headers, body => <<>>, query_string => <<"csrf=", Token/binary>>}}))
 end).
 
+%% Cowboy passes header bytes through unchanged, so a client with a live
+%% session can send a content type that is not UTF-8. It never names a form.
+content_type_bytes_test() -> with_app(fun(Pipeline) ->
+    {Cookie, Token} = boot(Pipeline),
+    Handler = Pipeline(fun(#{state := State}) ->
+        zev_http:text(case State of #{form := #{<<"team">> := Team}} -> Team; _ -> <<"no form">> end)
+    end),
+    Body = <<"csrf=", Token/binary, "&team=Design">>,
+    Form = <<"application/x-www-form-urlencoded">>,
+    NoToken = maps:remove(<<"x-csrf-token">>, headers(Cookie, Token)),
+    Plain = Handler(request(<<"POST">>, NoToken#{<<"content-type">> => <<"text/plain">>}, Body)),
+    ?assertMatch(#{status := 403}, Plain),
+    lists:foreach(fun(ContentType) ->
+        Headers = NoToken#{<<"content-type">> => ContentType},
+        %% The body is not read as a form, so no token was submitted: the
+        %% same refusal as any other content type without a header token.
+        ?assertEqual({ContentType, Plain}, {ContentType, Handler(request(<<"POST">>, Headers, Body))}),
+        ?assertMatch(#{status := 403},
+            Handler(request(<<"POST">>, Headers#{<<"x-csrf-token">> => <<"bad">>}, Body))),
+        %% A header token still proves the request, as for any other content
+        %% type. The handler's own parser decides what to do with the body.
+        ?assertMatch(#{status := 200, body := <<"no form">>},
+            Handler(request(<<"POST">>, Headers#{<<"x-csrf-token">> => Token}, Body)))
+    end, [<<255, Form/binary>>, <<Form/binary, 255>>, <<255>>, <<192, 128, Form/binary>>,
+          <<Form/binary, 226, 130>>, <<Form/binary, 255, "; charset=utf-8">>]),
+    %% Case and surrounding spaces/tabs still name a form.
+    ?assertMatch(#{status := 200, body := <<"Design">>}, Handler(request(<<"POST">>,
+        NoToken#{<<"content-type">> => <<" \tApplication/X-WWW-Form-URLEncoded\t ; charset=utf-8">>}, Body)))
+end).
+
 origin_policy_test() -> with_app(fun(Pipeline) ->
     {Cookie, Token} = boot(Pipeline),
     Handler = Pipeline(fun(_) -> zev_http:text(<<"ok">>) end),

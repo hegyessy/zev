@@ -50,6 +50,32 @@ preflight_test() ->
     Bad = M(ctx(<<"OPTIONS">>, Request#{<<"origin">> => <<"https://evil.test">>}), Never),
     ?assertNot(maps:is_key(<<"access-control-allow-origin">>, maps:get(headers, Bad))).
 
+%% Cowboy passes header bytes through unchanged, so a client can ask for header
+%% names that are not UTF-8. Refuse them like any other name that is not allowed.
+preflight_requested_header_bytes_test() ->
+    M = middleware(),
+    Never = fun(_) -> error(preflight_must_not_enter_session_middleware) end,
+    Preflight = fun(Requested) ->
+        M(ctx(<<"OPTIONS">>, #{<<"origin">> => <<"https://spa.test">>,
+            <<"access-control-request-method">> => <<"POST">>,
+            <<"access-control-request-headers">> => Requested}), Never)
+    end,
+    ?assertMatch(#{status := 204}, Preflight(<<" Content-Type\t,\tX-CSRF-TOKEN ">>)),
+    Unknown = Preflight(<<"x-unknown">>),
+    ?assertMatch(#{status := 403, headers := #{<<"access-control-allow-origin">> := <<"https://spa.test">>}}, Unknown),
+    lists:foreach(fun(Requested) ->
+        ?assertEqual({Requested, Unknown}, {Requested, Preflight(Requested)})
+    end, [<<"x-", 255>>, <<255>>, <<255, "content-type">>, <<"content-type", 255>>,
+          <<"content-type, ", 255>>, <<"content-type,", 255, ",x-csrf-token">>,
+          %% An overlong encoding, a UTF-16 surrogate, and a cut-off sequence.
+          <<192, 128>>, <<237, 160, 128>>, <<"x-", 226, 130>>,
+          %% Only spaces and tabs are trimmed; other whitespace stays in the value.
+          <<"\vcontent-type">>, <<"content-type", 194, 160>>]),
+    lists:foreach(fun(Byte) ->
+        Status = case Byte =:= $\s orelse Byte =:= $\t of true -> 204; false -> 403 end,
+        ?assertMatch({Byte, #{status := Status}}, {Byte, Preflight(<<Byte, "content-type">>)})
+    end, lists:seq(0, 255)).
+
 errors_and_vary_test() ->
     M = middleware(), Ctx = ctx(<<"POST">>, #{<<"origin">> => <<"https://spa.test">>}),
     R = M(Ctx, fun(_) -> zev_http:header(<<"vary">>, <<"Accept">>, zev_http:json(403, #{error => csrf_rejected})) end),
