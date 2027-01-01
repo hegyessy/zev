@@ -74,8 +74,14 @@ expire sessions early. A backward jump cannot move time backward or freeze
 expiry in the running worker. Monotonic readings themselves are never persisted.
 
 At worker startup, wall time must be at least the persisted high-water mark.
-Otherwise startup fails with `session_store_clock_behind`; restore the correct
-machine time and restart. There is no automatic clock reset or expiry extension.
+Otherwise startup fails with `session_store_clock_behind`. Verify the host clock.
+A temporary forward jump can put the watermark ahead of correct time. Keep
+the worker stopped until wall time catches up. To recover sooner, stop all
+users of that store, install a fresh table under a new name, update both the
+supervised worker and the middleware store reference, and restart. This signs
+everyone out. Retire the old table permanently. Changing only the namespace
+or rerunning installation cannot clear the watermark. Never lower it or copy
+old sessions into the new table, since that could revive expired credentials.
 This detects rollback behind the last observed time, not every possible clock
 error while the machine was off. Correct elapsed downtime ultimately requires
 a trustworthy host clock. Disk snapshots restored from the past likewise cannot
