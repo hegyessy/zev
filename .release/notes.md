@@ -4,16 +4,24 @@ Ze'ev 0.13.0 requires Erlang/OTP 28 or newer. It adds optional packages for
 libSQL, Firestore, SurrealDB and Redis or Valkey sessions. Existing apps can
 keep their current stores.
 
-**Before upgrading from 0.12**, check these changes in your app.
+**Upgrading from 0.12**
+
+Before changing dependencies, review the following in your app.
 
 - Check model names and scope rules. Undeclared models raise
   `{unknown_model, Model}`. Update startup error handling for
   `adapter_unavailable`, `driver_unavailable` and `adapter_failed`.
   A missing adapter now stops the pool from starting.
 - If you catch template errors, match `{template_lambdas_not_supported, Path}`.
-- Check channel and WebSocket options for unknown keys. A `revoked` reply
-  means the command may have committed. Recheck access and read fresh state
-  before deciding whether to retry.
+- Remove unknown channel and WebSocket options. Check that WebSocket
+  handlers export all five callbacks and that `origins` is a list of binaries.
+- A `revoked` reply means the command may have committed. Recheck access
+  and read fresh state before deciding whether to retry.
+- Handle `{error, busy}` when a SQLite reader blocks a commit. The write
+  has rolled back and can be retried after the reader finishes.
+
+After upgrading locally, run these checks before deploying.
+
 - If you maintain a session store, run the shared contract tests for concurrent
   reads and saves.
 - Run a local export to check for conflicting paths and invalid HTML assets.
@@ -107,7 +115,8 @@ keep their current stores.
   `window` or `signal`, used to join and never update; it now fails the join
   with `unavailable` and logs the key.
 
-- **`zev_channels:request/3` tells a refused command from one that ran.** It
+- **Channel replies distinguish refusal from lost access.** Previously,
+  `zev_channels:request/3`
   returned `{error, forbidden}` both when `authorize/3` refused a command and
   when the caller lost view access before the reply. The latter case is now
   `{error, revoked}`, so `forbidden` always means the command did not run. Code
