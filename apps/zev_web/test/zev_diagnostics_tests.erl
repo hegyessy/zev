@@ -1,6 +1,20 @@
 -module(zev_diagnostics_tests).
 -include_lib("eunit/include/eunit.hrl").
--export([adding_handler/1, removing_handler/1, log/2]).
+-export([adding_handler/1, removing_handler/1, log/2, render/3, metadata/2]).
+
+metadata(_, _) -> ~"secret-metadata".
+render(_, _, _) -> error(unexpected_render).
+
+metadata_diagnostic_test() ->
+    capture(fun(Ref) ->
+        View = zev_view:middleware(#{engine => test, engines => #{test => {?MODULE, #{}}}}),
+        Handler = fun(Ctx) -> zev_view:template(Ctx, ~"test") end,
+        App = zev_web:compile([{get, ~"/", Handler}], [View]),
+        ?assertMatch(#{status := 500}, zev_web:handle(App, zev_web:request(get, ~"/"))),
+        #{msg := {report, Report}} = Event = event(Ref),
+        ?assertMatch(#{callback := {?MODULE, metadata, 2}, kind := invalid_renderer_metadata}, Report),
+        no_secrets(Event)
+    end).
 
 adding_handler(Config) -> {ok, Config}.
 removing_handler(_) -> ok.

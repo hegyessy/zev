@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Replace matches on `{invalid_option, engines, Name, expected_renderer_registration}`
+  with `{invalid_option, view, engines, expected_renderer_registration}`.
+  This keeps the supplied alias private. A renderer that returns a non-map
+  from `metadata/2` raises `{invalid_renderer_metadata, Module}`.
+
 - `zev_http:form/2` accepts `max_bytes` and `max_fields`. The defaults are unchanged.
   If you catch configuration errors in JSON, query, cookie or SSE helpers,
   match `{invalid_option, Scope, Key, Reason}` with scope `json_body`, `query`,

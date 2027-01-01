@@ -151,7 +151,7 @@ middleware(Config) ->
         case Registration of
             {Module, Options} when is_atom(Name), is_atom(Module), is_map(Options) ->
                 require_callback(Module, render, 3);
-            _ -> error({invalid_option, engines, Name, expected_renderer_registration}, [])
+            _ -> error({invalid_option, view, engines, expected_renderer_registration})
         end
     end, Engines),
     case maps:find(engine, Config) of
@@ -174,7 +174,8 @@ Renders a loaded template into a page presentation without applying its layout.
 Options: `engine` (default `Ctx.view.engine`), `layout`, `scripts`, `styles`;
 see `view/2` for their presentation semantics. Custom `head` content is accepted
 by `view/2` only. The registered renderer receives context
-and prepared options; optional `metadata/2` supplies layout data and asset defaults.
+and prepared options. Optional `metadata/2` supplies layout data and asset defaults
+as a map. Another return type raises `{invalid_renderer_metadata, Module}`.
 Unknown aliases raise `{unknown_renderer, Engine}`; template errors belong to
 the renderer.
 
@@ -202,13 +203,17 @@ template(Ctx, Name, Options) when is_binary(Name) ->
         false -> ok
     end,
     ChildCtx = Ctx#{'$zev_render_stack' => [Key | Stack]},
-    {Html, Metadata} = zev_diagnostics:stage(template, {Module, render, 3}, fun() ->
-        Defaults = case erlang:function_exported(Module, metadata, 2) of
-            true -> Module:metadata(Name, EngineOptions);
-            false -> #{}
-        end,
-        true = is_map(Defaults),
-        {Module:render(Name, ChildCtx, EngineOptions), Defaults}
+    Metadata = case erlang:function_exported(Module, metadata, 2) of
+        true -> zev_diagnostics:stage(template, {Module, metadata, 2}, fun() ->
+            case Module:metadata(Name, EngineOptions) of
+                Defaults when is_map(Defaults) -> Defaults;
+                _ -> error({invalid_renderer_metadata, Module})
+            end
+        end);
+        false -> #{}
+    end,
+    Html = zev_diagnostics:stage(template, {Module, render, 3}, fun() ->
+        Module:render(Name, ChildCtx, EngineOptions)
     end),
     {zev_view, Body, Presentation} = view(Html, maps:with([layout, scripts, styles], Options)),
     {zev_view, Body, Presentation#{metadata => Metadata}}.
@@ -411,7 +416,7 @@ asset_head(Assets) ->
 validate_layout(false) -> ok;
 validate_layout(Name) when is_binary(Name) -> ok;
 validate_layout(Module) when is_atom(Module) -> require_callback(Module, render, 1);
-validate_layout(_) -> error({invalid_option, view, layout, expected_atom_binary_or_false}, []).
+validate_layout(_) -> error({invalid_option, view, layout, expected_atom_binary_or_false}).
 
 layout_callback(Name) when is_binary(Name) -> {?MODULE, template, 2};
 layout_callback(Module) -> {Module, render, 1}.
@@ -461,6 +466,8 @@ escape(Text) ->
     end.
 
 %% Keep each unchanged run intact, including the whole value if clean.
+%% The final binary tail is valid iodata consumed by iolist_to_binary/1.
+-dialyzer({no_improper_lists, escape_short/2}).
 escape_short(<<C, Rest/binary>>, Run) when C =:= $&; C =:= $<; C =:= $>; C =:= $"; C =:= $' ->
     Prefix = binary:part(Run, 0, byte_size(Run) - byte_size(Rest) - 1),
     [Prefix, entity(C) | escape_short(Rest, Rest)];
