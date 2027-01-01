@@ -38,6 +38,32 @@ unsupported_apps_are_unchanged_test() -> with_app(fun(Root) ->
     ?assertEqual(Config, zev_cli_files:read(filename:join(Root, "rebar.config")))
 end).
 
+%% A launcher in a shared folder must not be replaced through the app's link to it.
+linked_launchers_are_refused_test() -> with_app(fun(Parent) ->
+    App = filename:join(Parent, "app"), Shared = filename:join(Parent, "shared"),
+    Config = iolist_to_binary(["{deps, [", git(zev, "{tag, \"v0.7.0\"}"), "]}.\n"]),
+    put(App, ".zev", "test_app\n"), put(App, "rebar.config", Config),
+    put(App, "bin/zev.escript", "old launcher\n"), put(Shared, "tailwind", "shared tool\n"),
+    ok = file:make_symlink(filename:join(Shared, "tailwind"), filename:join(App, "bin/tailwind")),
+    Never = fun(_, _, _) -> error(rebar_must_not_run) end,
+    %% Like the hex refusal, this one is decided by the app's own files: the
+    %% closed registry is never asked, so the link is what gets reported.
+    ?assertEqual({1, ~"""
+        zev registry: bin/tailwind is a symbolic link. zev registry replaces the app's launchers and does not write through links. Replace the link with a copy of its target, then retry.
+
+        """},
+        stderr(fun() -> zev_cli_move:run(#{root => App, build_root => App}, offline_bundle(Parent), #{}, Never) end)),
+    {ok, #{deps := Deps}} = zev_cli_deps:inspect_setup(App, #{}),
+    Plan = fun() -> zev_cli_move:plan(App, bundle(), Deps, "v0.11.0", []) end,
+    ?assertThrow({cli_error, "bin/tailwind is a symbolic link." ++ _}, Plan()),
+    %% A linked bin folder leads outside the app for every launcher in it.
+    ok = file:del_dir_r(filename:join(App, "bin")), put(Shared, "zev.escript", "shared launcher\n"),
+    ok = file:make_symlink(Shared, filename:join(App, "bin")),
+    ?assertThrow({cli_error, "bin is a symbolic link." ++ _}, Plan()),
+    ?assertEqual({~"shared tool\n", ~"shared launcher\n", Config}, {zev_cli_files:read(filename:join(Shared, "tailwind")),
+        zev_cli_files:read(filename:join(Shared, "zev.escript")), zev_cli_files:read(filename:join(App, "rebar.config"))})
+end).
+
 git(Name, Revision) ->
     ["{", atom_to_list(Name), ", {git_subdir, \"mirror\", ", Revision, ", \"apps/", atom_to_list(Name), "\"}}"].
 bundle() -> code:lib_dir(zev_cli).

@@ -64,7 +64,7 @@
 <h3 id="registry">registry</h3>
 <p><code>zev registry [VERSION] [--dry-run]</code></p>
 <p>Moves an app from Git release tags to versions from the package registry. It rewrites the declared Ze'ev dependencies, adds the registry's address and public key to <code>rebar.config</code>, refreshes the launchers in <code>bin/</code> and <code>rebar.lock</code>, and runs the app's tests. Run it with the installed <code>zev</code>.</p>
-<p>VERSION and <code>--dry-run</code> work as they do for <code>upgrade</code>, and the same project layouts are refused. A <code>rebar.config</code> with a <code>hex</code> entry for other repositories is also refused, with the entry to add printed. An app that already uses package versions is left unchanged.</p>
+<p>VERSION and <code>--dry-run</code> work as they do for <code>upgrade</code>, and the same project layouts are refused. A <code>rebar.config</code> with a <code>hex</code> entry for other repositories is also refused, with the entry to add printed. So is an app whose <code>bin</code> folder or launcher is a symbolic link (a file that points at another file): the command replaces launchers and never writes through a link, because the file it points at may be outside the app. Replace the link with a copy of that file, then retry. An app that already uses package versions is left unchanged.</p>
 <h3 id="doctor">doctor</h3>
 <p>Run the installed command inside the affected app, or outside an app to inspect the installation:</p>
 <div class="code-block"><pre tabindex="0"><code>{{data.snippets.cli_doctor}}</code></pre></div>
