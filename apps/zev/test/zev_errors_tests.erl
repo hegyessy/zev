@@ -14,7 +14,7 @@ static_name_diagnostic_test() ->
     Message = zev_errors:format({error, {invalid_static_name, <<"icons/bad name.css">>}, Stack}),
     assert_contains(Message, [
         "could not start", "priv/static/icons/bad name.css", "^ \" \" is not allowed", "Rename the file",
-        "static-assets.md"
+        "/docs/static-assets/"
     ]).
 
 static_name_path_form_diagnostic_test() ->
@@ -32,7 +32,7 @@ static_size_diagnostic_test() ->
 
 small_site_diagnostics_test() ->
     [assert_contains(zev_errors:format({json_file, homepage, ~"jobs.json", Cause}),
-        ["homepage", "priv/jobs.json", Hint, "small-sites.md"]) ||
+        ["homepage", "priv/jobs.json", Hint, "/docs/small-sites/"]) ||
         {Cause, Hint} <- [{enoent, "file exists"}, {invalid_json, "valid JSON"}]],
     assert_contains(zev_errors:format({invalid_option, config, error_handler, expected_error_templates}),
         ["error_handler", "404", "template names"]).
@@ -41,13 +41,13 @@ configuration_diagnostics_test() ->
     Unknown = zev_errors:format({invalid_option, views, options, {unknown_keys, [engin, layouts]}}),
     assert_contains(Unknown, ["views configuration", "engin", "layouts", "Correct the spelling"]),
     App = zev_errors:format({invalid_option, app, options, {unknown_keys, [prot]}}),
-    assert_contains(App, ["Application config/0", "prot", "configuration.mustache"]),
+    assert_contains(App, ["Application config/0", "prot", "/docs/configuration/"]),
     WrongGroup = zev_errors:format({invalid_option, static, options, expected_map}),
     assert_contains(WrongGroup, ["static configuration", "Erlang map", "Replace the value"]),
     Invalid = zev_errors:format({invalid_option, config, static_prefix, expected_path_prefix}),
     assert_contains(Invalid, ["static.prefix", "<<\"/static\">>", "Supplied values are not printed"]),
     Range = zev_errors:format({invalid_option, config, port, {expected_integer_range, 0, 65535}}),
-    assert_contains(Range, ["port", "0 through 65535", "configuration.mustache"]).
+    assert_contains(Range, ["port", "0 through 65535", "/docs/configuration/"]).
 
 credential_configuration_formatter_ignores_injected_payloads_test() ->
     Secret = ~"secret-injected-payload",
@@ -81,21 +81,21 @@ view_diagnostics_test() ->
     Page = zev_errors:format({missing_page_handler, fieldnotes_about_page}),
     assert_contains(Page, ["fieldnotes_about_page", "get/1", "render/1"]),
     Renderer = zev_errors:format({unknown_renderer, markdown}),
-    assert_contains(Renderer, ["markdown", "views.engines", "markdown.md"]),
+    assert_contains(Renderer, ["markdown", "views.engines", "/docs/markdown/"]),
     Template = zev_errors:format({unknown_template, <<"missing/card">>}),
     assert_contains(Template, ["missing/card", "views.directory", "allowlist"]),
     Callback = zev_errors:format({missing_callback, fieldnotes_layout, render, 1}),
     assert_contains(Callback, ["fieldnotes_layout:render/1", "Implement and export"]),
     Options = zev_errors:format({invalid_option, view, options, {unknown_keys, [layuot]}}),
-    assert_contains(Options, ["Page or view options", "layuot", "views.md"]),
+    assert_contains(Options, ["Page or view options", "layuot", "/docs/views/"]),
     Prepare = zev_errors:format(
         {renderer_prepare_failed, markdown, fieldnotes_markdown, invalid_extension}),
-    assert_contains(Prepare, ["markdown", "fieldnotes_markdown", "invalid_extension", "Fix the named renderer", "templates.md"]).
+    assert_contains(Prepare, ["markdown", "fieldnotes_markdown", "invalid_extension", "Fix the named renderer", "/docs/templates/"]).
 
 template_load_diagnostics_test() ->
     Unclosed = zev_errors:format({invalid_template, ~"members/show", {unclosed_section, ~"data.members"}}),
     assert_contains(Unclosed, ["syntax error", "Template file: members/show.mustache",
-        "no closing {{/data.members}}", "templates.md"]),
+        "no closing {{/data.members}}", "/docs/templates/"]),
     Crossed = zev_errors:format({invalid_template, ~"team", {unexpected_section_end, ~"data.team"}}),
     assert_contains(Crossed, ["team.mustache", "{{/data.team}} does not close"]),
     Tag = zev_errors:format({invalid_template, ~"team", unclosed_tag}),
@@ -104,7 +104,7 @@ template_load_diagnostics_test() ->
     assert_contains(Delimiters, ["team.mustache", "{{=...=}}"]),
     Partial = zev_errors:format({invalid_template, ~"team", {missing_partial, ~"components/card"}}),
     assert_contains(Partial, ["was not loaded", "Template file: team.mustache",
-        "Includes: {{> components/card}}", "Create components/card.mustache", "components.md"]),
+        "Includes: {{> components/card}}", "Create components/card.mustache", "/docs/components/"]),
     Unreadable = zev_errors:format({template_file, ~"layouts/site", eacces}),
     assert_contains(Unreadable, ["could not be read", "Template file: layouts/site.mustache",
         "File error: eacces", "views.directory"]),
@@ -135,7 +135,7 @@ generic_and_report_diagnostic_test() ->
     assert_contains(Message, ["unexpected exception", "error: unexpected_failure", "stack trace"]),
     {"~ts", [Report]} = zev_errors:format_report(
         #{class => error, reason => {missing_callback, sample, routes, 0}, stacktrace => []}),
-    assert_contains(Report, ["sample:routes/0", "Implement and export", "routing.md"]).
+    assert_contains(Report, ["sample:routes/0", "Implement and export", "/docs/routing/"]).
 
 generic_stack_diagnostic_test() ->
     try erlang:apply(zev_missing_module, missing, []) of
@@ -148,7 +148,7 @@ generic_stack_diagnostic_test() ->
 manifest_diagnostics_test() ->
     Missing = zev_errors:format({asset_manifest_file, "priv/assets.json", enoent}),
     assert_contains(Missing, ["priv/assets.json", "enoent", "Build the assets first",
-        "asset-manifests.mustache"]),
+        "/docs/asset-manifests/"]),
     lists:foreach(fun(Cause) ->
         Message = zev_errors:format({invalid_asset_manifest, Cause}),
         assert_contains(Message, ["styles/site.css", "Rebuild the manifest", "hashes and byte counts"])
@@ -189,3 +189,26 @@ startup_wrapper_diagnostic_test() ->
 
 assert_contains(Message, Pieces) ->
     [?assertNotEqual(nomatch, binary:match(Message, unicode:characters_to_binary(Piece))) || Piece <- Pieces].
+
+bundle_diagnostics_test() ->
+    [assert_contains(zev_errors:format(Reason), ["could not render"]) ||
+        Reason <- [{unknown_renderer, other}, {unknown_template, ~"missing"}]],
+    ?assertError({invalid_option, views, engines, expected_renderer_registration},
+        zev:config(zev_test_hello_app, #{views => #{engines => #{~"private_alias" => bad}}})),
+    [?assertEqual(zev_errors:format({missing_dependency, M}),
+        zev_errors:format({missing_optional_package, M})) || M <- [zev_html, zev_static]],
+    assert_contains(zev_errors:format({invalid_option, static, compress, expected_boolean}),
+        ["static.compress", "https://hegyessy.github.io/zev-docs/docs/configuration/"]),
+    assert_contains(zev_errors:format({invalid_option, static, include, expected_asset_function_list}),
+        ["static.include", "zero-argument"]),
+    [begin
+        Text = zev_errors:format(Reason),
+        assert_contains(Text, [Hint]),
+        ?assertEqual(nomatch, binary:match(Text, ~"private_value"))
+    end || {Reason, Hint} <- [
+        {{export_response, ~"/page", {error, private_value}}, "could not export"},
+        {{unsupported_export_configuration, sessions}, "export overrides"},
+        {{invalid_content_directory, ~"bad"}, "under priv"},
+        {{content_prepare_failed, blog, private_value}, "Collection: blog"},
+        {browser_sessions_required, "could not handle the request"},
+        {{duplicate_asset_name, ~"a.css"}, "Asset: a.css"}]].

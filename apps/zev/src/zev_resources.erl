@@ -21,16 +21,22 @@ handler(Module) ->
     fun(Ctx) ->
         %% Read once: an in-flight request keeps its complete previous snapshot.
         %% persistent_term avoids copying compiled templates out of ETS per request.
-        {Version, App} = persistent_term:get({?MODULE, Module}),
-        case persistent_term:get({?MODULE, overlay, Module}, undefined) of
-            {Owner, Overlay} ->
-                case is_process_alive(Owner) of
-                    true -> Overlay(Ctx, App, Version);
-                    false -> App(Ctx)
-                end;
-            undefined -> App(Ctx)
+        case persistent_term:get({?MODULE, Module}, undefined) of
+            undefined -> zev_http:text(503, ~"Service Unavailable");
+            {Version, App} -> serve(Module, Ctx, App, Version)
         end
     end.
+
+serve(Module, Ctx, App, Version) ->
+    case persistent_term:get({?MODULE, overlay, Module}, undefined) of
+        {Owner, Overlay} ->
+            case is_process_alive(Owner) of
+                true -> Overlay(Ctx, App, Version);
+                false -> App(Ctx)
+            end;
+        undefined -> App(Ctx)
+    end.
+
 reload(Module) -> call(Module, reload).
 directories(Module) -> call(Module, directories).
 call(Module, Request) ->

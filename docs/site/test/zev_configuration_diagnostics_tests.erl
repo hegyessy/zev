@@ -9,7 +9,7 @@ credential_configuration_diagnostics_test_() ->
     Client = zev_supabase:new(Base),
     Cases = [
         {fun() -> zev_supabase:new(Base#{url => ~"https://secret-configuration-payload@example.test"}) end,
-            ["supabase.url", "HTTPS origin", "supabase-existing.mustache"]},
+            ["supabase.url", "HTTPS origin", "/docs/supabase-existing/"]},
         {fun() -> zev_supabase:new(Base#{key => Secret}) end,
             ["supabase.key", "sb_publishable_", "Legacy JWT"]},
         {fun() -> zev_supabase:new(Base#{timeout => Secret}) end,
@@ -33,7 +33,7 @@ credential_configuration_diagnostics_test_() ->
         {fun() -> zev_supabase_web:new(#{client => Client, authority => diagnostic_sessions, authority_options => #{client => Secret}}) end,
             ["supabase_web.authority_options", "Remove client and name"]},
         {fun() -> zev_live:components(#{~"date" => #{module => ?MODULE, Secret => Secret}}) end,
-            ["live.components", "only module and authorize", "live-components.md"]},
+            ["live.components", "only module and authorize", "/docs/live-components/"]},
         {fun() -> zev_live:components(#{~"date" => Secret}) end,
             ["live.components", "binary IDs"]},
         {fun() -> zev_live:components(#{~"date" => #{module => Secret}}) end,

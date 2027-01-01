@@ -2,10 +2,13 @@
 -module(zev_db).
 -moduledoc false.
 -compile(warn_missing_doc).
--export([cli/3]).
+-export([cli/3, run/3]).
 
 cli(App, Action, Options) ->
-    Status = try
+    halt(run(App, Action, Options)).
+
+run(App, Action, Options) ->
+    try
         {module, App} = code:ensure_loaded(App),
         _ = application:load(App),
         case erlang:function_exported(App, database, 0) of
@@ -27,7 +30,6 @@ cli(App, Action, Options) ->
             %% Callback exceptions can include credentials or saved records.
             io:put_chars(standard_error,
                 "zev db: Operation failed. No automatic retry was attempted. Check the database configuration and recovery guide.\n"), 1
-    end,
-    halt(Status).
+    end.
 
 fail(Message) -> throw({database_error, Message}).

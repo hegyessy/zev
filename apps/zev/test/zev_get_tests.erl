@@ -76,3 +76,11 @@ json_file_test() ->
         code:del_path(Ebin),
         file:del_dir_r(Root)
     end.
+
+method_helpers_test() ->
+    Handler = fun(_) -> zev_http:text(~"ok") end,
+    Methods = [put, patch, delete],
+    App = zev_web:compile([zev:M(~"/resource", Handler) || M <- Methods]),
+    [?assertMatch(#{status := 200}, zev_web:handle(App, zev_web:request(M, ~"/resource"))) || M <- Methods],
+    [?assertError(function_clause, zev:M("/bad", Handler)) || M <- [get, post | Methods]],
+    ?assertError(function_clause, zev:get("/bad", ~"page", #{})).

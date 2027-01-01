@@ -48,7 +48,7 @@ startup_failure_diagnostic_test() ->
         ?assertMatch(#{event := zev_site_start_failed,
             application := zev_test_hello_app,
             class := error,
-            reason := {invalid_option, config, static_prefix, expected_path_prefix}}, Report),
+            reason := {invalid_option, static, prefix, expected_path_prefix}}, Report),
         {"~ts", [Message]} = zev_errors:format_report(Report),
         ?assertNotEqual(nomatch, binary:match(Message, <<"Configuration key static.prefix">>)),
         ?assertNotEqual(nomatch, binary:match(Message, <<"Replace the value">>))

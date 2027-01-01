@@ -51,3 +51,7 @@ snapshot() -> persistent_term:get({zev_resources, zev_test_resource_renderer}).
 body(App) ->
     #{status := 200, body := Html} = zev_web:handle(App, zev_web:request(get, <<"/">>)),
     iolist_to_binary(Html).
+
+unavailable_snapshot_test() ->
+    Handler = zev_resources:handler(?MODULE),
+    ?assertMatch(#{status := 503, body := ~"Service Unavailable"}, Handler(#{})).

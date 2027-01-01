@@ -69,7 +69,7 @@ invalid_configuration(Cli, App, Source, Env) ->
         [true = contains(Output, Text) || Text <- [
             ~"Ze'ev could not start: a configuration value is invalid.",
             ~"Configuration key static.prefix", ~"Expected: a path prefix",
-            ~"Replace the value", ~"configuration.mustache"]],
+            ~"Replace the value", ~"/docs/configuration/"]],
         false = contains(Output, ~"unexpected exception"),
         false = filelib:is_file(filename:join(App, "erl_crash.dump"))
     after ok = zev_tool_files:write(Source, Original) end.

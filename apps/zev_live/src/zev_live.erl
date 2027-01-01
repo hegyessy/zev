@@ -20,7 +20,7 @@ forms, see `zev_enhance`. A component can sit beside a form without taking
 ownership of its inputs or its original revision.
 
 Include `assets/0` in the site's static assets or serve `client/0` directly.
-The [live member editor tutorial](https://github.com/hegyessy/zev/blob/main/docs/site/priv/views/docs/live-member-editor.md)
+The [live member editor tutorial](https://hegyessy.github.io/zev-docs/docs/live-member-editor/)
 covers private components, draft recovery and resource limits.
 """.
 -compile(warn_missing_doc).

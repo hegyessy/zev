@@ -10,7 +10,7 @@ change, handle, or retry exceptions. Other exports integrate OTP errors/logging.
 -export([format/1, format_error/2, format_report/1, log_startup/4]).
 
 -define(DOCS_ROOT,
-    "https://github.com/hegyessy/zev/blob/main/docs/site/priv/views/docs/").
+    "https://hegyessy.github.io/zev-docs/docs/").
 
 -doc """
 Formats `{Class, Reason, Stacktrace}` (`error`, `exit`, or `throw`) or bare `Reason`
@@ -147,12 +147,12 @@ format_exception(_Class, {missing_module, Module}, _Stack) ->
         "Correct the module name and ensure its application is listed as a dependency.",
         "views.md");
 format_exception(_Class, {unknown_renderer, Engine}, _Stack) ->
-    diagnostic("a template engine is not registered",
+    diagnostic("Ze'ev could not render", "a template engine is not registered",
         io_lib:format("  Renderer alias: ~p", [Engine]),
         "Register the alias under views.engines or select an existing renderer.",
         "markdown.md");
 format_exception(_Class, {unknown_template, Name}, _Stack) ->
-    diagnostic("a template was not loaded",
+    diagnostic("Ze'ev could not render", "a template was not loaded",
         ["  Template: ", display(Name)],
         "Create the template in views.directory, correct its name, or add it to the renderer's explicit allowlist.",
         "templates.md");
@@ -240,6 +240,28 @@ format_exception(_Class, {cannot_locate_priv_directory, Module}, _Stack) ->
         io_lib:format("  Module: ~p", [Module]),
         "Compile the module as part of an OTP application before starting Ze'ev.",
         "configuration.mustache");
+%% Preserve both public exception shapes while sharing the repair hint.
+format_exception(Class, {missing_optional_package, Application}, Stack) ->
+    format_exception(Class, {missing_dependency, Application}, Stack);
+format_exception(_Class, {export_response, Path, _}, _Stack) ->
+    diagnostic("Ze'ev could not export", "a page response was unsuitable for static export",
+        ["  Page: ", display(Path)], "Return a successful unencoded response without streaming or cookies.",
+        "static-export.md");
+format_exception(_Class, {unsupported_export_configuration, Key}, _Stack) ->
+    diagnostic("Ze'ev could not export", "an enabled option is unsupported for static export",
+        io_lib:format("  Option: ~p", [Key]), "Disable the option in export overrides.", "static-export.md");
+format_exception(_Class, {invalid_content_directory, Path}, _Stack) ->
+    diagnostic("a content directory is invalid", ["  Directory: ", display(Path)],
+        "Use a real directory under priv without symbolic links.", "content-collections.md");
+format_exception(_Class, {content_prepare_failed, Alias, _}, _Stack) ->
+    diagnostic("a content collection could not be loaded", io_lib:format("  Collection: ~p", [Alias]),
+        "Check the directory, front matter and renderer settings for this collection.", "content-collections.md");
+format_exception(_Class, browser_sessions_required, _Stack) ->
+    diagnostic("Ze'ev could not handle the request", "browser middleware needs sessions",
+        "  Middleware: zev:browser()", "Configure sessions with an origin for this site.", "sessions.md");
+format_exception(_Class, {duplicate_asset_name, Name}, _Stack) ->
+    diagnostic("two assets share a name", ["  Asset: ", display(Name)],
+        "Rename one file or remove the duplicate from the included assets.", "static-assets.md");
 format_exception(_Class, {missing_dependency, Application}, _Stack) ->
     diagnostic("an enabled feature is missing its package",
         io_lib:format("  Missing application: ~p", [Application]),
@@ -257,12 +279,15 @@ format_exception(Class, Reason, Stack) ->
         false).
 
 diagnostic(Summary, Location, Fix, Docs) ->
+    diagnostic("Ze'ev could not start", Summary, Location, Fix, Docs).
+
+diagnostic(Prefix, Summary, Location, Fix, Docs) ->
     Link = case Docs of
         false -> [];
-        _ -> ["\n\nDocumentation: ", ?DOCS_ROOT, Docs]
+        _ -> ["\n\nDocumentation: ", ?DOCS_ROOT, filename:rootname(Docs), "/"]
     end,
     unicode:characters_to_binary([
-        "Ze'ev could not start: ", Summary, ".\n\n",
+        Prefix, ": ", Summary, ".\n\n",
         Location, "\n\n", Fix, Link
     ]).
 
@@ -290,6 +315,7 @@ scope(static) -> "static configuration";
 scope(view) -> "Page or view options";
 scope(Scope) -> io_lib:format("~p options", [Scope]).
 
+option_name(static, Key) -> io_lib:format("Configuration key static.~p", [Key]);
 option_name(config, static_prefix) -> "Configuration key static.prefix";
 option_name(config, Key) -> io_lib:format("Configuration key ~p", [Key]);
 option_name(Scope, Key) -> io_lib:format("~ts key ~p", [scope(Scope), Key]).
@@ -320,6 +346,15 @@ template_problem(Cause) -> io_lib:format("~tp", [Cause]).
 callback_docs(routes) -> "routing.md";
 callback_docs(_) -> "views.md".
 
+expectation(expected_alias_list) -> "a list of collection aliases (atoms)";
+expectation(expected_asset_function_list) -> "a list of zero-argument asset functions";
+expectation(expected_binary_asset_map) -> "a map of binary file names to binary contents";
+expectation(expected_page_module) -> "a page module atom";
+expectation(expected_path_list) -> "a list of binary paths";
+expectation(expected_relative_priv_directory) -> "a relative directory under priv";
+expectation(expected_route) -> "a nonempty binary route path";
+expectation(expected_text_or_json) -> "text or json";
+expectation(renderer_alias_conflict) -> "a unique alias distinct from the default engine and registered renderers";
 expectation(expected_map) -> "an Erlang map (#{...})";
 expectation(expected_boolean) -> "true or false";
 expectation(expected_integer) -> "an integer";

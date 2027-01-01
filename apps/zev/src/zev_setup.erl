@@ -23,7 +23,11 @@ prepare(Module, Routes, Config, #{context := BrowserContext}) ->
     AssetContext = fun(Ctx, Next) -> Next(Ctx#{assets => Assets}) end,
     View = case maps:get(views, Config) of
         false -> [];
-        Views -> [zev_view:middleware(view_config(Views, CollectionEngines, Assets))]
+        Views ->
+            Prepared = view_config(Views, CollectionEngines, Assets),
+            Middleware = zev_view:middleware(Prepared),
+            check_templates(Prepared, maps:get(error_handler, Config)),
+            [Middleware]
     end,
     Logging = case maps:get(request_log, Config) of
         false -> [];
@@ -40,6 +44,21 @@ prepare(Module, Routes, Config, #{context := BrowserContext}) ->
         #{error_handler => ErrorHandler}),
     {App, #{assets => [Path || {get, Path, _} <- AssetRoutes],
         collections => CollectionEngines}}.
+
+%% Only the bundled renderer promises a complete inventory at preparation.
+%% Never run a route or an application callback to discover a template name.
+check_templates(#{engine := Engine, engines := Engines, layout := Layout}, Errors) ->
+    case maps:find(Engine, Engines) of
+        {ok, {zev_mustache, #{templates := Templates}}} ->
+            Names = case is_map(Errors) of true -> maps:values(Errors); false -> [] end,
+            lists:foreach(fun(Name) ->
+                case is_binary(Name) andalso not maps:is_key(Name, Templates) of
+                    true -> error({unknown_template, Name});
+                    false -> ok
+                end
+            end, [Layout | Names]);
+        _ -> ok
+    end.
 
 error_handler(false, _) -> false;
 error_handler(Templates, Middleware) when is_map(Templates) ->
