@@ -152,13 +152,15 @@ garbage_test() ->
     Passkey = #{id => ~"aWQ", public_key => ~"AA", sign_count => 0},
     B64 = fun(Bytes) -> base64:encode(Bytes, #{mode => urlsafe, padding => false}) end,
     Shaped = fun(Response) -> iolist_to_binary(json:encode(#{rawId => ~"aWQ", type => ~"public-key", response => Response})) end,
+    Client = B64(iolist_to_binary(json:encode(#{type => ~"webauthn.create", origin => ?ORIGIN,
+        challenge => maps:get(challenge, Expected)}))),
     Inputs = [~"", ~"not json", ~"[]", ~"{}", ~"null", <<255, 0, 1>>, Shaped(#{}),
         Shaped(#{clientDataJSON => ~"!!!", attestationObject => ~"!!!"}),
-        Shaped(#{clientDataJSON => B64(~"{}"), attestationObject => B64(<<>>)}),
+        Shaped(#{clientDataJSON => Client, attestationObject => B64(<<>>)}),
         %% CBOR that claims a billion items, an unfinished map, and a lone tag.
-        Shaped(#{clientDataJSON => B64(~"{}"), attestationObject => B64(<<16#9A, 16#3B9ACA00:32>>)}),
-        Shaped(#{clientDataJSON => B64(~"{}"), attestationObject => B64(<<16#BF>>)}),
-        Shaped(#{clientDataJSON => B64(~"{}"), attestationObject => B64(<<16#C0>>)}),
+        Shaped(#{clientDataJSON => Client, attestationObject => B64(<<16#9A, 16#3B9ACA00:32>>)}),
+        Shaped(#{clientDataJSON => Client, attestationObject => B64(<<16#BF>>)}),
+        Shaped(#{clientDataJSON => Client, attestationObject => B64(<<16#C0>>)}),
         Shaped(#{clientDataJSON => B64(~"{}"), authenticatorData => B64(<<0:296>>), signature => B64(<<>>)})],
     [begin
         ?assertMatch({error, _}, zev_webauthn:register(Input, Expected)),
@@ -166,3 +168,32 @@ garbage_test() ->
      end || Input <- Inputs],
     ?assertEqual({error, invalid}, zev_webauthn:credential_id(~"{}")),
     ?assertEqual({error, invalid}, zev_webauthn:credential_id(~"{\"rawId\":7}")).
+
+invalid_configuration_test() ->
+    E = expected(),
+    ?assertError({invalid_option, webauthn, origin, required}, zev_webauthn:register(~"{}", #{})),
+    ?assertError({invalid_option, webauthn, id, required}, zev_webauthn:authenticate(~"{}", #{}, E)),
+    ?assertError({invalid_option, webauthn, challenge, required},
+        zev_webauthn:request_options(maps:remove(challenge, E))),
+    lists:foreach(fun(O) ->
+        ?assertError({invalid_option, webauthn, origin, _}, zev_webauthn:request_options(E#{origin := O}))
+    end, [~"http://app.test", ~"invalid", ~"https://a@b", ~"https://a/path", ~"https://a:65536"]),
+    Make = fun(N) -> zev_webauthn:creation_options(E#{site => ~"Example",
+        user => #{name => ~"user", id => binary:copy(<<255>>, N)}}) end,
+    ?assertError({invalid_option, webauthn, id, _}, Make(0)),
+    ?assertMatch(#{user := _}, Make(64)),
+    ?assertError({invalid_option, webauthn, id, _}, Make(65)).
+
+cbor_values_test() ->
+    Device = zev_webauthn_test:new(es256),
+    Expected = expected(),
+    #{~"response" := #{~"attestationObject" := Text} = Response} = Data =
+        json:decode(zev_webauthn_test:create(Device, Expected, #{})),
+    Options = #{mode => urlsafe, padding => false},
+    <<16#A3, Fields/binary>> = base64:decode(Text, Options),
+    %% One optional field with three simple values and two long integers.
+    Extra = <<16#85, 16#F4, 16#F5, 16#F6, 16#1A, 70000:32, 16#1B, 5000000000:64>>,
+    Bytes = <<16#A4, Fields/binary, 1, Extra/binary>>,
+    Updated = Response#{~"attestationObject" := base64:encode(Bytes, Options)},
+    Json = iolist_to_binary(json:encode(Data#{~"response" := Updated})),
+    ?assertMatch({ok, _}, zev_webauthn:register(Json, Expected)).

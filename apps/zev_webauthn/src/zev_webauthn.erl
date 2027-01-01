@@ -9,6 +9,11 @@ session or a database. For the browser side in a Ze'ev application, see
 by someone with WebAuthn experience. Read this module before relying on it for
 anything valuable.
 
+Malformed server options and incomplete stored passkey records raise
+`{invalid_option, webauthn, Key, Reason}` without including their values.
+A bad browser answer still returns `{error, Reason}`. Use a pathless HTTPS
+origin or HTTP localhost and a challenge from `challenge/0`.
+
 A ceremony has two halves. The server makes a random `challenge/0`, keeps it,
 and renders `creation_options/1` (new passkey) or `request_options/1` (sign in)
 into the page. The browser's answer comes back as the JSON text of
@@ -90,19 +95,32 @@ the same device is not registered twice.
 """.
 -spec creation_options(#{origin := binary(), challenge := binary(), site := binary(),
     user := #{id := binary(), name := binary()}, exclude => [binary()]}) -> map().
-creation_options(#{origin := Origin, challenge := Challenge, site := Site, user := #{id := Id, name := Name}} = Options) ->
+creation_options(Options) ->
+    {Origin, Challenge} = expected(Options),
+    Site = required(site, Options),
+    User = required(user, Options),
+    require(is_map(User), user, expected_map),
+    Id = required(id, User),
+    Name = required(name, User),
+    require(is_binary(Id) andalso byte_size(Id) >= 1 andalso byte_size(Id) =< 64,
+        id, expected_1_to_64_bytes),
+    require(text(Name), name, expected_nonempty_text),
+    require(text(Site), site, expected_nonempty_text),
+    Exclude = maps:get(exclude, Options, []),
+    require(is_list(Exclude) andalso lists:all(fun text/1, Exclude), exclude, expected_id_list),
     #{rp => #{id => host(Origin), name => Site},
       user => #{id => encode(Id), name => Name, displayName => Name},
       challenge => Challenge,
       pubKeyCredParams => [#{type => ~"public-key", alg => Alg} || Alg <- [-7, -8, -257]],
       timeout => 300000,
       attestation => ~"none",
-      excludeCredentials => [#{type => ~"public-key", id => Known} || Known <- maps:get(exclude, Options, [])],
+      excludeCredentials => [#{type => ~"public-key", id => Known} || Known <- Exclude],
       authenticatorSelection => #{residentKey => ~"required", userVerification => ~"required"}}.
 
 -doc "Options for `navigator.credentials.get`: any passkey this person has for the site.".
 -spec request_options(expected()) -> map().
-request_options(#{origin := Origin, challenge := Challenge}) ->
+request_options(Options) ->
+    {Origin, Challenge} = expected(Options),
     #{rpId => host(Origin), challenge => Challenge, timeout => 300000,
       userVerification => ~"required", allowCredentials => []}.
 
@@ -112,6 +130,7 @@ request_options(#{origin := Origin, challenge := Challenge}) ->
 -doc "Checks the answer to `creation_options/1` and returns the passkey to store.".
 -spec register(binary(), expected()) -> {ok, passkey()} | {error, reason()}.
 register(Json, Expected) ->
+    _ = expected(Expected),
     safely(fun() ->
         #{~"rawId" := RawId, ~"type" := ~"public-key",
           ~"response" := #{~"clientDataJSON" := ClientData, ~"attestationObject" := Attestation}} = json:decode(Json),
@@ -147,7 +166,15 @@ the signature counter to store. A counter that fails to advance, on a passkey
 that uses one, means the key may have been copied and returns `{error, counter}`.
 """.
 -spec authenticate(binary(), passkey(), expected()) -> {ok, non_neg_integer()} | {error, reason()}.
-authenticate(Json, #{id := Id, public_key := Key, sign_count := Stored} = Passkey, Expected) ->
+authenticate(Json, Passkey, Expected) ->
+    _ = expected(Expected),
+    require(is_map(Passkey), passkey, expected_map),
+    Id = required(id, Passkey),
+    Key = required(public_key, Passkey),
+    Stored = required(sign_count, Passkey),
+    require(is_binary(Id) andalso Id =/= <<>>, id, expected_binary),
+    require(is_binary(Key) andalso Key =/= <<>>, public_key, expected_binary),
+    require(is_integer(Stored) andalso Stored >= 0, sign_count, expected_nonnegative_integer),
     safely(fun() ->
         #{~"rawId" := RawId, ~"type" := ~"public-key",
           ~"response" := #{~"clientDataJSON" := ClientData, ~"authenticatorData" := Data64,
@@ -213,6 +240,34 @@ key(_) -> throw(algorithm).
 verify({es256, Point}, Message, Signature) -> crypto:verify(ecdsa, sha256, Message, Signature, [Point, secp256r1]);
 verify({eddsa, Public}, Message, Signature) -> crypto:verify(eddsa, none, Message, Signature, [Public, ed25519]);
 verify({rs256, E, N}, Message, Signature) -> crypto:verify(rsa, sha256, Message, Signature, [E, N]).
+
+expected(Options) ->
+    require(is_map(Options), options, expected_map),
+    Origin = required(origin, Options),
+    Challenge = required(challenge, Options),
+    require(valid_origin(Origin), origin, expected_secure_origin),
+    require(text(Challenge), challenge, expected_nonempty_text),
+    {Origin, Challenge}.
+
+valid_origin(Origin) when is_binary(Origin) ->
+    try uri_string:parse(Origin) of
+        #{scheme := Scheme, host := Host, path := <<>>} = URI when Host =/= <<>> ->
+            Port = maps:get(port, URI, 443),
+            maps:without([scheme, host, path, port], URI) =:= #{} andalso
+                is_integer(Port) andalso Port > 0 andalso Port =< 65535 andalso
+                (Scheme =:= ~"https" orelse (Scheme =:= ~"http" andalso Host =:= ~"localhost"));
+        _ -> false
+    catch _:_ -> false end;
+valid_origin(_) -> false.
+
+text(V) -> is_binary(V) andalso V =/= <<>> andalso unicode:characters_to_binary(V) =:= V.
+
+required(Key, Options) ->
+    require(maps:is_key(Key, Options), Key, required),
+    maps:get(Key, Options).
+
+require(true, _, _) -> ok;
+require(false, Key, Reason) -> error({invalid_option, webauthn, Key, Reason}, []).
 
 host(Origin) -> maps:get(host, uri_string:parse(Origin)).
 encode(Bytes) -> base64:encode(Bytes, #{mode => urlsafe, padding => false}).
