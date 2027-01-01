@@ -315,6 +315,7 @@ channel_join_exception_test() ->
     ?assertMatch({#{~"id" := 1, ~"ok" := false, ~"error" := ~"unavailable"}, _}, Result),
     Reports = [Event || #{msg := {report, #{event := zev_channels_callback_failed,
         callback := {?MODULE, authorize, 3}}}} = Event <- Events],
+    assert_private(Events),
     assert_callback_report(zev_channels_callback_failed, authorize, 3, Reports).
 
 authorize_failure_is_logged_test() ->

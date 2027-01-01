@@ -4,6 +4,15 @@ A fixed number of supervised store connections. Add a child specification to
 the application's supervisor. Prepare the database separately with a direct
 store. Connections open asynchronously and check the plan before serving work.
 
+A missing adapter leaves only its diagnostic in the child specification.
+Driver failures during connection and retry report the missing module without
+the settings. For a loadable adapter, OTP supervisor events can still carry
+the setup function and its captured options in the raw event. The standard
+formatter prints the function without those options. If you archive raw
+events, use `{zev_pool, start_link, [lending, fun lending_db:options/0]}` as
+the child start instruction. Load credentials inside `options/0` so the
+supervisor never receives them.
+
     zev_pool:child_spec(lending, #{models => library:models(),
                                    database => "library.sqlite3"}).
 
@@ -51,7 +60,8 @@ child_spec(Name, Options) ->
     #{id => Name, start => {?MODULE, start_link, [Name, Setup]}}.
 
 -doc "Start a named pool. The setup function runs when the pool starts.".
--spec start_link(atom(), fun(() -> options())) -> gen_server:start_ret().
+-spec start_link(atom(), fun(() -> options() |
+    {error, {adapter_unavailable, module()} | invalid_adapter})) -> gen_server:start_ret().
 start_link(Name, Setup) -> gen_server:start_link({local, Name}, ?MODULE, Setup, []).
 
 -doc """

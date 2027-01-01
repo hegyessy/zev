@@ -3,7 +3,7 @@
 -module(zev_connection_tests).
 -include_lib("eunit/include/eunit.hrl").
 -behaviour(supervisor).
--export([init/1, log/2]).
+-export([init/1, log/2, driver_options/0]).
 
 -define(PASSWORD, "zev-marker-0d9c51f2-never-log-this").
 
@@ -163,3 +163,19 @@ child_spec_adapter_test() ->
                              (_) -> false end, Events)),
         ?assertNot(lists:any(fun exposed/1, Events))
     after process_flag(trap_exit, Previous) end.
+
+%% A supervisor may log the child's start arguments even on success.
+%% A named setup function keeps the credentials out of those arguments.
+driver_options() ->
+    (pool(zev_no_driver, driver))().
+
+supervised_driver_test() ->
+    {Result, Events} = capture(fun() ->
+        {ok, Sup} = supervisor:start_link(?MODULE, fun ?MODULE:driver_options/0),
+        try
+            timer:sleep(500),
+            zev_pool:status(?MODULE)
+        after gen_server:stop(Sup) end
+    end),
+    ?assertEqual({error, {driver_unavailable, zev_absent_driver}}, Result),
+    ?assertNot(lists:any(fun exposed/1, Events)).
