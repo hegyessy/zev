@@ -9,6 +9,8 @@ restart application workers while preserving VM/dependencies; supported
 template/asset changes refresh site resources without worker restarts.
 
 Compile failures retain running code; resource failures retain working snapshots.
+A `rebar3` or Tailwind run that takes longer than three minutes is stopped and
+counts as a failed build (`compile_error`); the next save builds again.
 A watched file that cannot be read for a moment (an editor replacing it, a
 half-saved `tailwind.config`) is reported and read again on the next poll; a build
 finishing at that moment is not applied but repeated once the files read again.
@@ -25,6 +27,9 @@ Not a production deployment or hot-upgrade mechanism.
 -include_lib("kernel/include/file.hrl").
 -export([start/2, start/3, stop/1, status/1, start_link/3, snapshot/2]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
+
+%% How long one rebar3 or Tailwind run may take before it is stopped.
+-define(BUILD_DEADLINE, 180000).
 
 -doc "Starts a watcher with browser reload enabled over SSE; see `start/3`.".
 start(App, Root) -> start(App, Root, #{}).
@@ -169,6 +174,14 @@ handle_info({tailwind_timeout, Port}, #{build := #{kind := tailwind, port := Por
     zev_tailwind:cancel(Build),
     notice("Tailwind compilation timed out; keeping the last working page and styles.", []),
     {noreply, State#{build => undefined, result => compile_error}};
+%% A rebar3 that never finishes (a hook waiting for input, say) would otherwise
+%% leave the watcher compiling for good, with every later save ignored.
+handle_info({build_timeout, Port}, #{build := #{kind := erlang, port := Port, tailwind := Tailwind}} = State) ->
+    stop_port(Port),
+    discard_tailwind(Tailwind),
+    notice("compilation timed out after ~b seconds and was stopped; the running app is unchanged. Save again to retry.",
+        [?BUILD_DEADLINE div 1000]),
+    {noreply, State#{build => undefined, result => compile_error}};
 handle_info(_, State) -> {noreply, State}.
 -doc false.
 terminate(_, #{browser := Browser, build := Build}) ->
@@ -176,7 +189,7 @@ terminate(_, #{browser := Browser, build := Build}) ->
     case Build of
         #{kind := tailwind} -> zev_tailwind:cancel(Build);
         #{kind := erlang, port := Port, tailwind := Tailwind} ->
-            try port_close(Port) catch error:badarg -> ok end,
+            stop_port(Port),
             discard_tailwind(Tailwind);
         _ -> ok
     end,
@@ -253,7 +266,7 @@ tailwind(Snap, #{source := Source} = State) ->
     try
         {module, zev_tailwind} = code:ensure_loaded(zev_tailwind),
         #{port := Port} = Build = zev_tailwind:start(Source),
-        erlang:send_after(180000, self(), {tailwind_timeout, Port}),
+        erlang:send_after(?BUILD_DEADLINE, self(), {tailwind_timeout, Port}),
         State#{build => Build#{kind => tailwind, snapshot => Snap}, result => compiling}
     catch Class:Reason ->
         notice("Tailwind could not start (~p:~tp); keeping the last working page and styles.", [Class, Reason]),
@@ -334,7 +347,33 @@ compile(Snap, #{root := Root, app := App, modules := Modules} = State, Tailwind)
                 %% a second edit in the same second, even though our hashes notice it.
                 {args, ["do", "clean", "--apps", atom_to_list(App) ++ ",", "compile"]}, {cd, Root},
                 {env, case Tailwind of none -> []; _ -> [{"ZEV_TAILWIND_SKIP", "1"}] end}]),
-            State#{build => #{kind => erlang, port => Port, snapshot => Snap, tailwind => Tailwind}, result => compiling}
+            Deadline = erlang:send_after(?BUILD_DEADLINE, self(), {build_timeout, Port}),
+            State#{build => #{kind => erlang, port => Port, deadline => Deadline, snapshot => Snap,
+                tailwind => Tailwind}, result => compiling}
+    end.
+
+%% Closing a port only closes the program's input and output. The program itself
+%% has to be stopped as well, or a blocked rebar3 outlives the watcher.
+stop_port(Port) ->
+    case erlang:port_info(Port, os_pid) of
+        {os_pid, Pid} ->
+            {Exe, Args} = case os:type() of
+                {win32, _} -> {os:find_executable("taskkill"), ["/PID", integer_to_list(Pid), "/T", "/F"]};
+                _ -> {"/bin/kill", ["-TERM", integer_to_list(Pid)]}
+            end,
+            case Exe of
+                false -> ok;
+                _ -> stopped(open_port({spawn_executable, Exe}, [exit_status, stderr_to_stdout, {args, Args}]))
+            end;
+        undefined -> ok
+    end,
+    try port_close(Port) catch error:badarg -> ok end,
+    ok.
+stopped(Killer) ->
+    receive
+        {Killer, {data, _}} -> stopped(Killer);
+        {Killer, {exit_status, _}} -> ok
+    after 2000 -> try port_close(Killer) catch error:badarg -> ok end
     end.
 
 reload(#{app := App, ebin := Ebin, modules := Previous, seen := Snap} = State, LoadCode) ->

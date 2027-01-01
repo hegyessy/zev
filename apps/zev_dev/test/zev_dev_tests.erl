@@ -442,6 +442,67 @@ watcher_restarts(Root, _) ->
     ?assert(is_process_alive(Third)),
     ?assertMatch(#{result := ready}, zev_dev:status(zev_dev_fixture)).
 
+%% rebar3 can block for good, in a hook for instance. The build then has a
+%% deadline, as a Tailwind build has: the program is stopped, the build counts as
+%% failed, and the next save compiles again.
+compile_deadline_test_() ->
+    {timeout, 60, fun() -> watched_fixture(fun compile_deadline/2) end}.
+
+compile_deadline(Root, Temp) ->
+    Source = filename:join(Root, "src/zev_dev_probe.erl"),
+    Rebar = filename:join(Temp, "bin/rebar3"),
+    Block = filename:join(Temp, "block"),
+    Runs = filename:join(Temp, "runs"),
+    ok = filelib:ensure_dir(Rebar),
+    %% Stands in for `rebar3 do clean --apps APP, compile`, run in the project
+    %% root. It blocks while `../block` exists and succeeds otherwise.
+    ok = file:write_file(Rebar, ~"""
+        #!/bin/sh
+        if [ -e ../block ]; then
+            echo $$ > ../block
+            echo blocked >> ../runs
+            exec sleep 300
+        fi
+        echo finished >> ../runs
+        """),
+    ok = file:change_mode(Rebar, 8#755),
+    Path = os:getenv("PATH"),
+    true = os:putenv("PATH", filename:dirname(Rebar) ++ ":" ++ Path),
+    Blocked = fun() ->
+        ok = file:write_file(Block, <<>>),
+        ok = file:write_file(Source, integer_to_binary(erlang:unique_integer())),
+        await(fun() -> file:read_file(Block) =/= {ok, <<>>} end, 800),
+        {ok, OsPid} = file:read_file(Block),
+        ok = file:delete(Block),
+        string:trim(binary_to_list(OsPid))
+    end,
+    Running = fun(OsPid) -> os:cmd("kill -0 " ++ OsPid ++ " 2>/dev/null && echo running") =/= [] end,
+    try
+        {ok, Watcher} = zev_dev:start(zev_dev_fixture, Root, #{browser_reload => false}),
+        First = Blocked(),
+        ?assertMatch(#{result := compiling}, zev_dev:status(zev_dev_fixture)),
+        #{build := #{port := Port, deadline := Deadline}} = sys:get_state(Watcher),
+        Left = erlang:read_timer(Deadline),
+        ?assert(is_integer(Left) andalso Left =< 180000),
+        %% Do not wait three minutes: deliver what the timer is going to send.
+        Watcher ! {build_timeout, Port},
+        await_status(compile_error, 800),
+        ?assertEqual(undefined, erlang:port_info(Port)),
+        await(fun() -> not Running(First) end, 800),
+        ?assertEqual(Watcher, watcher()),
+        %% The next save is compiled, by a build that now finishes.
+        ok = file:write_file(Source, ~"next"),
+        await_status(ready, 800),
+        ?assertEqual({ok, ~"blocked\nfinished\n"}, file:read_file(Runs)),
+        %% Stopping the watcher stops a build that is still running.
+        Second = Blocked(),
+        ?assert(Running(Second)),
+        ok = zev_dev:stop(zev_dev_fixture),
+        await(fun() -> not Running(Second) end, 800)
+    after
+        os:putenv("PATH", Path)
+    end.
+
 %% A mistake in the call is reported at the call, by name, before anything starts.
 start_errors_test_() ->
     {timeout, 60, fun() -> watched_fixture(fun start_errors/2) end}.
