@@ -181,6 +181,70 @@ oversized_markup_test_() ->
         end)
     end}.
 
+%% Browsers accept these addresses; uri_string:parse/1 rejects every one.
+browser_accepted_link_test() ->
+    with_directory(fun(Directory) ->
+        External = [~"https://fonts.googleapis.com/css?family=Roboto|Open+Sans",
+            ~"//fonts.googleapis.com/css?family=Roboto|Open+Sans",
+            ~"https://example.com/search?q={query}",
+            ~"https://example.com/café",
+            ~"mailto:team@example.com?subject=Hello world"],
+        Links = << <<"<a href=\"", Link/binary, "\">External</a>">> || Link <- External >>,
+        Render = fun
+            (~"/") -> <<"<link rel=\"stylesheet\" href=\"/site.css\"><h1 id=\"café\">Home</h1>"
+                "<a href=\"#café\">Top</a><a href=\"/about?tags=a|b#über-uns\">About</a>"/utf8,
+                Links/binary>>;
+            (~"/about") -> ~"<h1 id=\"über-uns\">About</h1>";
+            (~"/site.css") -> ~"a { background: url(\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>\"); }"
+        end,
+        lists:foreach(fun(Prefix) ->
+            _ = zev_static:export(Directory, [{page, ~"/"}, {page, ~"/about"}, {asset, ~"/site.css"}],
+                Render, #{prefix => Prefix}),
+            Home = read(Directory, "index.html"),
+            lists:foreach(fun(Link) -> contains(Home, <<"href=\"", Link/binary, "\"">>) end, External),
+            contains(Home, ~"<a href=\"#café\">Top</a>"),
+            contains(Home, <<"href=\"", Prefix/binary, "/about/?tags=a%7Cb#%C3%BCber-uns\"">>),
+            ?assertEqual(ok, zev_static:validate(Directory))
+        end, [<<>>, ~"/project"])
+    end).
+
+character_reference_test() ->
+    ?assertEqual(#{ids => [<<"note-", 16#FFFD/utf8>>, <<16#FFFD/utf8>>, ~"é"], links => []},
+        zev_static_html:inspect(~"<i id='&#233;'></i><i id='&#xD800;'></i><i id='note-&#1114112;'></i>")),
+    with_directory(fun(Directory) ->
+        Html = ~"<p id=\"note-&#x110000;\">Text</p><a href=\"#note-&#x110000;\">Note</a>",
+        _ = zev_static:export(Directory, [{page, ~"/"}], fun(_) -> Html end),
+        contains(read(Directory, "index.html"), ~"<p id=\"note-&#x110000;\">Text</p>"),
+        ?assertEqual(ok, zev_static:validate(Directory))
+    end).
+
+unreadable_link_test() ->
+    with_directory(fun(Directory) ->
+        _ = zev_static:export(Directory, entries(), fun render/1),
+        Before = read(Directory, "index.html"),
+        Export = fun(Link) ->
+            zev_static:export(Directory, [{page, ~"/"}], fun(_) ->
+                <<"<link href=\"https://fonts.googleapis.com/css?family=Roboto|Open+Sans\">"
+                    "<h1 id=\"top\">Home</h1><a href=\"", Link/binary, "\">Link</a>">>
+            end)
+        end,
+        lists:foreach(fun(Link) ->
+            ?assertError({unsupported_export_link, ~"/", Link}, Export(Link))
+        end, [~"/#top#again", ~"12:30.html", ~"/#top%zz", ~"/#%E9"]),
+        lists:foreach(fun(Link) ->
+            ?assertError({unexported_link, ~"/", Link}, Export(Link))
+        end, [~"/missing", ~"/my page", ~"/café", ~"missing?tags=a|b", <<"/latin-", 233>>]),
+        %% A rewritten link is reported as published, with its space percent-encoded.
+        lists:foreach(fun({Link, Published}) ->
+            ?assertError({missing_export_anchor, ~"/", Published}, Export(Link))
+        end, [{~"#missing", ~"#missing"}, {~"#café", ~"#café"}, {~"/#to p", ~"/#to%20p"}]),
+        ?assertEqual(Before, read(Directory, "index.html")),
+        ok = file:write_file(filename:join(Directory, "assets/site.css"),
+            ~"body { background-image: url(images/%zz.png); }"),
+        ?assertError({unsupported_export_link, ~"/assets/site.css", ~"images/%zz.png"},
+            zev_static:validate(Directory))
+    end).
+
 entries() -> [{page, <<"/">>}, {page, <<"/articles/first">>}, {page, <<"/articles/second">>},
     {asset, <<"/assets/site.css">>}, {asset, <<"/assets/images/photo.png">>}].
 

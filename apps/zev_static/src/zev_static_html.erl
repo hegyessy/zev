@@ -86,8 +86,16 @@ entity(<<"lt">>) -> <<"<">>;
 entity(<<"gt">>) -> <<">">>;
 entity(<<"quot">>) -> <<"\"">>;
 entity(<<"apos">>) -> <<"'">>;
-entity(<<"#x", Hex/binary>>) -> unicode:characters_to_binary([binary_to_integer(Hex, 16)]);
-entity(<<"#", Decimal/binary>>) -> unicode:characters_to_binary([binary_to_integer(Decimal)]).
+entity(<<"#x", Hex/binary>>) -> character(binary_to_integer(Hex, 16));
+entity(<<"#", Decimal/binary>>) -> character(binary_to_integer(Decimal)).
+
+%% Browsers read a reference that is not a Unicode character, such as
+%% `&#x110000;`, as the replacement character U+FFFD.
+character(Code) ->
+    case unicode:characters_to_binary([Code]) of
+        Text when is_binary(Text) -> Text;
+        _ -> <<16#FFFD/utf8>>
+    end.
 
 escape(Value) ->
     lists:foldl(fun({From, To}, Text) -> binary:replace(Text, From, To, [global]) end,
