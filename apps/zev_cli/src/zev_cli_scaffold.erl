@@ -3,7 +3,8 @@
 -compile(warn_missing_doc).
 -export([new/3, new/4, page/5, app_name/1, existing_app_name/1,
          page_name/1, route_path/1, template/3, create/2, register/5,
-         check_routes/3, content_paths/1, register_resource/7, extend_resource_database/3, test_path/1]).
+         check_routes/3, content_paths/1, register_resource/7, extend_resource_database/3, test_path/1,
+         scan_module/1, module_function/3, module_attributes/2]).
 
 new(Bundle, Parent, Name) ->
     new(Bundle, Parent, Name, false).
@@ -95,15 +96,14 @@ extend_resource_database(Root, Path, Model) ->
     Old = zev_cli_files:read(filename:join(Root, Path)),
     try
         Chars = unicode:characters_to_list(Old),
-        {ok, Tokens, _} = erl_scan:string(Chars, {1, 1}),
-        Forms = parse_forms(Tokens, [], []),
+        {ok, _, {Forms, _} = Module} = scan_module(Chars),
         [DbModule] = [M || {attribute, _, module, M} <- Forms],
         true = atom_to_list(DbModule) ++ ".erl" =:= filename:basename(Path),
         [] = [{models, 0}, {options, 0}, {assign, 2}] -- exports(Forms),
-        {map, _, Fields} = callback(options, Forms),
+        {map, _, Fields} = callback(options, Module),
         [{call, _, {atom, _, models}, []}] =
             [V || {map_field_assoc, _, {atom, _, models}, V} <- Fields],
-        List = callback(models, Forms),
+        List = callback(models, Module),
         Models = erl_parse:normalise(List),
         true = lists:all(fun is_atom/1, Models),
         false = lists:member(list_to_atom(Model), Models),
@@ -119,18 +119,18 @@ extend_resource_database(Root, Path, Model) ->
 ensure_database(Source, Database) ->
     try
         Chars = unicode:characters_to_list(Source),
-        {ok, Tokens, _} = erl_scan:string(Chars, {1, 1}),
-        Forms = parse_forms(Tokens, [], []),
-        Imports = lists:append([Fs || {attribute, _, import, {_, Fs}} <- Forms]),
-        Exports = exports(Forms),
+        {ok, _, {Forms, _} = Module} = scan_module(Chars),
+        {ok, Imports} = module_attributes(import, Module),
         Required = [{database, 0}, {children, 0}],
-        Required = Required -- Imports,
-        case {callback(database, Forms), callback(children, Forms)} of
+        Required = Required -- lists:append([Fs || {_, Fs} <- Imports]),
+        case {callback(database, Module), callback(children, Module)} of
             {missing, missing} ->
-                Required = Required -- Exports,
+                %% Adding both needs every import and export declaration in view.
+                {ok, Exports} = module_attributes(export, Module),
+                Required = Required -- lists:append(Exports),
                 add_database(Chars, Database, Forms);
             {{tuple, _, [{atom, _, zev_store}, Options]}, Children} ->
-                [] = Required -- Exports,
+                [] = Required -- exports(Forms),
                 Db = list_to_atom(Database),
                 true = db_options(Db, Options),
                 [_] = [C || C <- list_items(Children), pool_child(Db, C)],
@@ -140,10 +140,10 @@ ensure_database(Source, Database) ->
 
 exports(Forms) -> lists:append([Fs || {attribute, _, export, Fs} <- Forms]).
 
-callback(Name, Forms) ->
-    case [Clauses || {function, _, F, 0, Clauses} <- Forms, F =:= Name] of
-        [] -> missing;
-        [[{clause, _, [], [], [Body]}]] -> Body
+callback(Name, Module) ->
+    case module_function(Name, 0, Module) of
+        missing -> missing;
+        {ok, {function, _, Name, 0, [{clause, _, [], [], [Body]}]}} -> Body
     end.
 
 pool_child(Db, {call, _, {remote, _, {atom, _, zev_pool}, {atom, _, child_spec}},
@@ -220,17 +220,13 @@ route_path(_) -> fail("--path must start with /.").
 %% groups. No application callback is evaluated while planning a change.
 insert_resource_routes(Root, Source, Routes, Page, Database) ->
     Chars = unicode:characters_to_list(Source),
-    Tokens = case erl_scan:string(Chars, {1, 1}) of
-        {ok, Scanned, _} -> Scanned;
-        _ -> route_edit_error()
-    end,
-    Forms = parse_forms(Tokens, [], []),
-    Expr = case [F || F = {function, _, routes, 0, _} <- Forms] of
-        [{function, _, routes, 0, [{clause, _, [], [], [Body]}]}] -> Body;
+    {Tokens, Module} = app_module(Chars),
+    Expr = case app_function(routes, Module) of
+        {function, _, routes, 0, [{clause, _, [], [], [Body]}]} -> Body;
         _ -> route_edit_error()
     end,
     {Existing, Groups} = inspect_resource_routes(Expr, Root),
-    check_route_collisions(Existing ++ content_routes(Forms), Routes),
+    check_route_collisions(Existing ++ content_routes(Module), Routes),
     Contribution = [Page, ":routes()"],
     {Position, Addition} = case Groups of
         [] -> {expression_end(Tokens, element(2, Expr), dot),
@@ -261,11 +257,10 @@ inspect_resource_routes({call, _, {remote, _, {atom, _, Module}, {atom, _, route
     case valid_identifier(Name) of true -> ok; false -> route_edit_error() end,
     try
         Source = zev_cli_files:read(filename:join([Root, "src", Name ++ ".erl"])),
-        {ok, Tokens, _} = erl_scan:string(unicode:characters_to_list(Source), {1, 1}),
-        Forms = parse_forms(Tokens, [], []),
+        {ok, _, {Forms, _} = Page} = scan_module(unicode:characters_to_list(Source)),
         [Module] = [M || {attribute, _, module, M} <- Forms],
-        [{function, _, routes, 0, [{clause, _, [], [], [List]}]}] =
-            [F || F = {function, _, routes, 0, _} <- Forms],
+        {ok, {function, _, routes, 0, [{clause, _, [], [], [List]}]}} =
+            module_function(routes, 0, Page),
         {route_paths(List, Root), []}
     catch _:_ -> route_edit_error() end;
 inspect_resource_routes(List, Root) -> {route_paths(List, Root), []}.
@@ -308,17 +303,10 @@ insert_routes(_, Source, []) -> Source;
 insert_routes(Root, Source, Routes) ->
     %% Parse without evaluating application code. Locations let us change only the
     %% list opening, preserving the user's comments, whitespace, and other functions.
-    Chars = case unicode:characters_to_list(Source) of
-        Text when is_list(Text) -> Text;
-        _ -> route_edit_error()
-    end,
-    Tokens = case erl_scan:string(Chars, {1, 1}) of
-        {ok, Scanned, _} -> Scanned;
-        _ -> route_edit_error()
-    end,
-    Forms = parse_forms(Tokens, [], []),
-    List = case [F || F = {function, _, routes, 0, _} <- Forms] of
-        [{function, _, routes, 0, [{clause, _, [], [], Bodies}]}] -> lists:last(Bodies);
+    Chars = unicode:characters_to_list(Source),
+    {Tokens, Module} = app_module(Chars),
+    List = case app_function(routes, Module) of
+        {function, _, routes, 0, [{clause, _, [], [], Bodies}]} -> lists:last(Bodies);
         _ -> route_edit_error()
     end,
     {Existing, Groups} = inspect_resource_routes(List, Root),
@@ -330,7 +318,7 @@ insert_routes(Root, Source, Routes) ->
         _ -> route_edit_error()
     end,
     {Paths, Edit} = route_edit(Destination, Routes),
-    check_route_collisions(Existing ++ content_routes(Forms), Paths),
+    check_route_collisions(Existing ++ content_routes(Module), Paths),
     case Edit of
         {insert, Public, Items} -> insert_declarations(Source, Chars, Public, Items);
         {append, Contribution} ->
@@ -380,17 +368,128 @@ insert_declarations(Source, Chars, List, Declarations) ->
     end,
     unicode:characters_to_binary([Before, "[", Insertion, After]).
 
-parse_forms([], [], Forms) -> lists:reverse(Forms);
-parse_forms([{dot, _} = Dot | Rest], Current, Forms) ->
-    case erl_parse:parse_form(lists:reverse([Dot | Current])) of
-        {ok, Form} -> parse_forms(Rest, [], [Form | Forms]);
-        _ -> route_edit_error()
+app_module(Chars) ->
+    case scan_module(Chars) of
+        {ok, Tokens, Module} -> {Tokens, Module};
+        error -> route_edit_error()
+    end.
+
+%% Route edits read routes/0, and config/0 for its content collections.
+app_function(Name, Module) ->
+    case module_function(Name, 0, Module) of
+        {ok, Function} -> Function;
+        missing -> missing;
+        {error, Why} ->
+            fail(["Cannot safely add a route: ", Why, ". Generators read routes/0 and config/0 "
+                "exactly as written: they do not expand macros or choose between -ifdef branches. "
+                "Macros and -ifdef are fine everywhere else in the module. Define each of those two "
+                "functions once, without macros and outside -ifdef, or use --no-route where supported "
+                "and add the route yourself."])
+    end.
+
+%% Generators edit a few named functions and never run the preprocessor, which
+%% would need include paths and would pick one -ifdef branch. Keep the forms
+%% outside conditional compilation that parse as written. For every other form,
+%% record what it may define and why it was not read, so that a lookup refuses
+%% only when its own target is affected.
+-doc false.
+scan_module(Chars) when is_list(Chars) ->
+    case erl_scan:string(Chars, {1, 1}) of
+        {ok, Tokens, _} ->
+            case split_forms(Tokens, [], [], [], []) of
+                error -> error;
+                Module -> {ok, Tokens, Module}
+            end;
+        _ -> error
     end;
-parse_forms([Token | Rest], Current, Forms) -> parse_forms(Rest, [Token | Current], Forms);
-parse_forms(_, _, _) -> route_edit_error().
+scan_module(_) -> error.
+
+split_forms([], [], [], Forms, Unread) -> {lists:reverse(Forms), lists:reverse(Unread)};
+split_forms([{dot, _} = Dot | Rest], Current, Open, Forms, Unread) ->
+    [First | _] = Form = lists:reverse([Dot | Current]),
+    Line = erl_anno:line(element(2, First)),
+    case {directive(Form), Open} of
+        {{open, Name}, _} -> split_forms(Rest, [], [{conditional, Name, Line} | Open], Forms, Unread);
+        {branch, [_ | _]} -> split_forms(Rest, [], Open, Forms, Unread);
+        {close, [_ | Outer]} -> split_forms(Rest, [], Outer, Forms, Unread);
+        {form, []} ->
+            case erl_parse:parse_form(Form) of
+                {ok, Parsed} -> split_forms(Rest, [], Open, [Parsed | Forms], Unread);
+                _ -> split_forms(Rest, [], Open, Forms, [{defines(Form), unread(Form, Line)} | Unread])
+            end;
+        {form, [Region | _]} ->
+            %% A conditional declaration still counts where one must be absent.
+            What = case erl_parse:parse_form(Form) of
+                {ok, {attribute, _, Name, Value}} -> {attribute, Name, Value};
+                _ -> defines(Form)
+            end,
+            split_forms(Rest, [], Open, Forms, [{What, Region} | Unread]);
+        _ -> error
+    end;
+split_forms([Token | Rest], Current, Open, Forms, Unread) ->
+    split_forms(Rest, [Token | Current], Open, Forms, Unread);
+split_forms(_, _, _, _, _) -> error.
+
+directive([{'-', _}, {atom, _, Name} | _]) when Name =:= ifdef; Name =:= ifndef -> {open, Name};
+directive([{'-', _}, {'if', _} | _]) -> {open, 'if'};
+directive([{'-', _}, {'else', _} | _]) -> branch;
+directive([{'-', _}, {atom, _, elif} | _]) -> branch;
+directive([{'-', _}, {atom, _, endif} | _]) -> close;
+directive(_) -> form.
+
+%% The head is enough to tell a zero-argument function from the others.
+defines([{atom, _, Name}, {'(', _}, {')', _} | _]) -> {function, Name, true};
+defines([{atom, _, Name}, {'(', _} | _]) -> {function, Name, false};
+defines([{'-', _}, {atom, _, Name} | _]) -> {attribute, Name};
+defines([First | _]) -> {unknown, erl_anno:line(element(2, First))}.
+
+unread([{'?', Anno}, {Type, _, Name} | _], _) when Type =:= atom; Type =:= var ->
+    {macro, Name, erl_anno:line(Anno)};
+unread([_ | Rest], Line) -> unread(Rest, Line);
+unread([], Line) -> {syntax, Line}.
+
+%% One definition that can be edited as written, `missing`, or the reason the
+%% module may define the function somewhere the generator did not read.
+-doc false.
+module_function(Name, Arity, {Forms, Unread}) ->
+    Label = io_lib:format("~ts/~b", [Name, Arity]),
+    Found = [F || {function, _, N, A, _} = F <- Forms, N =:= Name, A =:= Arity],
+    Hidden = [hidden(Label, What, Why) || {What, Why} <- Unread,
+        case What of
+            {function, Name, Nullary} -> Nullary =:= (Arity =:= 0);
+            %% A form that starts with a macro could be the only definition.
+            {unknown, _} -> Found =:= [];
+            _ -> false
+        end],
+    case {Found, Hidden} of
+        {[], []} -> missing;
+        {[Function], []} -> {ok, Function};
+        {_, []} -> {error, [Label, " is defined more than once"]};
+        {_, [Why | _]} -> {error, Why}
+    end.
+
+hidden(Label, {unknown, Line}, _) ->
+    io_lib:format("line ~b cannot be read without the preprocessor and may define ~ts", [Line, Label]);
+hidden(Label, _, {conditional, Name, Line}) ->
+    io_lib:format("~ts is defined inside the -~s block that starts on line ~b", [Label, Name, Line]);
+hidden(Label, _, {macro, Name, Line}) ->
+    io_lib:format("~ts uses the macro ?~ts on line ~b", [Label, Name, Line]);
+hidden(Label, _, {syntax, Line}) ->
+    io_lib:format("~ts, which starts on line ~b, has a syntax error", [Label, Line]).
+
+%% Every value the module may declare for an attribute, including those under
+%% conditional compilation, or `unread` when one of them could not be read.
+-doc false.
+module_attributes(Name, {Forms, Unread}) ->
+    case [What || {What, _} <- Unread, What =:= {attribute, Name} orelse element(1, What) =:= unknown] of
+        [] ->
+            {ok, [Value || {attribute, _, N, Value} <- Forms, N =:= Name] ++
+                [Value || {{attribute, N, Value}, _} <- Unread, N =:= Name]};
+        _ -> unread
+    end.
 
 %% Only a direct, proper list is safe to extend automatically. Computed lists,
-%% macros, and multiple clauses remain supported through --no-route.
+%% macros inside routes/0, and multiple clauses remain supported through --no-route.
 route_paths(List, Root) ->
     try [route_key(Item, Root) || Item <- list_items(List)]
     catch _:_ -> route_edit_error() end.
@@ -417,16 +516,15 @@ route_declaration({call, _, {remote, _, {atom, _, Module}, {atom, _, pattern}},
     Name = atom_to_list(Module),
     case valid_identifier(Name) of true -> ok; false -> route_edit_error() end,
     Source = zev_cli_files:read(filename:join([Root, "src", Name ++ ".erl"])),
-    {ok, Tokens, _} = erl_scan:string(unicode:characters_to_list(Source), {1, 1}),
-    Forms = parse_forms(Tokens, [], []),
+    {ok, _, {Forms, _} = Helper} = scan_module(unicode:characters_to_list(Source)),
     [Module] = [M || {attribute, _, module, M} <- Forms],
-    [{function, _, collection, 0, [{clause, _, [], [], [Collection]}]}] =
-        [F || F = {function, _, collection, 0, _} <- Forms],
+    {ok, {function, _, collection, 0, [{clause, _, [], [], [Collection]}]}} =
+        module_function(collection, 0, Helper),
     Base = erl_parse:normalise(Collection),
     true = is_binary(Base),
     route_path(binary_to_list(Base)),
     false = lists:member($:, binary_to_list(Base)),
-    [{function, _, pattern, 1, Clauses}] = [F || F = {function, _, pattern, 1, _} <- Forms],
+    {ok, {function, _, pattern, 1, Clauses}} = module_function(pattern, 1, Helper),
     Patterns = [case Clause of
         {clause, _, [{atom, _, A}], [], [Body]} -> {A, Body};
         _ -> route_edit_error()
@@ -523,9 +621,9 @@ check_routes(Root, App, Routes) ->
 
 %% Shorthand content collections contribute routes without explicit tuples.
 %% Read only literal declarations so later generators cannot shadow their URLs.
-content_routes(Forms) ->
-    case [F || F = {function, _, config, 0, _} <- Forms] of
-        [{function, _, config, 0, [{clause, _, [], [], Body}]}] ->
+content_routes(Module) ->
+    case app_function(config, Module) of
+        {function, _, config, 0, [{clause, _, [], [], Body}]} ->
             case lists:last(Body) of
                 {map, _, Fields} ->
                     Settings = [case Field of
