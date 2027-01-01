@@ -300,9 +300,10 @@ authenticate_failure_is_logged_test() ->
     S = socket(#{~"cookie" => ?COOKIE}),
     {Refused, []} = logged(fun() -> send(Join#{token => wrong}, S) end),
     {Failed, Events} = logged(fun() -> outage(fun() -> send(Join, S) end) end),
-    %% The client cannot tell a failed lookup from a wrong credential.
+    %% Compare the wire frames. The socket state includes the time of each
+    %% attempt, and the two attempts can fall in different milliseconds.
     ?assertMatch({#{~"id" := 1, ~"ok" := false, ~"error" := ~"forbidden"}, _}, text(Failed)),
-    ?assertEqual(Refused, Failed),
+    ?assertEqual(element(1, Refused), element(1, Failed)),
     assert_callback_report(authenticate, 1, Events).
 
 channel_join_exception_test() ->
