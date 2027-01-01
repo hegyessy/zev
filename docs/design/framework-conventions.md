@@ -25,7 +25,8 @@ on `zev_http` merely to share these helpers.
 ## Configuration and transport
 
 Configuration applies defaults, app settings, PORT, and explicit overrides in
-that order. An explicit port bypasses parsing PORT. View/static maps merge by
+that order. An explicit port bypasses parsing PORT; a blank PORT is an unset
+one, and whitespace around its number is ignored. View/static maps merge by
 key; `false` disables them, and a later map restores defaults. Renderer maps merge
 by alias, replacing each registration as a whole. Middleware lists and session
 options are replaced. Keep this explicit merge until a concrete use case warrants

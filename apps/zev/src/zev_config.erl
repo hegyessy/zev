@@ -100,9 +100,12 @@ validate_layer(Layer) ->
         (_, _) -> ok
     end, Layer).
 
+%% Platforms and env files export PORT with nothing in it, or with a stray
+%% space or line ending. A blank value is an unset one; anything else must be
+%% an integer once the surrounding whitespace is removed.
 environment(Config) ->
-    case os:getenv("PORT") of
-        false -> Config;
+    case string:trim(os:getenv("PORT", "")) of
+        "" -> Config;
         Value ->
             try list_to_integer(Value) of Port -> Config#{port => Port}
             catch error:badarg -> zev_options:require(false, config, 'PORT', expected_integer)

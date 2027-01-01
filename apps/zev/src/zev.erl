@@ -339,7 +339,10 @@ Resolves/validates settings without starting the site. Requires a loadable modul
 exporting `routes/0`.
 
 Precedence: defaults, optional `Module:config/0`, `PORT`, `Overrides`. An explicit
-`port` override bypasses `PORT`. `views`/`static` merge with defaults;
+`port` override bypasses `PORT`. A `PORT` that is empty or only whitespace
+counts as not set, and whitespace around a number is ignored; any other value
+that is not an integer raises `{invalid_option, config, 'PORT', expected_integer}`,
+even when `config/0` sets a port. `views`/`static` merge with defaults;
 `views.engines` replaces registrations by name. Other option maps replace
 previous maps. `false` disables supported subsystems.
 
