@@ -97,6 +97,42 @@
   server-sent event stream, an `authorize` function is now called once, not
   twice, on a heartbeat whose snapshot the client already holds.
 
+- **A Mustache page renders whatever else request state holds.** A function,
+  or a map with integer, tuple or string keys, anywhere in `state`, `data` or
+  `params` failed every page, including pages that never read it, and render
+  time grew with unread state. Rendering now reads only the entries a template
+  names. Templates can name integer and string keys, as in
+  `{{state.cart.1}}`. A tag that reaches a function raises
+  `{template_lambdas_not_supported, Path}`, where `Path` is for example
+  `[state, clock]`; code that matched the bare atom
+  `template_lambdas_not_supported` must match the tuple.
+
+- **A misspelled database adapter no longer leaks the password.** A wrong
+  adapter name, or a driver missing from the build, put the connection
+  settings into the error from `zev_store:open/3` and into a crash report on
+  every pool reconnect. Opening now returns `{adapter_unavailable, Adapter}`,
+  `{driver_unavailable, Module}` or `{adapter_failed, Adapter}`, none of which
+  holds the settings. A pool whose adapter cannot be loaded now refuses to
+  start and names it, instead of retrying; an adapter that raises in `open/1`
+  returns an error instead of crashing the caller.
+
+- **A misspelled model name gets one clear error.** Depending on the function,
+  an undeclared model crashed with `{badkey, Model}` and every schema in the
+  report, returned `invalid_query` or `invalid_change`, or raised `forbidden`.
+  Every `zev_store` function now raises `{unknown_model, Model}` before
+  writing anything. Calls that used to return a tuple for this mistake now
+  raise: `page`, `save_all`, and any call on a scoped store for a model the
+  scope has no rule for, which returned `{error, forbidden}`.
+  `zev_store:scope/2` raises it for a rule naming an undeclared model.
+
+- **A busy SQLite database says it is busy.** `plan/1`, `migrate/1` and drift
+  checks on a database locked by another connection crashed the store and its
+  caller, so `zev db setup` ended in a crash report; they now return
+  `{error, busy}` and the command prints its "Database busy" message. A
+  transaction whose commit is blocked by a reader is rolled back and returns
+  `{error, busy}` with nothing saved; the store stays open, where it used to
+  close for good and a pool answered `unavailable`.
+
 - **Malformed header bytes are the client's error.** A `content-type` or
   `access-control-request-headers` value containing bytes that are not valid
   UTF-8 used to produce a logged 500. `zev_http:form/1` now returns
