@@ -409,3 +409,24 @@ late_json_logout_test() -> with_store(fun(Pid) ->
     after 1000 -> error(missing_renewal)
     end
 end).
+
+cookie_bytes_test() -> with_store(fun(Pid) ->
+    Middleware = zev_session:middleware(config(Pid)),
+    Status = fun(Header) ->
+        Response = Middleware(#{request => #{headers => #{~"cookie" => Header}}, state => #{}},
+            fun(_) -> zev_http:text(<<>>) end),
+        maps:get(status, Response)
+    end,
+    Prefix = binary:copy(~"A", 31),
+    Suffix = binary:copy(~"0", 32),
+    lists:foreach(fun(C) ->
+        HeaderStatus = case C of
+            9 -> 200;
+            _ when C < 32; C =:= 127 -> 400;
+            _ -> 200
+        end,
+        ?assertEqual(HeaderStatus, Status(<<"other=a", C, "b">>)),
+        IdStatus = case lists:member(C, "0123456789ABCDEF") of true -> 200; false -> 400 end,
+        ?assertEqual(IdStatus, Status(<<"__Host-zev_test=", Prefix/binary, C, Suffix/binary>>))
+    end, lists:seq(0, 255))
+end).

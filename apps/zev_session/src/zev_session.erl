@@ -7,6 +7,8 @@ before handlers and `zev_csrf`. Cookies hold random identifiers; data/CSRF token
 stay server-side. Sessions verify neither identity nor permissions. Use `renew/2`
 after verified login or privilege changes.
 
+Lookups take the key before the context, as in `get(Key, Ctx, Default)`.
+Mutations take the response last, as in `put(Key, Value, Response)`.
 `get/2,3` reads the request snapshot. Return mutation helpers' updated response
 or render result: effects commit after normal return/successful rendering, before
 transmission. Exceptions discard queued effects. `take/2` commits immediately. Commits cannot undo business writes or
@@ -369,19 +371,29 @@ message(session_data_too_large) -> <<"Session data could not be saved.">>.
 %% Parse bytes, not Unicode. A widget's cookie value has no bearing on the
 %% session. Keep header framing and the selected name and ID strict.
 cookie(Header, Name) when is_binary(Header), byte_size(Header) =< 8192 ->
-    case re:run(Header, ~B/[\x00-\x08\x0A-\x1F\x7F]/, [{capture, none}]) of
-        nomatch -> select_cookie(binary:split(Header, ~";", [global]), Name, absent);
-        _ -> invalid
+    case valid_header(Header) of
+        true -> select_cookie(binary:split(Header, ~";", [global]), Name, absent);
+        false -> invalid
     end;
 cookie(_, _) -> invalid.
+
+%% Reject control bytes anywhere, including other cookies. Horizontal
+%% tabs are allowed as whitespace and high bytes stay opaque.
+valid_header(<<>>) -> true;
+valid_header(<<C, Rest/binary>>) when C =:= 9; C >= 32, C =/= 127 -> valid_header(Rest);
+valid_header(_) -> false.
+
+upper_hex(<<>>) -> true;
+upper_hex(<<C, Rest/binary>>) when C >= $0, C =< $9; C >= $A, C =< $F -> upper_hex(Rest);
+upper_hex(_) -> false.
 
 select_cookie([], _, Found) -> Found;
 select_cookie([Pair | Rest], Name, Found) ->
     case binary:split(trim_cookie(Pair), ~"=") of
         [Name, Id] when Found =:= absent ->
-            case re:run(Id, ~B/^[0-9A-F]{64}\z/, [{capture, none}]) of
-                match -> select_cookie(Rest, Name, {ok, Id});
-                _ -> invalid
+            case byte_size(Id) =:= 64 andalso upper_hex(Id) of
+                true -> select_cookie(Rest, Name, {ok, Id});
+                false -> invalid
             end;
         [Key | _] ->
             case trim_cookie(Key) of
