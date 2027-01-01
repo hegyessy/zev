@@ -24,6 +24,7 @@ is an atom or `{via, Module, Name}`, used for registration and child ID; unnamed
 children use ID `zev_session_memory`. Limits/defaults are in the module overview.
 Unknown/invalid settings raise `{invalid_option, session_memory, Key, Reason}`.
 """.
+-spec child_spec(map()) -> supervisor:child_spec().
 child_spec(Options) ->
     _ = config(Options),
     #{id => maps:get(name, Options, ?MODULE), start => {?MODULE, start_link, [Options]}}.
@@ -31,6 +32,7 @@ child_spec(Options) ->
 -doc """
 Starts/links an empty server, optionally registered by `name`. Uses `child_spec/1` options; returns the standard `gen_server:start_link` result.
 """.
+-spec start_link(map()) -> gen_server:start_ret().
 start_link(Options) ->
     Config = config(Options),
     case maps:find(name, Options) of
@@ -60,6 +62,7 @@ store-contract result. A five-second deadline rejects expired queued work;
 exit/timeout returns `{error, unavailable}`, possibly after a running operation
 committed. Data is detached from request binaries to avoid retaining whole bodies.
 """.
+-spec request(gen_server:server_ref(), zev_session_store:operation()) -> zev_session_store:reply().
 request(Server, Operation) ->
     %% The deadline also prevents a queued mutation executing after a timeout.
     Deadline = erlang:monotonic_time(millisecond) + 5000,

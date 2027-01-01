@@ -3,6 +3,14 @@
 This contributor note records the agreed boundaries and deferred work. Current
 application instructions live in the [configuration guide](../site/priv/views/docs/configuration.mustache).
 
+## Argument order
+
+For key lookups, put the key before the context and any default last,
+as in `zev_session:get(Key, Ctx, Default)`. Response decorators take the
+response last, as in `zev_http:header(Name, Value, Response)`. Rendering
+starts with the context, as in `zev_view:template(Ctx, Name)`. Keep existing
+public argument order when extending an API.
+
 ## Option errors
 
 HTTP-dependent libraries use `{invalid_option, Scope, Key, Reason}` for malformed
