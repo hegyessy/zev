@@ -462,6 +462,7 @@ resource refresh. See [Templates](https://hegyessy.github.io/zev-docs/docs/templ
 | zev_store | Models, queries, transactions and supervised connections | OTP crypto |
 | zev_sqlite | Native SQLite tables | Store, esqlite (needs a C compiler) |
 | zev_postgres | PostgreSQL tables | Store, epgsql, OTP SSL |
+| zev_surrealdb | Optional [revision-checked JSON documents](docs/site/priv/views/docs/adapters.md#surrealdb) in SurrealDB 4 (source preview) | OTP public_key, SSL, crypto |
 | zev_supabase | Optional HTTP Data API, Auth and server token handles | OTP public_key, SSL, crypto |
 | zev_supabase_web | Optional sign-in, protected routes and scoped Supabase contexts | Supabase, HTTP, session, env |
 | zev_web | Route composition, ordinary form feedback and Cowboy transport | Router, HTTP, Cowboy |

@@ -14,7 +14,8 @@ and lists of these values. The server can return whole floats as integers.
 Use at most 32 nested containers. All inputs travel as bound RPC variables.
 
 Operations use a fresh connection and a single request. No redirects or
-retries. A timeout or malformed response can follow a committed write.
+retries. The RPC endpoint must send a Content-Length header and an
+uncompressed response. A timeout or malformed response can follow a committed write.
 Read the document and reconcile changes before deciding how to proceed.
 There are no joins, migrations or multi-document transactions in this API.
 """.
@@ -214,7 +215,9 @@ rpc(#{transport := Transport, host := Host, port := Port, authorization := Auth,
     Deadline = erlang:monotonic_time(millisecond) + Timeout,
     Request = [~"POST /rpc HTTP/1.1\r\nHost: ", Host, $:, integer_to_binary(Port),
         ~"\r\nConnection: close\r\nAccept: application/json\r\nContent-Type: application/json",
-        ~"\r\nSurreal-NS: ", NS, ~"\r\nSurreal-DB: ", DB, ~"\r\nAuthorization: Basic ", Auth(),
+        ~"\r\nSurreal-NS: ", NS, ~"\r\nSurreal-DB: ", DB,
+        ~"\r\nSurreal-Auth-NS: ", NS, ~"\r\nSurreal-Auth-DB: ", DB,
+        ~"\r\nAuthorization: Basic ", Auth(),
         ~"\r\nContent-Length: ", integer_to_binary(iolist_size(Body)), ~"\r\n\r\n", Body],
     Options = [binary, {active, false}, {packet, http_bin}, {packet_size, 8192},
         {send_timeout_close, true}],

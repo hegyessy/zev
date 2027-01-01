@@ -4,7 +4,7 @@
 
 options() ->
     #{url => ~"https://localhost", namespace => ~"zev", database => ~"docs",
-      table => ~"drafts", username => ~"local", password => ~"local-only"}.
+      table => ~"drafts", username => ~"writer", password => ~"writer-only"}.
 
 configuration_test() ->
     Opts = options(),
@@ -21,7 +21,7 @@ configuration_test() ->
         #{max_body => -1}, #{unexpected => true}]],
     Client = zev_surrealdb:new(Opts),
     Printed = iolist_to_binary(io_lib:format("~p", [Client])),
-    ?assertEqual(nomatch, binary:match(Printed, [~"local-only", base64:encode(~"local:local-only")])).
+    ?assertEqual(nomatch, binary:match(Printed, [~"writer-only", base64:encode(~"writer:writer-only")])).
 
 invalid_arguments_test() ->
     Client = zev_surrealdb:new((options())#{max_body => 1}),
@@ -63,6 +63,7 @@ tls_test() ->
             [Head, Body] = binary:split(Bytes, ~"\r\n\r\n"),
             ?assertMatch(<<"POST /rpc HTTP/1.1", _/binary>>, Head),
             ?assertNotEqual(nomatch, binary:match(Head, ~"Surreal-NS: zev\r\nSurreal-DB: docs")),
+            ?assertNotEqual(nomatch, binary:match(Head, ~"Surreal-Auth-NS: zev\r\nSurreal-Auth-DB: docs")),
             #{~"params" := [Query, #{~"key" := Id, ~"tb" := ~"drafts"}]} = json:decode(Body),
             ?assertEqual(nomatch, binary:match(Query, Id))
         after 1000 -> error(timeout) end
