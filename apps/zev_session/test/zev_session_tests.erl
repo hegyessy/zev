@@ -13,6 +13,39 @@ set() -> fun(_) -> zev_session:put(color, blue, zev_http:text(<<"ok">>)) end.
 cookie(#{cookies := Cookies}) ->
     {Id, _} = maps:get(<<"__Host-zev_test">>, Cookies), <<"__Host-zev_test=", Id/binary>>.
 
+take_once_test() -> with_store(fun(Pid) ->
+    Cookie = cookie(run(Pid, <<>>, set())),
+    Parent = self(),
+    Worker = spawn(fun() -> run(Pid, Cookie, fun(Ctx) ->
+        Parent ! ready,
+        receive go -> ok end,
+        Parent ! {loser, zev_session:take(color, Ctx)},
+        zev_http:text(~"done")
+    end) end),
+    receive ready -> ok after 1000 -> error(no_worker) end,
+    Renewed = run(Pid, Cookie, fun(Ctx) ->
+        ?assertEqual({ok, blue}, zev_session:take(color, Ctx)),
+        ?assertEqual(undefined, zev_session:get(color, Ctx)),
+        ?assertEqual(not_found, zev_session:take(color, Ctx)),
+        Worker ! go,
+        receive {loser, Lost} -> ?assertEqual(not_found, Lost) after 1000 -> error(stuck) end,
+        zev_session:renew(#{user => ada}, zev_http:text(~"ok"))
+    end),
+    ?assertNotEqual(Cookie, cookie(Renewed))
+end).
+
+take_survives_exception_test() -> with_store(fun(Pid) ->
+    Cookie = cookie(run(Pid, <<>>, set())),
+    ?assertError(failed, run(Pid, Cookie, fun(Ctx) ->
+        {ok, blue} = zev_session:take(color, Ctx),
+        error(failed)
+    end)),
+    run(Pid, Cookie, fun(Ctx) ->
+        ?assertEqual(not_found, zev_session:take(color, Ctx)),
+        zev_http:text(~"ok")
+    end)
+end).
+
 lifecycle_test() -> with_store(fun(Pid) ->
     Empty = run(Pid, <<>>, fun(_) -> zev_http:text(<<"ok">>) end),
     ?assertNot(maps:is_key(cookies, Empty)),
@@ -52,7 +85,13 @@ unrelated_quoted_cookies_test() -> with_store(fun(Pid) ->
     Response = run(Pid, <<Cookie/binary, "; preferences=\"compact\"; empty=\"\"">>, fun(Ctx) ->
         ?assertEqual(blue, zev_session:get(color, Ctx)), zev_http:text(<<"ok">>) end),
     ?assertMatch(#{status := 200}, Response),
-    ?assertMatch(#{status := 400}, run(Pid, <<Cookie/binary, "; preferences=\"broken">>, set()))
+    lists:foreach(fun(Value) ->
+        ?assertMatch(#{status := 200}, run(Pid, <<"preferences=", Value/binary>>, set())),
+        Header = <<"preferences=", Value/binary, "; ", Cookie/binary>>,
+        ?assertMatch(#{status := 200}, run(Pid, Header, fun(Ctx) ->
+            ?assertEqual(blue, zev_session:get(color, Ctx)), zev_http:text(~"ok")
+        end))
+    end, [<<$", "broken">>, ~"with,comma", ~"two words", <<255>>])
 end).
 
 bare_rejection_does_not_touch_test() -> with_store(fun(Pid) ->
@@ -71,7 +110,9 @@ invalid_cookies_test() -> with_store(fun(Pid) ->
     lists:foreach(fun(Bad) ->
         ?assertMatch(#{status := 400}, run(Pid, Bad, fun(_) -> error(handler_must_not_run) end))
     end, [<<Cookie/binary, "; ", Cookie/binary>>, <<"__Host-zev_test=abc">>,
-        <<Cookie/binary, "\n">>, <<"__Host-zev_test=\"", (binary:copy(<<"A">>, 64))/binary, "\"">>, <<"broken">>]),
+        <<Cookie/binary, "\n">>, <<"__Host-zev_test=\"", (binary:copy(<<"A">>, 64))/binary, "\"">>, <<"__Host-zev_test">>,
+        <<Cookie/binary, "; __Host-zev_test =abc">>, <<Cookie/binary, "; other=", 0>>,
+        binary:copy(~"x", 8193)]),
     Invented = <<"__Host-zev_test=", (binary:copy(<<"A">>, 64))/binary>>,
     ?assertNotEqual(Invented, cookie(run(Pid, Invented, set())))
 end).

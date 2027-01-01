@@ -1,5 +1,5 @@
 {application, zev_sqlite, [
     {description, "Native SQLite storage for Ze'ev models"},
-    {vsn, "0.11.1"}, {modules, []}, {registered, []},
+    {vsn, "0.12.0"}, {modules, []}, {registered, []},
     {applications, [kernel, stdlib, crypto, zev_store, esqlite]}
 ]}.

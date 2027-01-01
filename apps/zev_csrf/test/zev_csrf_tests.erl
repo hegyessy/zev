@@ -1,8 +1,9 @@
 -module(zev_csrf_tests).
 -include_lib("eunit/include/eunit.hrl").
 
-with_app(Test) ->
-    {ok, Pid} = zev_session_memory:start_link(#{}),
+with_app(Test) -> with_store(#{}, Test).
+with_store(Options, Test) ->
+    {ok, Pid} = zev_session_memory:start_link(Options),
     Session = zev_session:middleware(#{store => {zev_session_memory, Pid},
         namespace => <<"test">>, origin => <<"https://app.test">>, errors => json}),
     Pipeline = fun(Handler) -> zev_http:pipeline([Session, zev_csrf:middleware(#{errors => json})], Handler) end,
@@ -14,6 +15,55 @@ boot(Pipeline) ->
     #{body := Token, cookies := #{<<"__Host-zev_test">> := {Id, _}}} = Handler(request(<<"GET">>, #{}, <<>>)),
     {<<"__Host-zev_test=", Id/binary>>, Token}.
 headers(Cookie, Token) -> #{<<"cookie">> => Cookie, <<"x-csrf-token">> => Token, <<"origin">> => <<"https://app.test">>}.
+
+tokenless_reads_leave_room_for_first_form_test() ->
+    with_store(#{max_sessions => 1}, fun(Pipeline) ->
+        lists:foreach(fun({Method, Status}) ->
+            Page = Pipeline(fun(#{state := #{csrf := Token}}) ->
+                Body = case Method of ~"HEAD" -> Token; _ -> [~"no", [~" form"]] end,
+                zev_http:text(Status, Body)
+            end),
+            Response = Page(request(Method, #{}, <<>>)),
+            ?assertMatch(#{status := Status}, Response),
+            ?assertEqual(#{}, maps:get(cookies, Response, #{}))
+        end, [{~"GET", 404}, {~"GET", 200}, {~"HEAD", 200}]),
+        boot(Pipeline)
+    end).
+
+rendered_token_and_explicit_ensure_test() -> with_app(fun(Pipeline) ->
+    Page = Pipeline(fun(#{state := #{csrf := <<A:16/binary, B:24/binary, C/binary>>}}) ->
+        Big = binary:copy(~"x", 8192),
+        zev_http:html([<<Big/binary, A/binary>>, [B], <<C/binary, Big/binary>>])
+    end),
+    Header = Pipeline(fun(#{state := #{csrf := Token}}) ->
+        zev_http:response(200, #{~"x-csrf-token" => Token}, <<>>)
+    end),
+    Explicit = Pipeline(fun(_) -> zev_session:ensure(zev_http:text(~"ok")) end),
+    lists:foreach(fun({Handler, Method}) ->
+        ?assertMatch(#{cookies := #{~"__Host-zev_test" := _}}, Handler(request(Method, #{}, <<>>)))
+    end, [{Page, ~"GET"}, {Header, ~"GET"}, {Header, ~"HEAD"}, {Explicit, ~"GET"}])
+end).
+
+public_stream_outside_browser_needs_no_cookie_test() ->
+    #{stream := #{authorize := Public}} = zev_sse:response([public], fun() -> close end),
+    ?assert(Public()).
+
+fresh_stream_requires_session_test() -> with_app(fun(Pipeline) ->
+    Stream = fun(_) -> zev_sse:response([public], fun() -> close end) end,
+    New = Pipeline(Stream),
+    Req = request(~"GET", #{}, <<>>),
+    #{stream := #{authorize := Denied}} = New(Req),
+    ?assertNot(Denied()),
+    Start = Pipeline(fun(Ctx) -> zev_session:ensure(Stream(Ctx)) end),
+    #{stream := #{authorize := Allowed}} = Start(Req),
+    ?assert(Allowed()),
+    Restricted = Pipeline(fun(_) ->
+        zev_session:ensure(zev_sse:response([private], fun() -> close end,
+            #{authorize => fun() -> false end}))
+    end),
+    #{stream := #{authorize := Refused}} = Restricted(Req),
+    ?assertNot(Refused())
+end).
 
 first_error_page_has_usable_csrf_token_test() -> with_app(fun(Pipeline) ->
     Form = Pipeline(fun(#{state := #{csrf := Token}}) -> zev_http:text(422, Token) end),

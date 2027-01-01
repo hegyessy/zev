@@ -99,7 +99,7 @@ See the [protocol](contract.md).
 `deno run --allow-run=escript --allow-net=127.0.0.1 experiments/channels/dual.ts`
 uses two named memberships on the regular endpoint. Expect seven successful
 game moves despite a suspended board, an unacknowledged update and a board
-restart. At saturation, 128 commands get individual results and the next
+restart. At saturation, eight commands get individual results and the next
 one gets `unavailable`. Rejoining recovers exactly the two committed moves.
 
 For a client that shares no Deno driver code, use Node 26 from the repository

@@ -13,6 +13,10 @@ Attach `middleware/1` before authentication handlers. Browser routes must run
 renew `sign_in/3` data with `zev_session:renew/2`. Logout uses `sign_out/2` without
 requiring a login. The app owns routes, forms, messages and success redirects.
 Bearer routes use `require(#{auth => bearer})` without sessions or cookie fallback.
+Build a single connection at startup and reuse it across routes. Each token
+check opens a TLS connection and counts against the provider's request quota.
+Set an upstream request rate limit too. A concurrency cap alone cannot limit
+the number of fast requests per second.
 Protection assigns `user_id` and a `supabase` context, marking responses no-store;
 browser middleware also prevents caching login/logout responses.
 
@@ -47,7 +51,9 @@ Builds settings without starting processes or contacting the provider.
 
 Provider mode: required publishable `client` and `authority` (local atom or
 `{via, Module, Name}`); optional `authority_options` passed to
-`zev_supabase_sessions`, excluding `client`/`name`. Account flows also require
+`zev_supabase_sessions`, excluding `client`/`name`. The positive
+`max_bearer_checks` setting (default 32) limits simultaneous bearer checks
+per connection. Excess requests receive 503 without waiting. Account flows also require
 `callback_url`: fixed absolute HTTPS URL (HTTP only on loopback), with path,
 without credentials/query/fragment, matching the browser origin.
 
@@ -61,7 +67,7 @@ requires `expected_callback_url`. Nested authority settings are checked by
 """.
 -spec new(map()) -> connection().
 new(Options) ->
-    allowed_options(Options, [client, authority, authority_options, callback_url, verify]),
+    allowed_options(Options, [client, authority, authority_options, callback_url, verify, max_bearer_checks]),
     Client = zev_options:required(Options, client, supabase_web),
     Config = case {maps:is_key(authority, Options), maps:is_key(verify, Options)} of
         {true, true} ->
@@ -78,10 +84,13 @@ new(Options) ->
                 {ok, Callback} -> _ = callback_origin(Callback);
                 error -> ok
             end,
-            Options#{mode => supabase};
+            Limit = maps:get(max_bearer_checks, Options, 32),
+            zev_options:require(is_integer(Limit) andalso Limit > 0,
+                supabase_web, max_bearer_checks, expected_positive_integer),
+            Options#{mode => supabase, bearer_budget => {atomics:new(1, []), Limit}};
         {false, true} ->
             [zev_options:require(not maps:is_key(Key, Options), supabase_web, Key, requires_authority)
-                || Key <- [authority_options, callback_url]],
+                || Key <- [authority_options, callback_url, max_bearer_checks]],
             Verify = maps:get(verify, Options),
             zev_options:require(is_function(Verify, 2), supabase_web, verify, {expected_function, 2}),
             client_type(Client, secret),
@@ -135,7 +144,7 @@ explicitly before first use.
 """.
 -spec from_env(map()) -> connection().
 from_env(Options) when is_map(Options) ->
-    allowed_options(Options, [env, session_table, verify, authority, authority_options, callback_url]),
+    allowed_options(Options, [env, session_table, verify, authority, authority_options, callback_url, max_bearer_checks]),
     Env = maps:get(env, Options, #{}),
     zev_options:require(is_map(Env), supabase_web, env, expected_map),
     Base = maps:without([env, session_table], Options),
@@ -254,9 +263,9 @@ require(Options) ->
 
 protect(#{auth := bearer}, #{mode := local}, _, _) ->
     no_store(zev_http:text(401, ~"Sign-in required."));
-protect(#{auth := bearer}, #{client := Client}, Ctx, Next) ->
+protect(#{auth := bearer}, #{client := Client, bearer_budget := Budget}, Ctx, Next) ->
     case bearer(Ctx) of
-        {ok, Token} -> authorized(zev_supabase_context:bearer(Client, Token), Ctx, Next,
+        {ok, Token} -> authorized(check_bearer(Client, Token, Budget), Ctx, Next,
             fun() -> zev_http:text(401, ~"Sign-in required.") end);
         error -> no_store(zev_http:text(401, ~"Sign-in required."))
     end;
@@ -276,6 +285,27 @@ protect(#{auth := session, login := Login}, Config, Ctx, Next) ->
         case Value of undefined -> Response; _ -> zev_session:clear(Response) end
     end,
     authorized(Result, Ctx, Next, Denied).
+
+%% The worker owns the slot for the duration of the provider call. An
+%% abruptly disconnected request must neither leak nor free its slot early.
+check_bearer(Client, Token, {Count, Limit}) ->
+    Caller = self(),
+    Ref = make_ref(),
+    {Pid, Monitor} = spawn_monitor(fun() ->
+        process_flag(sensitive, true),
+        Result = try
+            case atomics:add_get(Count, 1, 1) =< Limit of
+                true -> zev_supabase_context:bearer(Client, Token);
+                false -> {error, unavailable}
+            end
+        catch _:_ -> {error, unavailable}
+        after atomics:sub(Count, 1, 1) end,
+        Caller ! {Ref, Result}
+    end),
+    receive
+        {Ref, Result} -> erlang:demonitor(Monitor, [flush]), Result;
+        {'DOWN', Monitor, process, Pid, _} -> {error, unavailable}
+    end.
 
 authorized({ok, Context}, Ctx, Next, _) ->
     UserId = zev_supabase_context:user_id(Context),
@@ -328,7 +358,10 @@ Revokes authorization and clears `Response`'s browser session.
 Run after browser middleware without requiring login. Provider mode acknowledges
 local login/auxiliary-handle revocation before remote logout; local mode clears
 browser authorization. Returns `Response` with clear-session effect and no-store,
-or a no-store 503 on authority/storage failure; retry sign-out then.
+or a no-store 503 on failure. If the provider authority is unavailable, the
+browser session is still revoked locally. A 503 cannot confirm remote logout
+or revocation when the browser store itself fails.
+A browser with no login, recovery or flow handle needs no authority call.
 """.
 -spec sign_out(zev_http:context(), zev_session:result()) -> zev_session:result().
 sign_out(Ctx, Response) ->
@@ -337,12 +370,16 @@ sign_out(Ctx, Response) ->
             Handle = zev_session:get(supabase_handle, Ctx,
                 zev_session:get(supabase_recovery, Ctx,
                     zev_session:get(supabase_flow, Ctx, undefined))),
-            zev_supabase_sessions:revoke(Authority, Handle);
+            case Handle of
+                undefined -> ok;
+                _ -> zev_supabase_sessions:revoke(Authority, Handle)
+            end;
         #{mode := local} -> ok
     end,
     case Result of
         ok -> no_store(zev_session:clear(Response));
-        _ -> no_store(zev_http:text(503, ~"Sign-out is temporarily unavailable. Try again."))
+        _ -> no_store(zev_session:clear(zev_http:text(503,
+            ~"Sign-out could not be confirmed. Close this browser on a shared device.")))
     end.
 
 -doc """
@@ -401,8 +438,9 @@ Updates the password using only the session's restricted recovery handle.
 
 Requires account middleware/configured provider accounts. Returns `ok` or
 `{error, rejected | unauthorized | unavailable}`. Invalidates local logins before
-provider update. Definite password rejection permits retry while the handle
-lives; other outcomes consume it. After success clear the session and require
+provider update. After a definite rejection the original handle permits
+up to three attempts total. The third rejection returns `unauthorized`.
+Request a new link in that case. Other outcomes consume the handle. After success clear the session and require
 fresh login. Apply `account_response/1` to success/errors.
 """.
 -spec reset_password(binary(), zev_http:context()) ->

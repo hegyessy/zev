@@ -99,7 +99,9 @@ increase across the whole socket. A named slot can end independently with
 ## Failures
 
 - Expect `unavailable` if all eight memberships are used or a slot has
-  128 outstanding commands. An unanswered command times out after five
+  eight outstanding commands or 16 requests are pending across the socket.
+  Joins count toward the socket limit. Another authentication attempt after
+  three forbidden joins or 16 attempts in ten seconds closes with 1008. An unanswered command times out after five
   seconds. Timeouts end named slots or close the default connection with
   1011. Leaving cancels pending replies. A reply over 65,536 bytes ends
   the named membership or closes the default connection. Missing replies always require reconciliation.

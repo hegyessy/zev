@@ -4,13 +4,15 @@
 -moduledoc false.
 -compile(warn_missing_doc).
 -behaviour(gen_server).
--export([start_link/0, attach/5, lookup/2, available/3]).
+-export([start_link/0, attach/5, lookup/2, available/3, available/4]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, format_status/1]).
 
 start_link() -> gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
 %% Advisory preflight before opening an HTTP stream; attach remains authoritative.
 available(Document, Binding, Session) ->
-    try gen_server:call(?MODULE, {available, Document, Binding, Session}, 1500)
+    available(Document, Binding, Session, #{}).
+available(Document, Binding, Session, Context) ->
+    try gen_server:call(?MODULE, {available, Document, Binding, Session, anonymous(Context)}, 1500)
     catch exit:_ -> {error, unavailable} end.
 attach(Id, Document, Binding, Owner, #{session := Session} = Args) when is_binary(Session) ->
     %% Retire a previous connection even when a reconnect reaches another node.
@@ -30,18 +32,23 @@ lookup(Id, Binding) ->
     end.
 peers(Request) -> gen_server:multi_call(nodes(), ?MODULE, Request, 1000).
 
+%% Only middleware state counts. Route parameters and headers are untrusted.
+anonymous(#{state := #{user_id := Id}}) when is_integer(Id); is_binary(Id), Id =/= <<>> -> 0;
+anonymous(_) -> 1.
+
 init([]) ->
     process_flag(sensitive, true),
-    {ok, #{connections => #{}, tabs => #{}, counts => #{}, limits => zev_live_config:limits()}}.
+    {ok, #{connections => #{}, tabs => #{}, counts => #{}, anonymous => 0, limits => zev_live_config:limits()}}.
 
-handle_call({available, Document, Binding, Session}, _, State) ->
+handle_call({available, Document, Binding, Session, Anonymous}, _, State) ->
     %% Discount the tab being replaced without retiring it during preflight.
-    {Reply, _} = capacity(Session, without_tab({Document, Binding}, State)),
+    {Reply, _} = capacity(Session, Anonymous, without_tab({Document, Binding}, State)),
     {reply, Reply, State};
 handle_call({attach, Id, Document, Binding, Owner, #{session := Session} = Args}, _, State) ->
     Key = {Document, Binding},
-    case capacity(Session, retire(Key, State)) of
-        {ok, Next} -> start_document(Id, Key, Owner, Args, Next);
+    Anonymous = anonymous(maps:get(context, Args, #{})),
+    case capacity(Session, Anonymous, retire(Key, State)) of
+        {ok, Next} -> start_document(Id, Key, Owner, Args, Anonymous, Next);
         {Error, Next} -> {reply, Error, Next}
     end;
 handle_call({retire, Document, Binding}, _, State) ->
@@ -82,15 +89,15 @@ retire(Key, #{tabs := Tabs, connections := Connections} = State) ->
     end.
 
 remove(Id, #{connections := Connections, tabs := Tabs, counts := Counts} = State) ->
-    {#{key := Key, session := Session}, Remaining} = maps:take(Id, Connections),
+    {#{key := Key, session := Session, anonymous := Anonymous}, Remaining} = maps:take(Id, Connections),
     Next = case maps:get(Session, Counts) of
         1 -> maps:remove(Session, Counts);
         N -> Counts#{Session := N - 1}
     end,
-    State#{connections := Remaining, tabs := maps:remove(Key, Tabs), counts := Next}.
+    State#{anonymous := maps:get(anonymous, State) - Anonymous, connections := Remaining, tabs := maps:remove(Key, Tabs), counts := Next}.
 
-capacity(Session, #{connections := Connections} = State) ->
-    case check(Session, State) of
+capacity(Session, Anonymous, #{connections := Connections} = State) ->
+    case check(Session, Anonymous, State) of
         ok -> {ok, State};
         _ ->
             %% A caller can observe a death before the monitor signal reaches
@@ -101,18 +108,21 @@ capacity(Session, #{connections := Connections} = State) ->
                     false -> remove(Id, Acc)
                 end
             end, State, Connections),
-            {check(Session, Live), Live}
+            {check(Session, Anonymous, Live), Live}
     end.
 
-check(Session, #{connections := Connections, counts := Counts,
-        limits := #{max_connections := Max, max_connections_per_session := PerSession}}) ->
-    case {maps:get(Session, Counts, 0) < PerSession, map_size(Connections) < Max} of
-        {false, _} -> {error, {capacity, session}};
-        {_, false} -> {error, {capacity, node}};
-        _ -> ok
+check(Session, Incoming, #{connections := Connections, counts := Counts, anonymous := Anonymous,
+        limits := #{max_connections := Max, max_connections_per_session := PerSession,
+                    max_anonymous_connections := AnonymousMax}}) ->
+    Count = maps:get(Session, Counts, 0),
+    if
+        Count >= PerSession -> {error, {capacity, session}};
+        map_size(Connections) >= Max -> {error, {capacity, node}};
+        Anonymous + Incoming > AnonymousMax -> {error, {capacity, anonymous}};
+        true -> ok
     end.
 
-start_document(Id, Key, Owner, #{session := Session} = Args,
+start_document(Id, Key, Owner, #{session := Session} = Args, Anonymous,
         #{connections := Connections, tabs := Tabs, counts := Counts} = State) ->
     %% A random identifier collision must not overwrite another connection.
     case maps:is_key(Id, Connections) of
@@ -123,9 +133,10 @@ start_document(Id, Key, Owner, #{session := Session} = Args,
             case supervisor:start_child(zev_live_workers, Spec) of
                 {ok, Pid} ->
                     Ref = monitor(process, Pid, [{tag, {down, Id}}]),
-                    Entry = #{pid => Pid, ref => Ref, key => Key, session => Session},
+                    Entry = #{pid => Pid, ref => Ref, key => Key, session => Session, anonymous => Anonymous},
                     Count = maps:get(Session, Counts, 0),
-                    {reply, {ok, Pid}, State#{connections := Connections#{Id => Entry},
+                    {reply, {ok, Pid}, State#{anonymous := maps:get(anonymous, State) + Anonymous,
+                        connections := Connections#{Id => Entry},
                         tabs := Tabs#{Key => Id}, counts := Counts#{Session => Count + 1}}};
                 _ -> {reply, {error, unavailable}, State}
             end

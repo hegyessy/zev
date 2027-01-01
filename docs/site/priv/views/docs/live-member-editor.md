@@ -308,6 +308,7 @@ configuration.
 | Limit key | Default | Meaning |
 | --- | --- | --- |
 | `max_connections` | `256` | Streams admitted per node |
+| `max_anonymous_connections` | `224` | Total minus one eighth rounded down. Set a positive value up to the total. |
 | `max_connections_per_session` | `16` | Streams per session on that node |
 | `request_bytes` | `1048576` | Entire event request, including multipart overhead; maximum 16 MiB |
 | `render_bytes` | `262144` | UTF-8 bytes per HTTP preview and across all components on one stream. Maximum 2 MiB |

@@ -13,11 +13,16 @@ if changes can originate on another node.
 `zev_channels`. Set `max_subscribers` on `zev_channels` before startup to
 limit subscribers per node. It defaults to 1024 and honors the existing
 `zev_web` setting when no `zev_channels` setting is present.
+Channel workers share at most three quarters of this pool by default.
+Set `max_channel_subscribers` and `max_subscribers_per_identity` on
+`zev_channels` to choose smaller or larger positive limits within the pool.
+One stable identity defaults to 32 memberships or half the channel budget,
+whichever is smaller. Each budget allows at least one subscription.
 """.
 -compile(warn_missing_doc).
 -behaviour(gen_server).
--export([start_link/0, publish/1, subscribe/1, replace/2, acknowledge/1]).
--export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
+-export([start_link/0, publish/1, subscribe/1, subscribe_channel/2, replace/2, acknowledge/1]).
+-export([init/1, handle_call/3, handle_cast/2, handle_info/2, format_status/1]).
 -doc false.
 start_link() -> gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
 -doc """
@@ -40,7 +45,10 @@ Start `zev_channels` first. Calling while the notifier is down can exit.
 """.
 -spec subscribe([term()]) -> {ok, atomics:atomics_ref(), pid()} |
     {error, unavailable | already_subscribed}.
-subscribe(Topics) -> gen_server:call(?MODULE, {subscribe, lists:uniq(Topics)}).
+subscribe(Topics) -> gen_server:call(?MODULE, {subscribe, lists:uniq(Topics), direct}).
+-doc false.
+subscribe_channel(Topics, Identity) ->
+    gen_server:call(?MODULE, {subscribe, lists:uniq(Topics), {channel, Identity}}).
 -doc """
 Change the calling process's subscription to 1–16 distinct topics.
 
@@ -97,33 +105,39 @@ init([]) ->
     Limit = application:get_env(zev_channels, max_subscribers,
         application:get_env(zev_web, max_subscribers, 1024)),
     true = is_integer(Limit) andalso Limit > 0,
+    Channel = application:get_env(zev_channels, max_channel_subscribers, max(1, Limit * 3 div 4)),
+    true = is_integer(Channel) andalso Channel > 0 andalso Channel =< Limit,
+    PerId = application:get_env(zev_channels, max_subscribers_per_identity, max(1, min(32, Channel div 2))),
+    true = is_integer(PerId) andalso PerId > 0 andalso PerId =< Channel,
     %% A manual restart of this child alone leaves pg running. Remove the
     %% old hub's memberships before any surviving subscriber can rejoin.
     lists:foreach(fun(Topic) ->
         pg:leave(zev_events_pg, Topic, pg:get_local_members(zev_events_pg, Topic))
     end, pg:which_local_groups(zev_events_pg)),
     _ = ets:new(?MODULE, [named_table, protected, {read_concurrency, true}]),
-    {ok, #{limit => Limit, subscribers => zev_presence:new()}}.
+    {ok, #{limit => Limit, subscribers => zev_presence:new(), counts => #{},
+        channel_count => 0, channel_limit => Channel, per_identity => PerId}}.
 -doc false.
-handle_call({subscribe, Topics}, {Pid, _}, #{limit := Limit, subscribers := Subscribers} = State)
+handle_call({subscribe, Topics, Class}, {Pid, _}, #{limit := Limit, subscribers := Subscribers} = State)
         when length(Topics) > 0, length(Topics) =< 16, map_size(Subscribers) < Limit ->
-    case is_map_key(Pid, Subscribers) of
-        true -> {reply, {error, already_subscribed}, State};
-        false ->
+    case {is_map_key(Pid, Subscribers), available(Class, State)} of
+        {true, _} -> {reply, {error, already_subscribed}, State};
+        {false, false} -> {reply, {error, unavailable}, State};
+        {false, true} ->
             Flag = atomics:new(1, []),
             true = ets:insert(?MODULE, {Pid, Flag}),
             lists:foreach(fun(T) -> ok = pg:join(zev_events_pg, T, Pid) end, Topics),
-            Next = zev_presence:put(Pid, {Flag, Topics}, Subscribers),
-            {reply, {ok, Flag, self()}, State#{subscribers => Next}}
+            Next = zev_presence:put(Pid, {Flag, Topics, Class}, Subscribers),
+            {reply, {ok, Flag, self()}, account(Class, 1, State#{subscribers => Next})}
     end;
 handle_call({replace, Flag, Topics}, {Pid, _}, #{subscribers := Subscribers} = State)
         when length(Topics) > 0, length(Topics) =< 16 ->
     case zev_presence:find(Pid, Subscribers) of
-        {ok, {Flag, Old}} ->
+        {ok, {Flag, Old, Class}} ->
             lists:foreach(fun(T) -> ok = pg:join(zev_events_pg, T, Pid) end, Topics -- Old),
             %% pg may already have removed a caller that died during the switch.
             lists:foreach(fun(T) -> pg:leave(zev_events_pg, T, Pid) end, Old -- Topics),
-            Next = zev_presence:put(Pid, {Flag, Topics}, Subscribers),
+            Next = zev_presence:put(Pid, {Flag, Topics, Class}, Subscribers),
             {reply, ok, State#{subscribers => Next}};
         _ -> {reply, {error, unavailable}, State}
     end;
@@ -133,8 +147,24 @@ handle_cast(_, State) -> {noreply, State}.
 -doc false.
 handle_info(Message, #{subscribers := Subscribers} = State) ->
     case zev_presence:down(Message, Subscribers) of
-        {Pid, _, Next} ->
+        {Pid, {_, _, Class}, Next} ->
             ets:delete(?MODULE, Pid),
-            {noreply, State#{subscribers => Next}};
+            {noreply, account(Class, -1, State#{subscribers => Next})};
         ignore -> {noreply, State}
     end.
+
+available(direct, _) -> true;
+available({channel, Id}, #{counts := Counts, channel_count := N, channel_limit := Max, per_identity := PerId}) ->
+    N < Max andalso maps:get(Id, Counts, 0) < PerId;
+available(_, _) -> false.
+
+account(direct, _, State) -> State;
+account({channel, Id}, Delta, #{counts := Counts, channel_count := N} = State) ->
+    Next = case maps:get(Id, Counts, 0) + Delta of
+        0 -> maps:remove(Id, Counts);
+        Total -> Counts#{Id => Total}
+    end,
+    State#{counts := Next, channel_count := N + Delta}.
+
+-doc false.
+format_status(Status) -> Status#{state => redacted, message => redacted, reason => redacted}.

@@ -36,6 +36,10 @@ For a frontend on another origin, add `zev_cors` to dependencies and runtime app
 
 Cookies shared across sites need `same_site => none` and HTTPS, and browser privacy settings can still refuse them.
 
+On a first visit, return the literal CSRF token in the GET body or a GET or HEAD response header. This saves the new session even on a validation error. A HEAD body is never sent. To start a session without displaying a token, including for a new event stream or a custom encoded token, wrap the response in `zev_session:ensure/1`. Session writes already save it on ordinary responses.
+
+Every stream under `zev:browser()` requires a session, even with the default stream authorizer. Call `zev_session:ensure/1` to start one on a first visit. Streams cannot write session data. Serve public streams that need no session outside this middleware.
+
 ## Limits {#limits}
 
 By default, a session expires after 30 minutes idle or 8 hours in total. An expired identifier loads an empty session. The memory store loses its sessions on restart. [Durable sessions](/docs/durable-sessions) preserve unexpired sessions on disk.
