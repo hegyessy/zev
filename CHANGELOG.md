@@ -7,6 +7,10 @@
   one Redis or Valkey primary for expiry, version checks and atomic session
   renewal. Existing stores and the default bundle are unchanged.
 
+- Keep JSON documents in SurrealDB with the optional `zev_surrealdb` package.
+  Replacing or deleting a document checks the revision you read, so a stale
+  editor can reload the latest changes before trying again.
+
 ## 0.12.0
 
 Ze'ev 0.12.0 still requires Erlang/OTP 28 or newer. This release

@@ -635,6 +635,23 @@ received since the reset. They exclude HTTP headers and browser rendering.
   A remount fails the observation. For explicit connection replacement,
   see [the reconnect workload](../../experiments/concurrency/http_bench.ts).
 
+## SurrealDB document verification
+
+From the framework checkout with OTP 28 and the SurrealDB 4 server binary,
+follow [the local document example](../site/priv/views/docs/adapters.md).
+Leave the temporary in-memory server running after exiting the Erlang shell.
+From the framework root run:
+
+```sh
+ZEV_TEST_SURREALDB_PORT=18993 rebar3 eunit --application zev_surrealdb
+```
+
+Expect five passing tests. The opt-in test uses the example database user
+on `127.0.0.1` and a random draft ID. It checks duplicate creation, competing
+writers, stale revisions, delete and recreation. Stop the server with Ctrl+C.
+Without that environment variable the four local tests use only OTP and
+temporary loopback fixtures.
+
 ## Supabase guide verification
 
 The public guide follows one generated-app journey. Manual integration belongs

@@ -33,6 +33,7 @@ packages() ->
         "zev_csrf" => ["zev_csrf", "zev_session", "zev_http"],
         "zev_cors" => ["zev_cors", "zev_http"], "zev_webauthn" => ["zev_webauthn"],
         "zev_passkey" => ["zev_passkey", "zev_webauthn", "zev_session", "zev_http", "zev_html"],
+        "zev_surrealdb" => ["zev_surrealdb"],
         "zev_store" => ["zev_store"],
         "zev_libsql" => ["zev_libsql", "zev_store"],
         "zev_sqlite" => ["zev_sqlite", "zev_store", "esqlite"],

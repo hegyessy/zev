@@ -1,0 +1,7 @@
+curl -fsS -u local:local-only -H 'Accept: application/json' \
+  -H 'Surreal-NS: zev' -H 'Surreal-DB: docs' \
+  --data "DEFINE NAMESPACE zev; DEFINE DATABASE docs; DEFINE TABLE drafts SCHEMALESS;
+          DEFINE USER writer ON DATABASE PASSWORD 'writer-only' ROLES EDITOR;" \
+  http://127.0.0.1:18993/sql
+rebar3 compile
+erl -pa _build/default/lib/zev_surrealdb/ebin
