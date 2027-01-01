@@ -121,7 +121,7 @@ frame(Module, Function, Args, Info) ->
         {File, Line} when is_list(File), is_integer(Line), Line > 0 ->
             Name = filename:basename(File),
             case length(Name) =< 160 andalso
-                re:run(Name, "^[a-zA-Z0-9_.-]+$", [{capture, none}]) =:= match of
+                re:run(Name, ~S"^[a-zA-Z0-9_.-]+$", [{capture, none}]) =:= match of
                 true -> Base#{file => list_to_binary(Name), line => Line};
                 false -> Base
             end;
@@ -275,7 +275,23 @@ option_guidance(live, module, invalid_callbacks) ->
     {~"live.module", ~"Choose a module exporting mount/1 and render/1."};
 option_guidance(live, authorize, {expected_function, 1}) ->
     {~"live.authorize", ~"Set authorize to a one-argument function: fun(Ctx) -> Boolean end. Only true allows access."};
+option_guidance(Scope, Key, _) when
+        (Scope =:= json_body andalso Key =:= max_bytes) orelse
+        ((Scope =:= query orelse Scope =:= form) andalso
+            (Key =:= max_bytes orelse Key =:= max_fields)) ->
+    {option_name(Scope, Key), ~"Set a nonnegative integer limit."};
+option_guidance(query, duplicates, _) ->
+    {~"query.duplicates", ~"Choose reject or list."};
+option_guidance(cookie, Key, _) when Key =:= path; Key =:= secure; Key =:= http_only;
+        Key =:= max_age; Key =:= same_site ->
+    {option_name(cookie, Key), ~"Check the cookie options in zev_http:cookie/4."};
+option_guidance(sse, Key, _) when Key =:= heartbeat_ms; Key =:= max_duration_ms;
+        Key =:= max_event_bytes; Key =:= work_timeout_ms; Key =:= authorize; Key =:= unauthorized ->
+    {option_name(sse, Key), ~"Check the stream options in zev_sse:response/3."};
 option_guidance(_, _, _) -> undefined.
+
+%% Only call with scope and key atoms matched against the allowlist above.
+option_name(Scope, Key) -> <<(atom_to_binary(Scope))/binary, ".", (atom_to_binary(Key))/binary>>.
 
 option_map_guidance(supabase) -> {~"supabase.options", ~"Pass a map of url, key, timeout, max_body, cacerts, and cacertfile options to zev_supabase:new/1."};
 option_map_guidance(supabase_sessions) -> {~"supabase_sessions.options", ~"Pass a map of client, name, store, lifetime, and capacity options to the session authority constructor."};

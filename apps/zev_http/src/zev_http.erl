@@ -14,7 +14,7 @@ application validation and authorization.
 """.
 -compile(warn_missing_doc).
 -export([response/3, text/1, text/2, json/1, json/2, html/1, html/2,
-         redirect/1, redirect/2, header/3, cookie/4, form/1, json_body/1, json_body/2,
+         redirect/1, redirect/2, header/3, cookie/4, form/1, form/2, json_body/1, json_body/2,
          query/1, query/2,
          param/2, assign/3, pipeline/2, validate/1]).
 -export_type([request/0, context/0, response/0, handler/0, middleware/0, response_metadata/0]).
@@ -131,15 +131,34 @@ Empty body returns `{ok, #{}}`. An empty pair, as in `name=Ada&`, is skipped.
 Live components use separate payload and upload decoding.
 """.
 -spec form(context()) -> {ok, #{binary() => binary()}} | {error, 400 | 413 | 415}.
-form(#{request := #{body := Body}}) when byte_size(Body) > 65536 -> {error, 413};
-form(#{request := #{headers := Headers, body := Body}}) ->
-    case media_type(Headers) of
-        "application/x-www-form-urlencoded" ->
-            case zev_query:parse_form(Body) of
-                {ok, Fields} -> {ok, Fields};
-                {error, _} -> {error, 400}
-            end;
-        _ -> {error, 415}
+form(Ctx) -> form(Ctx, #{}).
+
+-doc """
+Parses a URL-encoded form as in `form/1` with nonnegative `max_bytes` (65536)
+and `max_fields` (128). Empty pairs count toward the field limit. The byte
+limit applies before checking the content type. Listener limits still apply.
+On routes using `zev_csrf`, the middleware parses forms with the default
+limits before your handler runs. Raising a handler limit cannot change that.
+Invalid options raise `{invalid_option, form, Key, Reason}`.
+""".
+-spec form(context(), #{max_bytes => non_neg_integer(), max_fields => non_neg_integer()}) ->
+    {ok, #{binary() => binary()}} | {error, 400 | 413 | 415}.
+form(Ctx, Options) ->
+    zev_options:allowed(Options, [max_bytes, max_fields], form),
+    Bytes = zev_options:limit(Options, max_bytes, 65536, form),
+    Fields = zev_options:limit(Options, max_fields, 128, form),
+    #{request := #{body := Body} = Request} = Ctx,
+    case byte_size(Body) > Bytes of
+        true -> {error, 413};
+        false ->
+            case media_type(maps:get(headers, Request)) of
+                "application/x-www-form-urlencoded" ->
+                    case zev_query:parse_form(Body, Bytes, Fields) of
+                        {ok, Values} -> {ok, Values};
+                        {error, _} -> {error, 400}
+                    end;
+                _ -> {error, 415}
+            end
     end.
 
 -doc "Parses a JSON request with default limits. Equivalent to `json_body(Ctx, #{})`.".
@@ -156,7 +175,7 @@ object keys. Application validation and authorization belong to the caller;
 this function does not construct a response or modify the context.
 
 Options: `max_bytes` (65,536), a nonnegative integer. Invalid or unknown options
-raise `invalid_json_body_options` before the request is inspected.
+raise `{invalid_option, json_body, Key, Reason}` before the request is inspected.
 
 Errors: `{error, 413}` when the complete body exceeds `max_bytes`, checked
 before its content type or encoding; `{error, 415}` for a missing or unsupported
@@ -174,7 +193,8 @@ the adapter's own ingress limit to bound bytes read and buffered from clients;
 -spec json_body(context(), #{max_bytes => non_neg_integer()}) ->
     {ok, json:decode_value()} | {error, 400 | 413 | 415}.
 json_body(Ctx, Options) ->
-    MaxBytes = json_body_limit(Options),
+    zev_options:allowed(Options, [max_bytes], json_body),
+    MaxBytes = zev_options:limit(Options, max_bytes, 65536, json_body),
     #{request := #{headers := Headers, body := Body}} = Ctx,
     case byte_size(Body) > MaxBytes of
         true -> {error, 413};
@@ -197,12 +217,8 @@ media_type(Headers) ->
     [MediaType | _] = binary:split(ContentType, <<";">>),
     string:lowercase(string:trim(binary_to_list(MediaType), both, " \t")).
 
-json_body_limit(Options) when Options =:= #{} -> 65536;
-json_body_limit(#{max_bytes := MaxBytes} = Options)
-    when map_size(Options) =:= 1, is_integer(MaxBytes), MaxBytes >= 0 -> MaxBytes;
-json_body_limit(_) -> error(invalid_json_body_options).
-
 -doc "Parses URL query fields with default limits. Equivalent to `query(Ctx, #{})`.".
+-spec query(context()) -> {ok, #{binary() => binary()}} | {error, 400 | 414}.
 query(Ctx) -> query(Ctx, #{}).
 -doc """
 Parses the raw query into `{ok, Fields}` with binary keys/values. Bare flags
@@ -215,8 +231,9 @@ value is a list of binaries preserving occurrence order.
 
 Errors: `{error, 414}` for excess bytes; `{error, 400}` for malformed encoding,
 excess fields, or rejected duplicates. Invalid/unknown options raise
-`invalid_query_options`.
+`{invalid_option, query, Key, Reason}`.
 """.
+-spec query(context(), zev_query:options()) -> {ok, zev_query:fields()} | {error, 400 | 414}.
 query(#{request := Request}, Options) ->
     case zev_query:parse(maps:get(query_string, Request, <<>>), Options) of
         {ok, Fields} -> {ok, Fields};
@@ -242,7 +259,7 @@ must contain valid cookie characters. Options: `path` (absolute binary path),
 `same_site` (`strict`, `lax`, or `none`).
 
 Cookies remain separate from headers for individual Set-Cookie fields. Invalid
-cookies raise `invalid_cookie`; invalid/unknown options raise `invalid_cookie_option`.
+cookies raise `invalid_cookie`; invalid/unknown options raise `{invalid_option, cookie, Key, Reason}`.
 """.
 -spec cookie(binary(), binary(), map(), response()) -> response().
 cookie(Name, Value, Options, Response) ->
@@ -283,7 +300,7 @@ Transport framing/connection headers and `set-cookie` are forbidden; cookies
 use the separate cookie map.
 
 Other errors: `invalid_response`, `invalid_response_header`, `invalid_cookie`,
-`invalid_cookie_option`, and `badarg` for invalid iodata. Does not flatten or escape.
+`{invalid_option, cookie, Key, Reason}`, and `badarg` for invalid iodata. Does not flatten or escape.
 """.
 -spec validate(response()) -> response().
 validate(#{status := Status, headers := Headers, body := Body} = Response)
@@ -329,7 +346,7 @@ header_value(<<>>) -> true;
 header_value(_) -> false.
 
 validate_cookie(Name, {Value, Options}) when is_binary(Name), byte_size(Name) > 0,
-    is_binary(Value), is_map(Options) ->
+    is_binary(Value) ->
     ValidName = lists:all(fun(C) ->
         (C >= $a andalso C =< $z) orelse (C >= $A andalso C =< $Z) orelse
         (C >= $0 andalso C =< $9) orelse lists:member(C, "!#$%&'*+-.^_`|~")
@@ -338,7 +355,9 @@ validate_cookie(Name, {Value, Options}) when is_binary(Name), byte_size(Name) > 
         C >= 33 andalso C =< 126 andalso not lists:member(C, [$\", $,, $;, $\\])
     end, binary_to_list(Value)),
     case ValidName andalso ValidValue of
-        true -> maps:foreach(fun validate_cookie_option/2, Options);
+        true ->
+            zev_options:allowed(Options, [path, max_age, http_only, secure, same_site], cookie),
+            maps:foreach(fun validate_cookie_option/2, Options);
         false -> error(invalid_cookie)
     end;
 validate_cookie(_, _) -> error(invalid_cookie).
@@ -346,10 +365,10 @@ validate_cookie(_, _) -> error(invalid_cookie).
 validate_cookie_option(path, <<"/", _/binary>> = Path) ->
     case lists:all(fun(C) -> C >= 32 andalso C =< 126 andalso C =/= $; end, binary_to_list(Path)) of
         true -> ok;
-        false -> error(invalid_cookie_option)
+        false -> error({invalid_option, cookie, path, invalid_path})
     end;
 validate_cookie_option(max_age, Age) when is_integer(Age), Age >= 0, Age =< 34560000 -> ok;
 validate_cookie_option(http_only, Bool) when is_boolean(Bool) -> ok;
 validate_cookie_option(secure, Bool) when is_boolean(Bool) -> ok;
 validate_cookie_option(same_site, Site) when Site =:= strict; Site =:= lax; Site =:= none -> ok;
-validate_cookie_option(_, _) -> error(invalid_cookie_option).
+validate_cookie_option(Key, _) -> error({invalid_option, cookie, Key, invalid_value}).

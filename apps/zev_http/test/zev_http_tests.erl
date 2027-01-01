@@ -109,7 +109,7 @@ cookie_validation_test() ->
     ?assertMatch(#{cookies := #{<<"csrf">> := {<<"token">>, #{http_only := true}}}},
         zev_http:cookie(<<"csrf">>, <<"token">>, #{http_only => true}, Response)),
     ?assertError(invalid_cookie, zev_http:cookie(<<"csrf">>, <<"value; injected">>, #{}, Response)),
-    ?assertError(invalid_cookie_option,
+    ?assertError({invalid_option, cookie, path, invalid_path},
         zev_http:cookie(<<"csrf">>, <<"token">>, #{path => <<"/; injected">>}, Response)),
     ?assertError(invalid_response_header, zev_http:header(<<"set-cookie">>, <<"x=y">>, Response)).
 
@@ -152,3 +152,31 @@ invalid_response_test() ->
     ?assertError(invalid_response, zev_http:response(99, #{}, <<>>)),
     ?assertError(body_not_allowed, zev_http:text(204, <<"body">>)),
     ?assertError(badarg, zev_http:text([9999])).
+
+configurable_form_limits_test() ->
+    Ctx = fun(Body) -> #{request => #{body => Body,
+        headers => #{~"content-type" => ~"application/x-www-form-urlencoded"}}} end,
+    Short = Ctx(~"a=b"),
+    ?assertEqual({ok, #{~"a" => ~"b"}}, zev_http:form(Short, #{max_fields => 1, max_bytes => 3})),
+    ?assertEqual({error, 413}, zev_http:form(Short, #{max_bytes => 2})),
+    ?assertEqual({error, 400}, zev_http:form(Ctx(~"a=b&"), #{max_fields => 1})),
+    ?assertEqual({error, 400}, zev_http:form(Ctx(~"a=b&a=c"), #{max_fields => 2})),
+    ?assertEqual({ok, #{}}, zev_http:form(Ctx(<<>>), #{max_fields => 0, max_bytes => 0})),
+    Data = binary:copy(~"x", 65535),
+    Large = Ctx(<<"a=", Data/binary>>),
+    ?assertEqual({error, 413}, zev_http:form(Large)),
+    ?assertEqual({ok, #{~"a" => Data}}, zev_http:form(Large, #{max_bytes => 65537})),
+    ?assertError({invalid_option, form, max_fields, expected_nonnegative_integer},
+        zev_http:form(Short, #{max_fields => -1})),
+    ?assertError({invalid_option, form, options, {unknown_keys, [duplicates]}},
+        zev_http:form(Short, #{duplicates => list})).
+
+option_fields_test() ->
+    ?assertError({invalid_option, json_body, max_bytes, expected_nonnegative_integer},
+        zev_http:json_body(#{}, #{max_bytes => secret})),
+    ?assertError({invalid_option, cookie, same_site, invalid_value},
+        zev_http:cookie(~"name", ~"v", #{same_site => secret}, zev_http:text(<<>>))),
+    ?assertError({invalid_option, cookie, options, expected_map},
+        zev_http:cookie(~"name", ~"v", [], zev_http:text(<<>>))),
+    ?assertError({invalid_option, sse, authorize, {expected_function, 0}},
+        zev_sse:response([topic], fun() -> close end, #{authorize => secret})).

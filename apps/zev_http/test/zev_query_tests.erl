@@ -59,9 +59,12 @@ limits_test() ->
     ?assertEqual({error, too_many_fields}, zev_query:parse(<<"a&">>, #{max_fields => 1})),
     ?assertEqual({ok, #{}}, zev_query:parse(<<>>, #{max_fields => 0, max_bytes => 0})),
     ?assertEqual({error, too_large}, zev_query:parse(binary:copy(<<"a">>, 8193))),
-    ?assertError(invalid_query_options, zev_query:parse(<<>>, #{typo => 1})),
-    ?assertError(invalid_query_options, zev_query:parse(<<>>, #{duplicates => first})),
-    ?assertError(invalid_query_options, zev_query:parse(<<>>, #{max_fields => -1})).
+    ?assertError({invalid_option, query, options, {unknown_keys, [typo]}},
+        zev_query:parse(<<>>, #{typo => 1})),
+    ?assertError({invalid_option, query, duplicates, expected_reject_or_list},
+        zev_query:parse(<<>>, #{duplicates => first})),
+    ?assertError({invalid_option, query, max_fields, expected_nonnegative_integer},
+        zev_query:parse(<<>>, #{max_fields => -1})).
 
 http_wrapper_test() ->
     Ctx = #{request => #{query_string => <<"q=Ada">>}},

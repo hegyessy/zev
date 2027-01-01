@@ -10,7 +10,16 @@ HTML character references such as `&#77;` remain literal text.
 `parse/2` selects duplicate policy and limits. Requires no server.
 """.
 -compile(warn_missing_doc).
--export([parse/1, parse/2, parse_form/1]).
+-export([parse/1, parse/2, parse_form/1, parse_form/3]).
+-export_type([options/0, fields/0]).
+
+-doc "Query size limits and duplicate key policy.".
+-type options() :: #{max_bytes => non_neg_integer(), max_fields => non_neg_integer(),
+                     duplicates => reject | list}.
+-doc "Decoded fields. In list mode every key maps to its values in order.".
+-type fields() :: #{binary() => binary() | [binary()]}.
+-doc "A byte or field limit, a malformed field or a rejected duplicate key.".
+-type failure() :: {error, too_large | too_many_fields | malformed | duplicate_key}.
 
 -doc """
 Parses with `max_bytes => 8192`, `max_fields => 128` and `duplicates => reject`.
@@ -19,6 +28,7 @@ For example, `zev_query:parse(~"q=Ada+Lovelace&flag")` returns
 `{ok, #{~"q" => ~"Ada Lovelace", ~"flag" => <<>>}}`.
 See `parse/2` for errors and duplicate handling.
 """.
+-spec parse(binary()) -> {ok, #{binary() => binary()}} | failure().
 parse(Query) -> parse(Query, #{}).
 
 -doc """
@@ -36,17 +46,25 @@ pair with an empty key.
 lists for every key in occurrence order. Brackets are ordinary key characters,
 not nesting. Returns `{error, too_large | too_many_fields | malformed |
 duplicate_key}` for byte overflow, field overflow, invalid escapes/UTF-8 or
-duplicates respectively. Invalid/unknown options raise `invalid_query_options`.
+duplicates respectively. Invalid/unknown options raise `{invalid_option, query, Key, Reason}`.
 """.
-parse(Query, Options) when is_binary(Query), is_map(Options) ->
-    #{max_bytes := Bytes, max_fields := Fields, duplicates := Mode} = options(Options),
+-spec parse(binary(), options()) -> {ok, fields()} | failure().
+parse(Query, Options) when is_binary(Query) ->
+    zev_options:allowed(Options, [max_bytes, max_fields, duplicates], query),
+    Bytes = zev_options:limit(Options, max_bytes, 8192, query),
+    Fields = zev_options:limit(Options, max_fields, 128, query),
+    Mode = maps:get(duplicates, Options, reject),
+    zev_options:require(Mode =:= reject orelse Mode =:= list, query, duplicates, expected_reject_or_list),
     parse_fields(Query, Bytes, Fields, Mode).
 
-%% Shared URL-encoding parser for zev_http:form/1. Unlike query flags,
+%% Shared URL-encoding parser for zev_http:form/1,2. Unlike query flags,
 %% form fields must contain '='; keep this policy out of public query options.
 -doc false.
 parse_form(Body) when is_binary(Body) ->
-    parse_fields(Body, 65536, 128, form).
+    parse_form(Body, 65536, 128).
+
+-doc false.
+parse_form(Body, Bytes, Fields) -> parse_fields(Body, Bytes, Fields, form).
 
 parse_fields(Query, Bytes, Fields, Mode) ->
     case byte_size(Query) =< Bytes of
@@ -57,16 +75,6 @@ parse_fields(Query, Bytes, Fields, Mode) ->
                 false -> {error, too_many_fields};
                 true -> decode(Query, Mode)
             end
-    end.
-
-options(Options) ->
-    Config = maps:merge(#{max_bytes => 8192, max_fields => 128, duplicates => reject}, Options),
-    #{max_bytes := Bytes, max_fields := Fields, duplicates := Mode} = Config,
-    case map_size(Config) =:= 3 andalso is_integer(Bytes) andalso Bytes >= 0
-        andalso is_integer(Fields) andalso Fields >= 0
-        andalso (Mode =:= reject orelse Mode =:= list) of
-        true -> Config;
-        false -> error(invalid_query_options)
     end.
 
 decode(Query, Mode) ->

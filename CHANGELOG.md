@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `zev_http:form/2` accepts `max_bytes` and `max_fields`. The defaults are unchanged.
+  If you catch configuration errors in JSON, query, cookie or SSE helpers,
+  match `{invalid_option, Scope, Key, Reason}` with scope `json_body`, `query`,
+  `cookie` or `sse`. This replaces `invalid_json_body_options`,
+  `invalid_query_options`, `invalid_cookie_option` and SSE option match failures.
+
 - Duplicate route diagnostics identify the conflicting path, including
   static asset URLs. Code matching `{duplicate_route, Method}` still works.
   `zev_router:compile/1` raises `invalid_routes` for a malformed list.
