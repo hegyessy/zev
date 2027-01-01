@@ -65,9 +65,13 @@ type Options = typeof defaults & { patch: boolean };
 
 function options(args: string[]) {
   const config = { ...defaults };
-  let reconnect = false, patch = false;
+  let reconnect = false, patch = false, observe = false;
   while (args.length) {
     const flag = args.shift()!;
+    if (flag === '--metrics') {
+      observe = true;
+      continue;
+    }
     if (flag === '--patch') {
       patch = true;
       continue;
@@ -85,7 +89,8 @@ function options(args: string[]) {
   }
   check(config.cards >= 6 && config.cards <= 160, 'choose 6 to 160 cards');
   check(config.world + config.board > 0, 'select at least one client');
-  return { ...config, reconnect, patch };
+  check(!(observe && reconnect), 'metrics require a sustained workload');
+  return { ...config, reconnect, patch, observe };
 }
 
 // Count UTF-8 JSON messages including seen credits. Exclude handshake,
@@ -294,7 +299,7 @@ async function run(config: ReturnType<typeof options>) {
     check(initial.version === config.cards && initial.moves === 0, 'unexpected starting state');
     const group = await join(server, config, clients);
     const { world, board, ids, setup } = group;
-    let results;
+    let results, metrics;
     if (config.reconnect) {
       // Change both domains first. World identities must be fresh on return,
       // while the durable board must exactly match the last committed view.
@@ -307,7 +312,9 @@ async function run(config: ReturnType<typeof options>) {
       if (board.length) verifyBoard(fresh.board, board[0].state);
       results = { before, drained, rejoin: fresh.setup };
     } else {
+      if (config.observe) await server.command('observe');
       results = await sustained(group, config);
+      if (config.observe) metrics = await server.command('metrics');
     }
     const final = await status(server, world.length, board.length);
     const expectedMoves = world.length * (config.reconnect ? 1 : config.seconds * config.hz);
@@ -324,7 +331,7 @@ async function run(config: ReturnType<typeof options>) {
       verifyBoard(board, await snapshot.json());
     }
     const cleanup = await disconnect(server, clients);
-    return { config, initial, setup, ...results, final, cleanup };
+    return { config, initial, setup, ...results, metrics, final, cleanup };
   } finally {
     for (const client of clients) client.close();
     await server.stop();

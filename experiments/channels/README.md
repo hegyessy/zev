@@ -130,6 +130,10 @@ The startup object contains local test credentials. Keep it out of logs.
 
 ## Compare local resource usage
 
+See [the comparison and API decisions](RESULTS.md) for the paired
+`channels-metrics` and `live-metrics` runs, the failure cases and the
+difference between current state and history.
+
 Use Python 3 on macOS or Linux with the other prerequisites above. Leave
 ports 4472 and 4484 free. From the compiled checkout being measured, save
 each workload's output and print one resource summary per run.

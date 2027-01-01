@@ -68,6 +68,8 @@ async function baseline(server: Pick<Server, 'command'>) {
     await Promise.all(boats.map((c) => c.until((h) => +attr(h, 'map', 'nearby') === 95)));
     for (const page of pages) page.reset();
     if (Deno.args.includes('--profile')) await server.command('profile');
+    const observe = Deno.args.includes('--metrics');
+    if (observe) await server.command('observe');
     const clock = performance.now() + 100;
     const [worldRun, boardRun] = await Promise.all([
       pace(clock, 150, 200, (i, ackMs) => sail(boats, i, ackMs)),
@@ -78,12 +80,18 @@ async function baseline(server: Pick<Server, 'command'>) {
       console.log(JSON.stringify(await server.command('report')));
       console.log(JSON.stringify(await server.command('renders')));
     }
+    const metrics = observe ? await server.command('metrics') : undefined;
     const status = await server.command('status');
+    if (observe) {
+      assertEquals(status.moves, 14400);
+      assertEquals(status.version, 186);
+    }
     assertEquals(status.streams, pages.length);
     assertEquals(status.players, boats.length);
     assertEquals(status.subscribers, pages.length + board.length);
     console.log(JSON.stringify({
       transport: 'live',
+      metrics,
       world: { ...worldRun, traffic: traffic(boats) },
       board: { ...boardRun, traffic: traffic(board) },
       status,
@@ -188,8 +196,11 @@ async function cleanup(server: Pick<Server, 'command'>) {
   throw Error('active sessions after disconnect');
 }
 
-if (Deno.args.length > 1 || (Deno.args.length === 1 && !['--bridge', '--profile'].includes(Deno.args[0]))) {
-  throw Error('usage: live_compare.ts [--bridge|--profile]');
+if (
+  Deno.args.length > 1 ||
+  (Deno.args.length === 1 && !['--bridge', '--profile', '--metrics'].includes(Deno.args[0]))
+) {
+  throw Error('usage: live_compare.ts [--bridge|--profile|--metrics]');
 }
 await isolated(async (dir) => {
   const server = Deno.args.length
