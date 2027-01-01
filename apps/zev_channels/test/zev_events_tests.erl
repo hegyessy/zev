@@ -414,3 +414,16 @@ diagnostic_status_test() -> with_fresh_channels(fun() ->
         ?assertEqual(nomatch, binary:match(term_to_binary(Report), Topic))
     after sys:log(Hub, false) end
 end).
+
+repeated_failures_recover_test() -> with_fresh_channels(fun() ->
+    Supervisor = whereis(zev_channels_sup),
+    lists:foreach(fun(Child) ->
+        Victim = whereis(Child),
+        handled(zev_channels_sup, fun({'EXIT', P, _}) -> P =:= Victim; (_) -> false end,
+            fun() -> exit(Victim, kill) end),
+        ?assertEqual(Supervisor, whereis(zev_channels_sup)),
+        ?assert(is_pid(whereis(Child))),
+        ?assertNotEqual(Victim, whereis(Child))
+    end, [zev_events, zev_events_pg]),
+    ?assertMatch({ok, _, _}, zev_events:subscribe([after_restarts]))
+end).

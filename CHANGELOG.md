@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The channel notifier and membership scope can recover together from up to three failures in five seconds.
+
 - Live reports invalid settings with `{invalid_option, live_limits, Key, Reason}` and returns 429 for late admission refusals. Missing event content types return 415. Duplicate JSON keys return 400 and single-value field lists now yield the value directly.
 
 - Mnesia installation errors replace `check_directory_schema_and_table` with the failing stage. Starting the store while Mnesia is stopped reports `mnesia_not_running`.
