@@ -11,7 +11,8 @@ IDs are nonempty UTF-8 binaries up to 512 bytes. Data is a map with UTF-8
 binary keys. Values may be UTF-8 binaries, integers in the range
 −9007199254740991 to 9007199254740991, floats, true, false, null, maps
 and lists of these values. The server can return whole floats as integers.
-Use at most 32 nested containers. All inputs travel as bound RPC variables.
+Use at most 32 nested containers. Table names, IDs, revisions and data
+travel as bound RPC variables.
 
 Operations use a fresh connection and a single request. No redirects or
 retries. The RPC endpoint must send a Content-Length header and an
@@ -91,8 +92,9 @@ origin(URL, Development) ->
     catch _:_ -> invalid(url, expected_https_or_development_origin) end.
 
 trust(#{cacerts := Certs}) ->
-    check(is_list(Certs) andalso Certs =/= [] andalso
-        lists:all(fun is_binary/1, Certs), cacerts, expected_der_certificates),
+    Valid = try Certs =/= [] andalso lists:all(fun is_binary/1, Certs)
+        catch _:_ -> false end,
+    check(Valid, cacerts, expected_der_certificates),
     {cacerts, Certs};
 trust(_) -> system.
 

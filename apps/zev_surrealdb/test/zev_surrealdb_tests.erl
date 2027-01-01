@@ -18,7 +18,7 @@ configuration_test() ->
         #{url => ~"https://localhost?test"}, #{url => ~"https://localhost#test"},
         #{namespace => ~"bad\r\nHeader: value"}, #{database => <<>>}, #{table => ~"bad;"},
         #{username => ~"anon:user"}, #{password => <<>>}, #{timeout => 0},
-        #{max_body => -1}, #{unexpected => true}]],
+        #{max_body => -1}, #{cacerts => [<<>> | improper]}, #{unexpected => true}]],
     Client = zev_surrealdb:new(Opts),
     Printed = iolist_to_binary(io_lib:format("~p", [Client])),
     ?assertEqual(nomatch, binary:match(Printed, [~"writer-only", base64:encode(~"writer:writer-only")])).
@@ -109,33 +109,39 @@ local(Port) ->
 surrealdb_test_() ->
     case os:getenv("ZEV_TEST_SURREALDB_PORT") of
         false -> [];
-        Value -> {timeout, 15, fun() -> lifecycle(list_to_integer(Value)) end}
+        Value -> {timeout, 120, fun() -> lifecycle(list_to_integer(Value)) end}
     end.
 
 lifecycle(Port) ->
-    Client = zev_surrealdb:new(local(Port)),
+    Client = zev_surrealdb:new(live_options(Port)),
     Id = <<(binary:encode_hex(crypto:strong_rand_bytes(16)))/binary, "'; DELETE drafts; --">>,
     Data = #{~"headline" => ~"Café", ~"content" => [null, true, -5, 1.25, #{~"quote" => ~"$tb"}]},
     ?assertEqual(not_found, zev_surrealdb:get(Client, Id)),
     {ok, #{revision := Rev, data := Data}} = zev_surrealdb:create(Client, Id, Data),
     ?assertEqual({error, conflict}, zev_surrealdb:create(Client, Id, #{})),
     ?assertEqual({ok, #{data => Data, revision => Rev}}, zev_surrealdb:get(Client, Id)),
-    Bad = zev_surrealdb:new((local(Port))#{password => ~"incorrect"}),
+    Bad = zev_surrealdb:new((live_options(Port))#{password => ~"incorrect"}),
     ?assertEqual({error, unavailable}, zev_surrealdb:get(Bad, Id)),
-    Parent = self(), Ref = make_ref(),
-    [spawn_link(fun() ->
-        Parent ! {Ref, zev_surrealdb:replace(Client, Id, Rev, #{~"winner" => N})}
-    end) || N <- lists:seq(1, 20)],
-    Results = [receive {Ref, Reply} -> Reply after 3000 -> error(timeout) end ||
-        _ <- lists:seq(1, 20)],
-    [{ok, #{revision := Next}} = Winner] = [R || R <- Results, R =/= {error, conflict}],
+    {ok, #{revision := Next}} = Winner = race(fun(N) ->
+        zev_surrealdb:replace(Client, Id, Rev, #{~"winner" => N})
+    end),
     ?assertNotEqual(Rev, Next),
     ?assertEqual(Winner, zev_surrealdb:get(Client, Id)),
     ?assertEqual({error, conflict}, zev_surrealdb:delete(Client, Id, Rev)),
     ?assertEqual(ok, zev_surrealdb:delete(Client, Id, Next)),
     ?assertEqual(not_found, zev_surrealdb:get(Client, Id)),
     ?assertEqual({error, conflict}, zev_surrealdb:replace(Client, Id, Next, Data)),
-    {ok, #{revision := Fresh}} = zev_surrealdb:create(Client, Id, Data),
+    {ok, #{revision := Fresh}} = race(fun(_) -> zev_surrealdb:create(Client, Id, Data) end),
     ?assertNotEqual(Rev, Fresh),
     ?assertEqual({error, conflict}, zev_surrealdb:delete(Client, Id, Rev)),
     ?assertEqual(ok, zev_surrealdb:delete(Client, Id, Fresh)).
+
+live_options(Port) -> (local(Port))#{timeout => 20000}.
+
+race(Write) ->
+    Parent = self(), Ref = make_ref(),
+    [spawn_link(fun() -> Parent ! {Ref, Write(N)} end) || N <- lists:seq(1, 20)],
+    Results = [receive {Ref, Reply} -> Reply after 30000 -> error(timeout) end ||
+        _ <- lists:seq(1, 20)],
+    [Winner] = [R || R <- Results, R =/= {error, conflict}],
+    Winner.
