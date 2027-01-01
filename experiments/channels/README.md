@@ -2,8 +2,23 @@
 
 This loopback experiment now uses [zev_channels](../../apps/zev_channels/src/zev_channels.erl) and [zev_websocket](../../apps/zev_websocket/src/zev_websocket.erl).
 The two clients use HTTP, JSON and WebSocket. The server runs the same SQLite
-board and game simulation as [Commons](../commons/README.md). Use this source checkout until the next release. Use disposable data. The test credentials grant roles
+board and game simulation as [Commons](../commons/README.md). Use disposable data. The test credentials grant roles
 on this local server and the database disappears at shutdown.
+
+## Run the acceptance checks
+
+From the repository root run `experiments/channels/verify`. Use OTP 28, rebar3,
+a C compiler, Deno 2, Node 26 and Chromium and WebKit installed via
+`(cd tools/browser && deno task browsers)`. Leave port 4484 free. The script compiles
+the checkout, builds two isolated consumers, checks one listener, pipes
+temporary credentials to the independent Node client and exercises the socket,
+Live bridge, multiplexing, slow readers and durable SQLite board. The quiet
+interval takes over a minute. The lost-reply test deliberately ends a channel
+callback after commit. Expect the corresponding error report.
+
+The script clears the board test database settings for its children.
+Run `escript scripts/test_postgres --board` separately for the disposable
+PostgreSQL [recovery suite](../../examples/board/README.md).
 
 ## Try the clients
 
@@ -87,7 +102,11 @@ deno run --config deno.json --frozen -A ../../experiments/channels/live_compare.
 deno run --config deno.json --frozen -A ../../experiments/channels/live_compare.ts
 ```
 
-The bridge should report the Erlang reader seeing versions 6, 7 and 8, a Live write reaching WebSocket and a WebSocket write reaching Live, then cleanup. The second
+The Erlang reader sees versions 6 through 9. Live and WebSocket each
+write once, then the socket writer loses a reply after commit. Live, the
+Erlang reader, a second socket and a reauthorized writer agree on version 9.
+A denied join discloses no snapshot and a stale write cannot advance the
+version. All subscriptions drain after disconnect. The second
 command runs the matched Live workload. Append `--profile` to that command
 or to a four-argument `stream.ts` run to trace callback timings separately.
 Tracing adds work. Avoid comparing its end-to-end numbers with untraced runs.

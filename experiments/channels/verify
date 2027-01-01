@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../.."
+unset BOARD_TEST_PG_PORT BOARD_TEST_PG_CA BOARD_TEST_PG_PASSWORD BOARD_TEST_PG_WRONG_CA
+ZEV_TAILWIND_SKIP=1 rebar3 compile
+examples/channels/verify
+escript experiments/one_port/verify
+deno test --config tools/browser/deno.json --frozen --allow-run=escript,node --allow-net=127.0.0.1 \
+    experiments/channels/socket_test.ts experiments/channels/independent_test.ts
+(
+    cd tools/browser
+    deno run --config deno.json --frozen -A ../../experiments/channels/live_compare.ts --bridge
+)
+deno run --allow-run=escript --allow-net=127.0.0.1 experiments/channels/dual.ts
+deno run --allow-run=escript --allow-net=127.0.0.1 experiments/channels/journeys.ts --quiet
+examples/board/check
+examples/board/verify
