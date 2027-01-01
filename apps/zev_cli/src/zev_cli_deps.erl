@@ -156,14 +156,15 @@ identifiers([A | As], [B | Bs]) ->
     end,
     case C of eq -> identifiers(As, Bs); _ -> C end.
 
-%% Git must never wait for a person here. Terminal and askpass prompts are off,
-%% and the deadline also bounds an unreachable host or an SSH passphrase
-%% prompt. Git still selects its configured SSH command, key and mirrors.
+%% Git must never wait for a person here. The terminal prompt is off, and the
+%% deadline bounds everything else: an unreachable host, an SSH passphrase
+%% prompt, or an askpass program that waits. Askpass itself stays as the
+%% developer set it, because editors and build servers supply credentials
+%% through it without asking anyone. Git still selects its configured SSH
+%% command, key and mirrors.
 git(Exe, Args, Cwd, Timeout) ->
-    %% An empty core.askPass also stops Git from falling back to SSH_ASKPASS.
-    Env = [{"GIT_TERMINAL_PROMPT", "0"}, {"GCM_INTERACTIVE", "never"}, {"GIT_ASKPASS", false},
-        {"SSH_ASKPASS", false}, {"SSH_ASKPASS_REQUIRE", "never"}, {"LC_ALL", "C"}],
-    Quiet = ["-c", "credential.interactive=false", "-c", "core.askPass="],
+    Env = [{"GIT_TERMINAL_PROMPT", "0"}, {"GCM_INTERACTIVE", "never"}, {"LC_ALL", "C"}],
+    Quiet = ["-c", "credential.interactive=false"],
     case command(Exe, Quiet ++ Args, Cwd, Env, Timeout) of
         {0, Output} -> {ok, Output};
         {timeout, _} -> timeout;

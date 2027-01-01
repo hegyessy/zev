@@ -213,9 +213,10 @@ git_deadline_test_() -> {timeout, 20, fun() -> with_git(~"exec sleep 30\n", fun(
     %% The stand-in replaced itself with sleep, so this is the process that waited.
     Pid = string:trim(binary_to_list(read(Root, "git-pid"))),
     ?assert(stopped(Pid, 50)),
-    %% Whatever the developer's shell allows, Git may not ask here.
-    ?assertEqual(~"prompt=0 askpass=unset ssh-askpass=unset\n", read(Root, "git-env")),
-    ?assertEqual(~"-c credential.interactive=false -c core.askPass= ls-remote --tags -- https://user:secret@git.invalid/zev.git\n",
+    %% Whatever the developer's shell allows, Git may not ask on the terminal.
+    %% An askpass program stays: editors and build servers answer through it.
+    ?assertEqual(~"prompt=0 askpass=kept ssh-askpass=kept\n", read(Root, "git-env")),
+    ?assertEqual(~"-c credential.interactive=false ls-remote --tags -- https://user:secret@git.invalid/zev.git\n",
         read(Root, "git-arguments"))
 end) end}.
 
@@ -260,7 +261,7 @@ with_git(Script, Fun) -> with_dir(fun(Root) ->
     Before = [{Name, os:getenv(Name)} || Name <- Names],
     os:putenv("PATH", Bin ++ ":" ++ os:getenv("PATH")),
     [os:putenv(Name, Value) || {Name, Value} <- [{"GIT_TERMINAL_PROMPT", "1"},
-        {"GIT_ASKPASS", "must-not-run"}, {"SSH_ASKPASS", "must-not-run"}]],
+        {"GIT_ASKPASS", "kept"}, {"SSH_ASKPASS", "kept"}]],
     try Fun(Root) after
         [case Value of false -> os:unsetenv(Name); _ -> os:putenv(Name, Value) end || {Name, Value} <- Before]
     end

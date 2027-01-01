@@ -102,7 +102,7 @@ remote_tags(Root, Url, Timeout) ->
             "The repository host may be unreachable, or Git may be waiting for an answer, such as an SSH key passphrase, "
             "that zev upgrade never gives. Run git ls-remote --tags locally to see what it waits for.", [Timeout div 1000]));
         credentials -> fail("The configured repository needs credentials that Git could not supply without asking, "
-            "and zev upgrade never prompts for them or runs an askpass program. Sign in first, for example by adding "
+            "and zev upgrade never prompts for them. Sign in first, for example by adding "
             "your SSH key to ssh-agent or setting up a Git credential helper; confirm with git ls-remote --tags, then retry.");
         failed -> fail("Cannot list release tags from the configured repository. Check Git/SSH access to the repository or mirror; run git ls-remote --tags locally to diagnose access errors.")
     end.
