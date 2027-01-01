@@ -107,16 +107,16 @@ check_utf8_path(Directory) ->
             end
     end.
 
-install(#{browser_storage := #{table := Table}, mode := Mode} = Settings) ->
+install(#{browser_storage := #{table := Table}} = Settings) ->
     ok = start(Settings),
     ok = zev_session_mnesia:install(#{table => Table}),
-    case Mode of
-        local -> ok;
-        supabase ->
-            #{client := Client, authority := Authority, authority_options := Options} = Settings,
-            zev_supabase_sessions:install(Options#{client => Client, name => Authority})
-    end;
-install(_) -> ok.
+    install_authority(Settings);
+install(Settings) -> install_authority(Settings).
+
+install_authority(#{mode := supabase, client := Client, authority := Authority,
+        authority_options := #{store := Store} = Options}) when Store =/= memory ->
+    zev_supabase_sessions:install(Options#{client => Client, name => Authority});
+install_authority(_) -> ok.
 
 require(true, _, _) -> ok;
 require(false, Name, Reason) -> error({invalid_environment, Name, Reason}, []).

@@ -43,7 +43,7 @@ configuration_test() ->
         zev_supabase_web:sign_in(~"ada", ~"password", ctx())),
     Require = zev_supabase_web:require(),
     ?assertError(session_middleware_required, Require(private(local()), fun no_handler/1)),
-    [?assertError(invalid_supabase_require_options, zev_supabase_web:require(Bad)) || Bad <-
+    [?assertError({invalid_option, supabase_web, _, _}, zev_supabase_web:require(Bad)) || Bad <-
         [#{auth => cookie}, #{other => true}, #{login => ~"https://other.test"},
          #{login => ~"//other.test"}, #{login => <<"/login\r\ninvalid">>}]].
 
@@ -362,4 +362,4 @@ json_guard_test() ->
     ?assertEqual(#{~"error" => ~"unauthorized"}, json:decode(iolist_to_binary(Body))),
     #{status := 503, body := Failure} = Guard(bearer, #{~"authorization" => ~"Bearer test"}),
     ?assertEqual(#{~"error" => ~"unavailable"}, json:decode(iolist_to_binary(Failure))),
-    ?assertError(invalid_supabase_require_options, zev_supabase_web:require(#{errors => xml})).
+    ?assertError({invalid_option, supabase_web, errors, expected_default_or_json}, zev_supabase_web:require(#{errors => xml})).

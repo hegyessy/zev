@@ -55,7 +55,8 @@ middleware(Options) ->
     fun(Ctx, Next) ->
         Token = zev_session:token(Ctx),
         #{request := #{method := Method, headers := Headers},
-          zev_session := #{config := #{origin := Origin}, fresh := Fresh}} = Ctx,
+          zev_session := #{fresh := Fresh}} = Ctx,
+        Origin = zev_session:origin(Ctx),
         case Method of
             <<"OPTIONS">> -> Next(Ctx);
             Safe when Safe =:= <<"GET">>; Safe =:= <<"HEAD">> ->

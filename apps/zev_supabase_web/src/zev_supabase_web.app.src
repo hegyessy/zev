@@ -3,5 +3,6 @@
     {vsn, "0.14.0"},
     {modules, []},
     {registered, []},
+    {optional_applications, [mnesia, zev_session_mnesia]},
     {applications, [kernel, stdlib, zev_supabase, zev_http, zev_session, zev_env]}
 ]}.
