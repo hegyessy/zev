@@ -12,7 +12,7 @@ Compile failures retain running code; resource failures retain working snapshots
 A `rebar3` or Tailwind run that takes longer than three minutes is stopped and
 counts as a failed build (`compile_error`); the next save builds again.
 A watched file that cannot be read for a moment (an editor replacing it, a
-half-saved `tailwind.config`) is reported and read again on the next poll; a build
+half-saved `tailwind.config`) is reported once and read again on every poll; a build
 finishing at that moment is not applied but repeated once the files read again.
 Restart failure may leave the application stopped: inspect `status/1`/logs.
 Build settings changes require a full development-server restart: the project
@@ -85,14 +85,25 @@ stop(App) ->
         Error -> Error
     end.
 -doc """
-Returns `#{app => App, source => Directory, result => State}` or
-`{error, not_found}`. States: `ready`, `compiling`, `compile_error`, `resource_error`,
-`startup_error`, `reload_error`, `restart_required`. Describes the last operation,
-not server health; inspect logs for causes. Requires a running `zev_dev` supervisor.
+Returns `#{app => App, source => Directory, result => State}`, or
+`{error, not_found}` when no watcher is running for `App`. States: `ready`,
+`compiling`, `compile_error`, `resource_error`, `startup_error`, `reload_error`,
+`restart_required`. Describes the last operation, not server health; inspect logs
+for causes.
+
+Returns `{error, timeout}` when the watcher does not answer within five seconds.
+It applies a build itself, so it is busy while the application stops and starts
+again; ask again later. Requires a running `zev_dev` supervisor.
 """.
 status(App) ->
     case lists:keyfind(App, 1, supervisor:which_children(zev_dev_sup)) of
-        {App, Pid, _, _} when is_pid(Pid) -> gen_server:call(Pid, status);
+        {App, Pid, _, _} when is_pid(Pid) ->
+            try gen_server:call(Pid, status)
+            catch
+                exit:{timeout, _} -> {error, timeout};
+                %% Stopped, or being restarted, between the lookup and the call.
+                exit:_ -> {error, not_found}
+            end;
         _ -> {error, not_found}
     end.
 -doc false.
@@ -107,8 +118,9 @@ init({App, Root, Options}) ->
     Ebin = filename:join(code:lib_dir(App), "ebin"),
     %% Starting must not depend on every file being readable at this instant;
     %% without a snapshot, the first poll that reads the files sets the baseline.
-    Initial = try snapshot(Root, Source, App) catch Class:Reason ->
-        notice("could not inspect files (~p:~tp); retrying.", [Class, Reason]), undefined
+    {Initial, Problem} = try {snapshot(Root, Source, App), undefined} catch Class:Reason ->
+        notice("could not inspect files (~p:~tp); retrying.", [Class, Reason]),
+        {undefined, {Class, Reason}}
     end,
     Modules = [M || {M, _, _} <- beams(Ebin)],
     %% Keep the last working app callable while its build artifacts are rebuilt.
@@ -121,16 +133,26 @@ init({App, Root, Options}) ->
     timer(),
     {ok, #{app => App, root => Root, source => Source, ebin => Ebin,
         modules => Modules, initial => Initial, applied => Initial, seen => Initial, pending => undefined,
-        build => undefined, result => ready, browser => Browser}}.
+        build => undefined, result => ready, browser => Browser, problem => Problem}}.
 
 -doc false.
 handle_call(status, _, State) -> {reply, maps:with([result, app, source], State), State}.
 -doc false.
 handle_cast(_, State) -> {noreply, State}.
 -doc false.
-handle_info(poll, State) ->
-    Next = try poll(State) catch Class:Reason ->
-        notice("could not inspect files (~p:~tp); retrying.", [Class, Reason]), State
+%% A file that stays unreadable fails every poll in the same way. Say so once,
+%% and again when the problem changes, instead of twice a second.
+handle_info(poll, #{problem := Problem} = State) ->
+    Next = try poll(State) of
+        Polled when Problem =:= undefined -> Polled;
+        Polled ->
+            notice("files can be inspected again.", []),
+            Polled#{problem => undefined}
+    catch
+        Class:Reason when {Class, Reason} =:= Problem -> State;
+        Class:Reason ->
+            notice("could not inspect files (~p:~tp); retrying.", [Class, Reason]),
+            State#{problem => {Class, Reason}}
     end,
     timer(),
     {noreply, Next};

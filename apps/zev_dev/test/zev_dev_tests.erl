@@ -1,5 +1,6 @@
 -module(zev_dev_tests).
 -include_lib("eunit/include/eunit.hrl").
+-export([log/2]).
 
 snapshot_test() ->
     Root = filename:join(os:getenv("TMPDIR", "/tmp"), "zev-watch-" ++ integer_to_list(erlang:unique_integer([positive]))),
@@ -501,6 +502,72 @@ compile_deadline(Root, Temp) ->
         await(fun() -> not Running(Second) end, 800)
     after
         os:putenv("PATH", Path)
+    end.
+
+%% The watcher applies a build itself, so it cannot answer while the application
+%% is slow to stop or start. The caller gets an answer either way, not an exit.
+status_of_busy_watcher_test_() ->
+    {timeout, 60, fun() -> watched_fixture(fun status_of_busy_watcher/2) end}.
+
+status_of_busy_watcher(Root, _) ->
+    {ok, Watcher} = zev_dev:start(zev_dev_fixture, Root, #{browser_reload => false}),
+    %% A suspended watcher answers no more than one that is restarting the app.
+    ok = sys:suspend(Watcher),
+    ?assertEqual({error, timeout}, zev_dev:status(zev_dev_fixture)),
+    ok = sys:resume(Watcher),
+    ?assertMatch(#{result := ready}, zev_dev:status(zev_dev_fixture)),
+    %% A watcher that goes away while it is being asked is no longer there.
+    ok = sys:suspend(Watcher),
+    Self = self(),
+    spawn_link(fun() -> Self ! {status, zev_dev:status(zev_dev_fixture)} end),
+    await(fun() ->
+        {messages, Messages} = process_info(Watcher, messages),
+        lists:any(fun(Message) -> element(1, Message) =:= '$gen_call' end, Messages)
+    end, 800),
+    exit(Watcher, kill),
+    receive {status, Status} -> ?assertEqual({error, not_found}, Status)
+    after 10000 -> error(no_answer)
+    end.
+
+%% A file that stays unreadable fails every poll, twice a second, in the same
+%% way. That is said once, and again only when the problem changes or returns.
+lasting_problem_is_reported_once_test_() ->
+    {timeout, 60, fun() -> watched_fixture(fun lasting_problem_is_reported_once/2) end}.
+
+lasting_problem_is_reported_once(Root, Temp) ->
+    Priv = filename:join(Root, "priv"),
+    Kept = filename:join(Temp, "priv"),
+    {ok, Watcher} = zev_dev:start(zev_dev_fixture, Root, #{browser_reload => false}),
+    %% No poll may see the folder half way through either change.
+    Paused = fun(Change) -> ok = sys:suspend(Watcher), Change(), ok = sys:resume(Watcher) end,
+    Break = fun() -> Paused(fun() -> ok = file:rename(Priv, Kept), ok = file:write_file(Priv, <<>>) end) end,
+    Restore = fun() -> Paused(fun() -> ok = file:delete(Priv), ok = file:rename(Kept, Priv) end) end,
+    %% Each call is one poll, finished; the watcher's own timer adds more.
+    Polls = fun(Count) ->
+        [begin Watcher ! poll, sys:get_state(Watcher) end || _ <- lists:seq(1, Count)],
+        notices([])
+    end,
+    ok = logger:add_handler(?MODULE, ?MODULE, #{config => self()}),
+    try
+        Break(),
+        ?assertMatch(["Ze'ev dev: could not inspect files" ++ _], Polls(6)),
+        ?assertMatch(#{result := ready}, zev_dev:status(zev_dev_fixture)),
+        Restore(),
+        ?assertMatch(["Ze'ev dev: files can be inspected again" ++ _], Polls(3)),
+        Break(),
+        ?assertMatch(["Ze'ev dev: could not inspect files" ++ _], Polls(3)),
+        Restore(),
+        ?assertEqual(Watcher, watcher())
+    after logger:remove_handler(?MODULE)
+    end.
+
+%% A logger handler: passes the watcher's notices to the test process.
+log(#{msg := {"Ze'ev dev: " ++ _ = Format, _}}, #{config := Test}) -> Test ! {notice, Format};
+log(_, _) -> ok.
+
+notices(Seen) ->
+    receive {notice, Format} -> notices([Format | Seen])
+    after 0 -> lists:reverse(Seen)
     end.
 
 %% A mistake in the call is reported at the call, by name, before anything starts.
