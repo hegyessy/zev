@@ -51,8 +51,10 @@ parse(Source) -> parse(Source, fun zev_frontmatter_yaml:decode/1).
 -doc """
 Parses leading front matter with `Decode`, which must return a binary-keyed map.
 The decoder receives only block bytes, CRLF normalized to LF with LF appended to
-each metadata line. It runs in a monitored process with bounded heap and a two-second
-timeout. Returns bytes after the closing `---` unchanged; without an opening delimiter, returns
+each metadata line. It runs in a separate process with bounded heap and a two-second
+timeout. That process is stopped if the caller is killed first, and its failures
+return as the errors below without sending the caller an exit signal.
+Returns bytes after the closing `---` unchanged; without an opening delimiter, returns
 `{#{}, Source}` after removing an initial UTF-8 BOM.
 
 Errors: `frontmatter_missing_delimiter` for missing closure,
@@ -95,17 +97,35 @@ line(Source) ->
 
 bounded(Fun) ->
     Parent = self(), Ref = make_ref(),
-    {Pid, Monitor} = spawn_opt(fun() ->
-        Result = try {ok, Fun()} catch Class:Reason -> {error, {Class, Reason}} end,
-        Parent ! {Ref, Result}
-    end, [monitor, {max_heap_size, #{size => 2 * 1024 * 1024, kill => true, error_logger => false}}]),
+    %% The guard is linked, so it ends with a caller that is killed and stops
+    %% the worker. It exits normally itself: a failed worker reaches the
+    %% caller as this message, never as an exit signal.
+    {Guard, Monitor} = spawn_opt(fun() -> Parent ! {Ref, guarded(Parent, Fun)} end, [link, monitor]),
+    Outcome = receive
+        {Ref, Result} -> erlang:demonitor(Monitor, [flush]), Result;
+        {'DOWN', Monitor, process, Guard, Exit} -> {exit, Exit}
+    end,
+    %% A caller that traps exits finds no message from the guard.
+    unlink(Guard),
+    receive {'EXIT', Guard, _} -> ok after 0 -> ok end,
+    case Outcome of
+        {ok, Value} -> Value;
+        {error, Reason} -> error({frontmatter_decode_failed, Reason});
+        {exit, Reason} -> error({frontmatter_decode_failed, Reason});
+        timeout -> error(frontmatter_timeout)
+    end.
+
+guarded(Parent, Fun) ->
+    process_flag(trap_exit, true),
+    Guard = self(), Ref = make_ref(),
+    Worker = spawn_opt(fun() ->
+        Guard ! {Ref, try {ok, Fun()} catch Class:Reason -> {error, {Class, Reason}} end}
+    end, [link, {max_heap_size, #{size => 2 * 1024 * 1024, kill => true, error_logger => false}}]),
     receive
-        {Ref, {ok, Value}} -> erlang:demonitor(Monitor, [flush]), Value;
-        {Ref, {error, Reason}} -> erlang:demonitor(Monitor, [flush]), error({frontmatter_decode_failed, Reason});
-        {'DOWN', Monitor, process, Pid, Reason} -> error({frontmatter_decode_failed, Reason})
+        {Ref, Result} -> Result;
+        {'EXIT', Worker, Reason} -> {exit, Reason};
+        {'EXIT', Parent, Reason} -> exit(Worker, kill), exit(Reason)
     after 2000 ->
-        exit(Pid, kill),
-        receive {'DOWN', Monitor, process, Pid, _} -> ok end,
-        receive {Ref, _} -> ok after 0 -> ok end,
-        error(frontmatter_timeout)
+        exit(Worker, kill),
+        receive {'EXIT', Worker, _} -> timeout end
     end.

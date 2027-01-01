@@ -53,6 +53,47 @@ bounded_input_and_custom_decoder_test() ->
     ?assertEqual({#{<<"title">> => <<"Custom">>}, <<"body">>},
         zev_frontmatter:parse(<<"---\ntitle: mine\n---\nbody">>, Parse)).
 
+%% The decoder runs in its own process. A caller that is killed while it
+%% works must not leave it running.
+worker_stops_with_its_caller_test() ->
+    Test = self(),
+    Busy = fun(_) -> Test ! {worker, self()}, receive after infinity -> ok end end,
+    Caller = spawn(fun() -> zev_frontmatter:parse(~"---\ntitle: One\n---\n", Busy) end),
+    Worker = receive {worker, Pid} -> Pid after 1000 -> error(no_worker) end,
+    Monitor = monitor(process, Worker),
+    exit(Caller, kill),
+    receive {'DOWN', Monitor, process, Worker, _} -> ok
+    after 1000 -> exit(Worker, kill), error(worker_outlived_its_caller) end.
+
+%% A failed decoder is an error in the caller, never an exit signal to it.
+worker_failures_return_as_errors_test() ->
+    Source = ~"---\ntitle: One\n---\nbody",
+    Outcomes = fun() ->
+        [try zev_frontmatter:parse(Source, Decode) catch error:Reason -> Reason end || Decode <- [
+            fun(_) -> #{~"title" => ~"Custom"} end,
+            fun(_) -> error(boom) end,
+            fun(_) -> exit(stop) end,
+            fun(_) -> throw(stop) end,
+            fun(_) -> exit(self(), kill) end]]
+    end,
+    Expected = [{#{~"title" => ~"Custom"}, ~"body"},
+        {frontmatter_decode_failed, {error, boom}},
+        {frontmatter_decode_failed, {exit, stop}},
+        {frontmatter_decode_failed, {throw, stop}},
+        {frontmatter_decode_failed, killed}],
+    %% The caller is told in the same way whether or not it traps exits, and
+    %% finds nothing else in its mailbox.
+    [begin
+        {Caller, Monitor} = spawn_monitor(fun() ->
+            process_flag(trap_exit, Trap),
+            Result = Outcomes(),
+            exit({Result, process_info(self(), messages)})
+        end),
+        receive {'DOWN', Monitor, process, Caller, Exit} ->
+            ?assertEqual({Expected, {messages, []}}, Exit)
+        end
+     end || Trap <- [false, true]].
+
 metadata_names_and_depth_test() ->
     Key = <<"custom-key-", (integer_to_binary(erlang:unique_integer([positive])))/binary>>,
     {Map, _} = zev_frontmatter:parse(<<"---\n", Key/binary, ": text\n---\n">>),

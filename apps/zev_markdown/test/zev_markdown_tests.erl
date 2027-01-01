@@ -240,6 +240,44 @@ worker_deadline_test_() -> {timeout, 10, fun() ->
     after 100 -> error(no_worker) end
 end}.
 
+%% A caller that is killed while a document compiles must not leave the
+%% worker running.
+worker_stops_with_its_caller_test() ->
+    Test = self(),
+    Busy = fun(_) -> Test ! {worker, self()}, receive after infinity -> ok end end,
+    Caller = spawn(fun() -> zev_markdown:compile(~"page", #{frontmatter => Busy}) end),
+    Worker = receive {worker, Pid} -> Pid after 1000 -> error(no_worker) end,
+    Monitor = monitor(process, Worker),
+    exit(Caller, kill),
+    receive {'DOWN', Monitor, process, Worker, _} -> ok
+    after 1000 -> exit(Worker, kill), error(worker_outlived_its_caller) end.
+
+%% A failed worker is an error in the caller, never an exit signal to it.
+worker_failures_return_as_errors_test() ->
+    Outcomes = fun() ->
+        [try zev_markdown:compile(~"page", #{frontmatter => Parse}) catch Class:Reason -> {Class, Reason} end ||
+            Parse <- [
+                fun(_) -> {#{}, ~"# Page\n"} end,
+                fun(_) -> error(boom) end,
+                fun(_) -> exit(stop) end,
+                fun(_) -> throw(stop) end,
+                fun(_) -> exit(self(), kill) end]]
+    end,
+    Expected = [#{html => ~"<h1 id=\"page\">Page</h1>\n", metadata => #{title => ~"Page"}},
+        {error, boom}, {exit, stop}, {throw, stop}, {error, {markdown_worker_failed, killed}}],
+    %% The caller is told in the same way whether or not it traps exits, and
+    %% finds nothing else in its mailbox.
+    [begin
+        {Caller, Monitor} = spawn_monitor(fun() ->
+            process_flag(trap_exit, Trap),
+            Result = Outcomes(),
+            exit({Result, process_info(self(), messages)})
+        end),
+        receive {'DOWN', Monitor, process, Caller, Exit} ->
+            ?assertEqual({Expected, {messages, []}}, Exit)
+        end
+     end || Trap <- [false, true]].
+
 loaded_files_and_limits_test() ->
     with_directory(fun(Dir) ->
         File = filename:join(Dir, "article.md"),
