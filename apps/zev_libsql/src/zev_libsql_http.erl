@@ -28,7 +28,7 @@ origin(URL) when is_binary(URL) ->
     #{host := Host, scheme := Scheme, path := Path} = URI = uri_string:parse(URL),
     [] = maps:keys(URI) -- [scheme, host, port, path],
     true = Path =:= <<>> orelse Path =:= ~"/",
-    match = re:run(Host, ~B"^[a-zA-Z0-9.-]+$", [{capture, none}]),
+    match = re:run(Host, ~B"\A[a-zA-Z0-9.-]+\z", [{capture, none}]),
     {Transport, Address, Default} = case Scheme of
         ~"https" -> {ssl, binary_to_list(Host), 443};
         ~"http" ->

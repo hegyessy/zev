@@ -95,7 +95,13 @@ generated(SQL) ->
 compile(Dialect, #{table := Table, fields := Fields}, Op) ->
     Columns = columns(Fields, Op),
     Keys = [K || {K, _} <- Columns],
-    Parts = lists:flatten(statement(Table, Keys, Op)),
+    {Syntax, Statement} = case Dialect of
+        libsql -> {sqlite, libsql_statement(Table, Keys, Op)};
+        _ -> {Dialect, statement(Table, Keys, Op)}
+    end,
+    bind_parts(Syntax, Columns, lists:flatten(Statement)).
+
+bind_parts(Dialect, Columns, Parts) ->
     {SQL, {_, Args}} = lists:mapfoldl(fun
         ({contains_text}, State) when Dialect =:= sqlite -> {~"instr", State};
         ({contains_text}, State) when Dialect =:= postgres -> {~"strpos", State};
@@ -105,6 +111,40 @@ compile(Dialect, #{table := Table, fields := Fields}, Op) ->
         (Text, State) -> {Text, State}
     end, {1, []}, Parts),
     {Columns, SQL, lists:reverse(Args)}.
+
+%% sqld parses SQL before SQLite does. Both parsers can exhaust their
+%% stacks on 16 nested EXISTS clauses. Give each nested relation its own
+%% query block, still correlated by the same key in the enclosing EXISTS.
+%% Generated names start with an underscore, outside model identifiers.
+libsql_statement(Table, Keys, Op) when element(1, Op) =:= select; element(1, Op) =:= summary ->
+    {Where, Acc} = relations(element(2, Op), []),
+    Filtered = setelement(2, Op, Where),
+    {Query, Ctes} = case Filtered of
+        {summary, _, _, _, _, Parent} ->
+            {Joined, All} = relations(Parent, Acc),
+            {setelement(6, Filtered, Joined), All};
+        _ -> {Filtered, Acc}
+    end,
+    Prefix = case Ctes of
+        [] -> [];
+        _ -> [~"WITH ", join(lists:reverse(Ctes)), ~" "]
+    end,
+    [Prefix, statement(Table, Keys, Query)];
+libsql_statement(Table, Keys, Op) -> statement(Table, Keys, Op).
+
+relations(Where, Acc) -> lists:mapfoldl(fun relation/2, Acc, Where).
+
+relation({related, Mode, Local, Table, Remote, Filters} = P, Acc) ->
+    case lists:keymember(related, 1, Filters) of
+        false -> {P, Acc};
+        true ->
+            {Inner, Earlier} = relations(Filters, Acc),
+            Name = <<"_zev_rel_", (integer_to_binary(length(Earlier)))/binary>>,
+            Cte = [Name, ~" AS (SELECT base.", Remote, ~" FROM ", Table,
+                   ~" AS base", filters(Inner), ~")"],
+            {{related, Mode, Local, Name, Remote, []}, [Cte | Earlier]}
+    end;
+relation(P, Acc) -> {P, Acc}.
 
 bind(V, {N, Vs}) -> {[$$, integer_to_binary(N)], {N+1, [V | Vs]}}.
 

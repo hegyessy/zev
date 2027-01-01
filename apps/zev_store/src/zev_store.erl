@@ -1,7 +1,8 @@
 -module(zev_store).
 -moduledoc """
 Relational persistence for ordinary Erlang maps. Install `zev_sqlite` for
-the default file store or `zev_postgres` for PostgreSQL. Open with a list of
+the default file store, `zev_libsql` for a libSQL server or `zev_postgres`
+for PostgreSQL. Open with a list of
 `zev_model` modules. Preview with `plan/1`, then call `migrate/1` explicitly.
 Model names, query structure and original records are trusted application data.
 Choose writable fields before passing user input. Keep the original revision

@@ -1,0 +1,3 @@
+{ok, _} = file:copy("docs/site/priv/docs/snippets/database_setup_member.txt",
+                    "_build/your_app_member.erl").
+{ok, your_app_member} = c("_build/your_app_member", [{outdir, "_build"}]).

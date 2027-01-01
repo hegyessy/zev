@@ -46,10 +46,8 @@ durable_test_() ->
                            {race_and_restart, fun race_and_restart/1}]].
 
 databases() ->
-    case zev_pg_test:enabled() of
-        true -> [zev_sqlite, zev_postgres];
-        false -> [zev_sqlite]
-    end.
+    [zev_sqlite] ++ [zev_postgres || zev_pg_test:enabled()] ++
+        [zev_libsql || os:getenv("ZEV_TEST_LIBSQL_PORT") =/= false].
 
 %% Each test can reopen its own database, even from two connections at once.
 with_database(zev_memory, Test) ->
@@ -58,6 +56,8 @@ with_database(zev_sqlite, Test) ->
     File = new_path(),
     try Test(opener(zev_sqlite, File))
     after file:delete(File) end;
+with_database(zev_libsql, Test) ->
+    Test(opener(zev_libsql, zev_libsql_fixture:options()));
 with_database(zev_postgres, Test) ->
     zev_pg_test:with_schema(fun(Options) ->
         Test(opener(zev_postgres, Options))
@@ -599,7 +599,11 @@ parent_groups(S) ->
     ?assertEqual({ok, [Jazz]}, Shelves([{parent, any, [{parent, any, #{name => ~"Arts"}}]}])),
     Chain = lists:foldl(fun(_, W) -> [{parent, any, W}] end, #{name => ~"Arts"}, lists:seq(1, 16)),
     ?assertEqual({error, invalid_query}, Shelves([{parent, none, Chain}])),
-    ?assertEqual({ok, []}, Shelves(Chain)).
+    ?assertEqual({ok, []}, Shelves(Chain)),
+    %% Separate nested relations must keep their own bindings and aliases.
+    ?assertEqual({ok, [Jazz]}, Shelves([
+        {parent, any, [{parent, any, #{name => ~"Arts"}}]},
+        {parent, none, [{parent, any, #{name => ~"Music"}}]}])).
 
 borrower_report(S) ->
     Today = {2024,2,1},

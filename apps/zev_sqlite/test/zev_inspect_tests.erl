@@ -5,13 +5,16 @@ trace_test_() ->
     Backends = case zev_pg_test:enabled() of
         true -> [zev_sqlite, {zev_postgres, zev_pg_test:connection()}];
         false -> [zev_sqlite]
-    end,
-    [fun() -> zev_store:temporary(Backend, library:models(), Test) end
+    end ++ [zev_libsql || os:getenv("ZEV_TEST_LIBSQL_PORT") =/= false],
+    [fun() -> temporary(Backend, library:models(), Test) end
         || Backend <- Backends, Test <- [fun dashboard/1, fun associations/1,
                                         fun filters/1, fun pages/1, fun summaries/1,
                                         fun modes/1, fun writes/1, fun native/1, fun isolation/1,
                                         fun(S) -> sql(S, Backend) end, fun nested_sql/1,
                                         fun large_sql/1]].
+
+temporary(zev_libsql, Models, Test) -> zev_libsql_fixture:temporary(Models, Test);
+temporary(Backend, Models, Test) -> zev_store:temporary(Backend, Models, Test).
 
 dashboard(S) ->
     #{today := Day} = library_fixtures:namesakes(S),
@@ -185,7 +188,7 @@ sql(S, Backend) ->
     ?assertNot(maps:is_key(sql, Busy)),
     ?assertEqual(nomatch, binary:match(Plain, ~"FOR UPDATE")),
     case Backend of
-        zev_sqlite ->
+        A when A =:= zev_sqlite; A =:= zev_libsql ->
             ?assertNotEqual(nomatch, binary:match(Books, ~" IN ($1, $2, $3)")),
             ?assertEqual(Plain, Locked);
         {zev_postgres, _} ->

@@ -13,10 +13,13 @@ scope_test_() ->
     Backends = case zev_pg_test:enabled() of
         true -> [zev_sqlite, {zev_postgres, zev_pg_test:connection()}];
         false -> [zev_sqlite]
-    end,
-    [fun() -> zev_store:temporary(Backend, [?MODULE | library:models()], Test) end
+    end ++ [zev_libsql || os:getenv("ZEV_TEST_LIBSQL_PORT") =/= false],
+    [fun() -> temporary(Backend, [?MODULE | library:models()], Test) end
         || Backend <- Backends,
            Test <- [fun boundary/1, fun reads/1, fun related_columns/1, fun writes/1, fun forms/1]].
+
+temporary(zev_libsql, Models, Test) -> zev_libsql_fixture:temporary(Models, Test);
+temporary(Backend, Models, Test) -> zev_store:temporary(Backend, Models, Test).
 
 boundary(Db) ->
     Rules = #{library_member => #{name => ~"Ada"}},
