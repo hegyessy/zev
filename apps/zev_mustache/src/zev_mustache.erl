@@ -13,8 +13,8 @@ Mustache section context. The built-in `asset` section resolves a literal
 `Ctx.assets.urls` alias and escapes its URL.
 
 Rendering skips map entries whose keys appear nowhere in the template or its
-partials. A tag that selects a function as its value raises an error naming
-the path to it. See `render/3`.
+partials. A tag that selects a function as its value, or shows text that is
+not valid UTF-8, raises an error naming the path to it. See `render/3`.
 """.
 -compile(warn_missing_doc).
 -behaviour(zev_renderer).
@@ -112,10 +112,14 @@ section selecting a function raises `{template_lambdas_not_supported, Path}`.
 Selecting an improper list raises `{unsupported_template_value, Path}`.
 A lookup through a function for a nested field treats that field as missing.
 Inserting a whole map as text raises `unsupported_term`.
+A variable showing a binary or string that is not valid UTF-8 raises
+`{template_value_not_utf8, Path}`. The error never includes the bytes.
 `Path` lists the keys and 1-based list positions leading to the value, such as
-`[state, clock]` or `[data, items, 2, price]`. Unused functions and improper
-lists do not raise these errors. Ordinary values are escaped even in triple braces; this does not
-sanitize URLs, scripts, or CSS.
+`[state, clock]` or `[data, items, 2, price]`. When several values a tag can
+name hold the same invalid bytes, `Path` leads to one of them. Unused
+functions, improper lists, and invalid text do not raise these errors, and a
+section may test invalid text without showing it. Ordinary values are escaped
+even in triple braces; this does not sanitize URLs, scripts, or CSS.
 """.
 render(Name, Ctx, #{templates := Templates} = Options) ->
     Template = case maps:find(Name, Templates) of
@@ -145,7 +149,9 @@ render(Name, Ctx, #{templates := Templates} = Options) ->
                 error -> error({unknown_asset, AssetName})
             end
     end,
-    {Bindings, Serialize} = live_slots(Ctx, Bindings1#{~"asset" => Asset}),
+    %% Only a value that cannot be shown pays for finding where it came from.
+    Where = fun(Value) -> where(Value, maps:with([data, state, params, assets], Ctx), Names) end,
+    {Bindings, Serialize} = live_slots(Ctx, Bindings1#{~"asset" => Asset}, Where),
     bbmustache:compile(Guarded, Bindings, [{key_type, binary},
         {value_serializer, Serialize}, {escape_fun, fun(Value) -> Value end}]).
 
@@ -185,7 +191,7 @@ guard([]) -> [].
 
 %% A fresh key distinguishes middleware slots from ordinary template values.
 %% The renderer runs on insertion, never while preparing unused bindings.
-live_slots(#{zev_live := Slots} = Ctx, Bindings) ->
+live_slots(#{zev_live := Slots} = Ctx, Bindings, Where) ->
     Key = make_ref(),
     Named = maps:map(fun(_, Render) -> #{Key => Render} end, Slots),
     Default = case maps:values(Slots) of
@@ -194,18 +200,43 @@ live_slots(#{zev_live := Slots} = Ctx, Bindings) ->
     end,
     Serialize = fun
         (#{Key := Render}) -> iolist_to_binary(Render(Ctx));
-        (Value) -> serialize(Value)
+        (Value) -> serialize(Value, Where)
     end,
     {Bindings#{~"live" => Named#{Key => Default}}, Serialize};
-live_slots(_, Bindings) -> {Bindings, fun serialize/1}.
+live_slots(_, Bindings, Where) -> {Bindings, fun(Value) -> serialize(Value, Where) end}.
 
 %% Escape at insertion, keeping booleans and collections intact for sections.
 %% All variable syntaxes share this rule, including triple braces and ampersands.
-serialize({zev_html, _} = Content) -> iolist_to_binary(zev_view:content(Content));
+serialize({zev_html, _} = Content, _) -> iolist_to_binary(zev_view:content(Content));
 %% A variable tag reached a rejected value: raise its error.
-serialize(Reject) when is_function(Reject, 2) -> Reject(~"", none);
-serialize(Value) ->
-    zev_view:escape(unicode:characters_to_binary(bbmustache:default_value_serializer(Value))).
+serialize(Reject, _) when is_function(Reject, 2) -> Reject(~"", none);
+serialize(Value, Where) ->
+    case unicode:characters_to_binary(bbmustache:default_value_serializer(Value)) of
+        Text when is_binary(Text) -> zev_view:escape(Text);
+        %% Invalid or cut-off UTF-8. Say where the value is, never what it holds.
+        _ -> error({template_value_not_utf8, Where(Value)})
+    end.
+
+%% Values carry no path, and checking each one while preparing bindings would
+%% charge pages that never show it. A failed render instead retraces
+%% normalize/3 through the entries a tag can name, looking for the value. When
+%% the same bytes sit at several such paths, the first one found is reported.
+where(Value, Read, Names) ->
+    case locate(Value, Read, Names, []) of
+        [Path | _] -> Path;
+        [] -> []
+    end.
+
+locate(Value, Value, _, Path) -> [lists:reverse(Path)];
+locate(Value, Map, Names, Path) when is_map(Map) ->
+    [Found || {_, Key, Entry} <- entries(Map, Names),
+        Found <- locate(Value, Entry, Names, [Key | Path])];
+locate(Value, List, Names, Path) when length(List) >= 0 ->
+    [Found || {Index, Item} <- lists:enumerate(List),
+        Found <- locate(Value, Item, Names, [Index | Path])];
+locate(Value, {Key, Entry}, Names, Path) when is_binary(Key) ->
+    locate(Value, Entry, Names, [Key | Path]);
+locate(_, _, _, _) -> [].
 
 read_template(Directory, Name) ->
     case re:run(Name, <<"^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$">>, [{capture, none}]) of

@@ -242,6 +242,68 @@ improper_list_fails_with_its_path_test_() ->
         || Source <- [~"{{state.pair}}", ~"{{#state.pair}}x{{/state.pair}}",
             ~"{{^state.pair}}x{{/state.pair}}"]].
 
+%% Text that is not UTF-8 fails where a variable shows it. The error gives the
+%% path to the value and, with its stack trace, none of the bytes.
+invalid_utf8_fails_with_its_path_test_() ->
+    Latin1 = <<"Zo", 235, " private-bytes">>,
+    CutOff = <<"private-bytes Zo", 195>>,
+    Row = ~"{{name}};",
+    Reader = fun(_, ~"row") -> {ok, Row} end,
+    Partial = bbmustache:parse_binary(~"{{#data.rows}}{{> row}}{{/data.rows}}",
+        [{partial_file_reader, Reader}]),
+    Parsed = fun(Source) -> bbmustache:parse_binary(Source) end,
+    Live = #{zev_live => #{~"date" => fun(_) -> ~"<i>live</i>" end}},
+    Cases = [
+        {Parsed(~"{{data.name}}"), #{data => #{name => Latin1}}, [data, name]},
+        {Parsed(~"{{{data.name}}}"), #{data => #{name => Latin1}}, [data, name]},
+        {Parsed(~"{{&data.name}}"), #{data => #{name => Latin1}}, [data, name]},
+        {Parsed(~"{{data.name}}"), #{data => #{name => CutOff}}, [data, name]},
+        {Parsed(~"{{data.name}}"), #{data => #{name => ["private-bytes ", <<235>>]}}, [data, name]},
+        {Parsed(~"{{data.name}}"), #{data => #{name => "private-bytes" ++ [16#D800]}}, [data, name]},
+        {Parsed(~"{{state.cart.7.label}}"), #{state => #{cart => #{7 => #{"label" => Latin1}}}},
+            [state, cart, 7, "label"]},
+        {Parsed(~"{{#data.tags}}{{.}} {{/data.tags}}"), #{data => #{tags => [~"fine", Latin1]}},
+            [data, tags, 2]},
+        {Partial, #{data => #{rows => [#{name => ~"Ada"}, #{~"name" => Latin1}]}},
+            [data, rows, 2, ~"name"]},
+        {Parsed(~"{{#data}}{{name}}{{/data}}"), #{data => [{~"name", Latin1}]}, [data, 1, ~"name"]},
+        {Parsed(~"{{{live}}}{{params.id}}"), Live#{params => #{id => Latin1}}, [params, id]},
+        {Parsed(~"{{assets.urls.logo}}"), #{assets => #{urls => #{~"logo" => Latin1}}},
+            [assets, urls, ~"logo"]}
+    ],
+    [fun() ->
+        try zev_mustache:render(~"test", Ctx, Options) of
+            Body -> error({rendered, Body})
+        catch error:Reason:Stack ->
+            ?assertEqual({template_value_not_utf8, Path}, Reason),
+            ?assertEqual(nomatch, binary:match(term_to_binary(Stack), ~"private-bytes"))
+        end
+    end || {Template, Ctx, Path} <- Cases,
+        Loaded <- [#{templates => #{~"test" => Template}}],
+        %% The bundle prepares the asset snapshot once, ahead of any request.
+        Options <- [Loaded, zev_mustache:with_assets(Loaded, maps:get(assets, Ctx, #{}))]].
+
+%% Only showing the value fails: testing it in a section, or never reaching
+%% it, renders as before and does no work to find a path.
+unshown_invalid_utf8_renders_test() ->
+    Latin1 = <<"Zo", 235>>,
+    State = #{name => Latin1, names => [Latin1], other => ~"shown"},
+    Source = <<"{{#state.name}}named{{/state.name}}{{^state.name}}unnamed{{/state.name}}|"
+        "{{#state.names}}item{{/state.names}}|{{#state.missing}}{{state.name}}{{/state.missing}}|"
+        "{{state.other}}">>,
+    Session = trace:session_create(?MODULE, self(), []),
+    try
+        Where = {zev_mustache, where, 3},
+        1 = trace:function(Session, Where, true, [call_count]),
+        ?assertEqual(~"named|item||shown", render_state(Source, State)),
+        ?assertEqual({call_count, 0}, trace:info(Session, Where, call_count)),
+        ?assertError({template_value_not_utf8, [state, name]},
+            render_state(~"{{state.other}} {{state.name}}", State)),
+        ?assertEqual({call_count, 1}, trace:info(Session, Where, call_count))
+    after
+        trace:session_destroy(Session)
+    end.
+
 %% A tag names an integer key by its decimal text, and a string key by its text.
 integer_and_string_keys_test() ->
     State = #{cart => #{1 => ~"widget", -2 => ~"refund", 30 => #{name => ~"<kettle>"}},
