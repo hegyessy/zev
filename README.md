@@ -83,7 +83,7 @@ During early development, minor releases can include breaking changes. See
 
 ### Upgrade an app
 
-Read the [0.13.0 release notes](https://hegyessy.github.io/zev-docs/docs/release-0-13-0/)
+Read the [0.14.0 release notes](https://hegyessy.github.io/zev-docs/docs/release-0-14-0/)
 before upgrading. In your app folder, stop the server and preview the changes
 with `bin/zev upgrade --dry-run`. Run `bin/zev upgrade` to apply the update
 and run the tests.

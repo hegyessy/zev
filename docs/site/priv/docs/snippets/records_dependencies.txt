@@ -1,4 +1,4 @@
-{zev_session, "~> 0.13.0"},
-{zev_csrf, "~> 0.13.0"},
-{zev_store, "~> 0.13.0"},
-{zev_sqlite, "~> 0.13.0"}
+{zev_session, "~> 0.14.0"},
+{zev_csrf, "~> 0.14.0"},
+{zev_store, "~> 0.14.0"},
+{zev_sqlite, "~> 0.14.0"}

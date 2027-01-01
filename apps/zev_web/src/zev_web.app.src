@@ -1,6 +1,6 @@
 {application, zev_web, [
     {description, "Small web composition layer and Cowboy adapter"},
-    {vsn, "0.13.0"},
+    {vsn, "0.14.0"},
     {modules, []},
     {registered, []},
     {applications, [kernel, stdlib, zev_channels, zev_router, zev_http, cowboy]}
