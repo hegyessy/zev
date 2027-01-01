@@ -635,6 +635,16 @@ received since the reset. They exclude HTTP headers and browser rendering.
   A remount fails the observation. For explicit connection replacement,
   see [the reconnect workload](../../experiments/concurrency/http_bench.ts).
 
+## libSQL record verification
+
+To check libSQL on Apple silicon, start Apple Container and run
+`scripts/test_libsql` from the framework root with OTP 28 and rebar3.
+It starts a pinned, authenticated sqld server on loopback, runs the store,
+pool, scope, inspection and drift tests in separate namespaces and checks
+the [member example](../site/priv/views/docs/adapters.md).
+The script deletes the disposable server when it exits. No hosted account
+or external database credentials are needed.
+
 ## SurrealDB document verification
 
 From the framework checkout with OTP 28 and the SurrealDB 4 server binary,
@@ -778,14 +788,6 @@ messages.
 ## Local Linux verification
 
 ### PostgreSQL adapter
-
-To check libSQL on Apple silicon, start Apple Container and run
-`scripts/test_libsql` from the framework root with OTP 28 and rebar3.
-It starts a pinned, authenticated sqld server on loopback, runs the store,
-pool, scope, inspection and drift tests in separate namespaces and checks
-the [member example](../site/priv/views/docs/adapters.md).
-The script deletes the disposable server when it exits. No hosted account
-or external database credentials are needed.
 
 From the framework root, run `scripts/test_store` with OTP 28, rebar3 and
 PostgreSQL's `initdb` and `pg_ctl` on your path. It creates a private cluster

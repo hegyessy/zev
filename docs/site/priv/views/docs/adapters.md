@@ -52,7 +52,7 @@ Paste the following expression to create the table, edit a member in a transacti
 
 The older edit returns `{error, conflict}` and the expression returns `<<"Ada Lee">>`. Exit with `q().` For an existing database, review the steps from `zev_store:plan/1` before migrating.
 
-Keep transactions short. Each statement takes a network round trip. A competing writer can receive `{error, busy}` while reserving the database. Set `busy_timeout` in milliseconds from 1 to 10000 to change the default wait of 500. A lost reply can mean a write succeeded. On `{error, unavailable}`, reconnect and check the record before deciding what to do. The adapter does not replay writes or follow redirects. Use the server's own backup tools. Embedded replicas and multi-origin routing are unsupported.
+Keep transactions short. Each statement takes a network round trip. A competing writer can receive `{error, busy}` while reserving the database. Set `busy_timeout` in milliseconds from 1 to 10000 to change the default wait of 500. A server that closes an idle connection can cause the next operation to return `{error, unavailable}`. A lost reply can mean a write succeeded. On `{error, unavailable}`, reconnect and check the record before deciding what to do. The adapter does not replay writes or follow redirects. Use the server's own backup tools. Embedded replicas and multi-origin routing are unsupported.
 
 ### Edit a JSON document in SurrealDB {#surrealdb}
 

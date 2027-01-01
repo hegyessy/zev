@@ -4,7 +4,7 @@
 options_test() ->
     [?assertEqual({error, invalid_options}, zev_libsql_http:open(#{url => URL})) ||
         URL <- [~"http://example.org", ~"http://localhost.example.org", ~"https://user@example.com",
-                ~"https://example.com?token=x", ~"https://example.com/path", ~"not a URL"]],
+                ~"https://example.com?token=x", ~"https://example.com/path", ~"https://example.com\n", ~"not a URL"]],
     ?assertEqual({error, invalid_options},
         zev_libsql_http:open(#{url => ~"https://example.com", token => ~"no-inline-secrets"})).
 
