@@ -26,7 +26,10 @@ Membership is temporary evidence of activity. Never use it to grant access.
 -export([new/3, accept/3, view/2, expire/2]).
 -export_type([replica/0]).
 
--record(replica, {limit, ttl, check, seen = {0,0}, until = none, rows = #{}, high = 0}).
+-record(replica, {limit :: pos_integer(), ttl :: pos_integer(),
+    check :: fun((term(), term()) -> boolean()),
+    seen = {0,0} :: {non_neg_integer(), non_neg_integer()}, until = none :: none | integer(),
+    rows = #{} :: zev_tracker:entries(), high = 0 :: non_neg_integer()}).
 
 -doc "Receiver state for a single trusted origin, including its last accepted sequence.".
 -opaque replica() :: #replica{}.

@@ -29,10 +29,12 @@ boot numbers. Neither packet delivery nor membership is durable.
 -compile(warn_missing_doc).
 -export([new/2, track/4, find/2, untrack/2, down/2, pids/1, entries/1,
          stream/0, resync/1, next/2, changes/2]).
--export_type([tracker/0, stream/0, entries/0, packet/0]).
+-export_type([tracker/0, stream/0, entries/0, packet/0, changes/0]).
 
--record(local, {epoch, limit, next = 1, members = #{}, entries = #{}}).
--record(stream, {epoch = 0, seq = 0, sent = none}).
+-record(local, {epoch :: pos_integer(), limit :: pos_integer(), next = 1 :: pos_integer(),
+    members = #{} :: #{pid() => {pos_integer(), reference()}}, entries = #{} :: entries()}).
+-record(stream, {epoch = 0 :: non_neg_integer(), seq = 0 :: non_neg_integer(),
+    sent = none :: none | entries()}).
 
 -doc "Connections owned by one local process.".
 -opaque tracker() :: #local{}.
