@@ -2,6 +2,72 @@
 
 ## Unreleased
 
+- **A static export no longer reports success for a broken site.** Three
+  cases used to export and validate as `ok`. A comment or inline script too
+  large to scan (about 10 MB) now raises `{export_scan_limit, Source, Reason}`
+  instead of leaving the links after it unchecked. Two paths that differ only
+  in letter case, such as `/About` and `/about`, raise
+  `{export_path_case_collision, First, Second}` on every operating system.
+  Assets named `.html` or `.htm` have their local links rewritten for the
+  prefix and checked like pages. Exports that used to succeed can now fail:
+  rename one of two case-colliding paths, and in `.html` assets fix broken
+  local links and move inline `<style>` or `style` into a CSS file, as pages
+  already require.
+
+- **A static export accepts the links browsers accept.** A Google Fonts URL
+  containing `|`, a `mailto:` subject with a space and similar external links
+  used to abort the export with a bare `function_clause`; they now pass through
+  as written. Local links containing spaces or non-ASCII characters are
+  percent-encoded and still checked. A local link that cannot be read raises
+  `{unsupported_export_link, Source, Link}`, and an out-of-range character
+  reference such as `&#x110000;` no longer stops the export.
+
+- **Front matter that would load as different data is rejected.** YAML anchors
+  (`&name`), aliases (`*name`), merge keys (`<<`) and tab indentation loaded
+  without error as values the author did not write. `zev_frontmatter:parse/1`
+  now raises `{unsupported_frontmatter_yaml, Feature, SourceLine}`, and content
+  preparation reports the file and line. In content that used them, repeat the
+  value where you need it, indent with spaces, and quote text that starts with
+  `&` or `*`. A quoted `"<<"` key still loads as an ordinary key.
+
+- **WebSocket route mistakes fail at startup and keep request headers out of
+  logs.** Wrap a route's options in the new `zev_websocket:options/1`, as in
+  `{"/v1", zev_websocket, zev_websocket:options(#{handler => board_channel})}`,
+  and a mistake stops the application with
+  `{invalid_option, websocket, Key, Reason}`. Routes mounted without it get the
+  same check on each upgrade and answer 500; the crash report no longer
+  contains `Cookie` or `Authorization`. A route now fails if `handler` is
+  missing or is not a loadable module exporting `authenticate/1`,
+  `authorize/3`, `init/3`, `view/1` and `handle_request/2`, if `origins` is not
+  a list of binaries, or if the options hold an unknown key. Unknown keys used
+  to be ignored: remove them.
+
+- **An identity-service outage no longer looks like a wave of bad
+  credentials.** The WebSocket adapter logs an error when your
+  `authenticate/1` or `authorize/3` raises, naming the callback and the
+  exception class. Clients still receive `forbidden` or close code 1008, and
+  the log never includes the token, identity, reason or stack trace.
+
+- **Malformed header bytes are the client's error.** A `content-type` or
+  `access-control-request-headers` value containing bytes that are not valid
+  UTF-8 used to produce a logged 500. `zev_http:form/1` now returns
+  `{error, 415}`, a CORS preflight gets the usual 403, and the CSRF middleware
+  treats the request as not being a form. Only spaces and tabs are trimmed
+  around a form media type or a requested header name.
+
+- **Live reload survives a file it cannot read.** When a watched file could not
+  be read at the moment a compile or Tailwind build finished, the development
+  watcher stopped for the rest of the session without saying so. It now
+  reports the problem, keeps the running app unchanged and repeats the build
+  once the files can be read. The same holds while the watcher starts.
+
+- **Tests that start your app pass under `rebar3 eunit --cover`.** They used to
+  fail with `{cannot_locate_priv_directory, App}`.
+
+- **`zev registry` refuses an existing `hex` entry without a network call.**
+  The refusal is immediate and is no longer reported as a network failure when
+  offline. The unit tests no longer contact the published registry.
+
 ## 0.11.1
 
 - **Ze'ev is open source.** Every package carries the [BSD 3-Clause
