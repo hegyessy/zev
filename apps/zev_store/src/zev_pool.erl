@@ -61,6 +61,8 @@ snapshots. Close and migrate only direct stores.
 At capacity return `{error, busy}` immediately. If no connection is ready,
 return the startup error. A lost or expired session returns
 `{error, unavailable}`. A write may have committed. Never replay it blindly.
+A transaction that returns `{error, busy}` was rolled back, and its
+connection goes back to the pool.
 Expiry reclaims the connection but cannot interrupt application code.
 Exceptions in the callback propagate.
 """.

@@ -21,10 +21,15 @@ migrate({A, Db, _}, Models) -> A:migrate(Db, Models).
 -doc false.
 begin_tx({A, Db, _}) -> A:begin_tx(Db).
 -doc false.
+rollback({A, Db, busy_then_lost}) ->
+    ok = A:rollback(Db),
+    {error, unavailable};
 rollback({A, Db, _}) -> A:rollback(Db).
 -doc false.
 execute({A, Db, _}, Spec, Op, Mode) -> A:execute(Db, Spec, Op, Mode).
 -doc false.
+%% The lock is refused at commit, then the reply to the rollback is lost.
+commit({_, _, busy_then_lost}) -> {error, busy};
 commit({_, _, before_commit}) -> {error, unavailable};
 commit({A, Db, after_commit}) ->
     ok = A:commit(Db),

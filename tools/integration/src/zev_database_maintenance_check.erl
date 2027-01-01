@@ -25,8 +25,9 @@ check(Root) -> zev_tool_files:temporary(fun(Work) ->
     exercise(App, Cli, Work, ReleaseEnv, ["--release", Launcher, "--offline"]),
     true = filelib:is_file(filename:join(App, "data/development.sqlite3")),
     Lock = zev_tool_files:read(filename:join(App, "rebar.lock")),
-    ct:pal("Passed development and release setup, repeatable seed, backup, restore, "
-        "preserved edits, overwrite refusal and damaged backup rejection.")
+    ct:pal("Passed development and release setup, refusal while the database is in use, "
+        "repeatable seed, backup, restore, preserved edits, overwrite refusal and "
+        "damaged backup rejection.")
 end).
 
 config(Root, App) ->
@@ -44,6 +45,9 @@ exercise(App, Cli, Cwd, Env, Flags) ->
     Db = fun(Args, Expected) -> run([Cli, "db" | Args] ++ Flags, Cwd, Env, Expected) end,
     Backup = filename:join(Cwd, "before change"),
     Recovered = filename:join(Cwd, "verified copy"),
+    in_use(App, Env, fun() ->
+        contains(Db(["setup"], 1), ~"Database busy. Stop other database users before retrying.")
+    end),
     Db(["setup"], 0),
     Db(["seed"], 0),
     probe(App, Env, "{ok, _} = zev_store:update(S, Member, #{name => <<\"Edited\">>})"),
@@ -61,6 +65,20 @@ exercise(App, Cli, Cwd, Env, Flags) ->
     Db(["restore", Backup, "--into", Other], 1),
     false = filelib:is_dir(Other),
     probe(App, Env, "#{name := <<\"Edited\">>} = Member").
+
+%% Another program still holds the write lock while setup has tables to create.
+in_use(App, Env, Check) ->
+    Code = "#{database := File} = teamdesk_db:options(), ok = filelib:ensure_dir(File), "
+        "{ok, Db} = esqlite3:open(File), ok = esqlite3:exec(Db, \"BEGIN IMMEDIATE\"), "
+        "io:put_chars(\"locked\n\"), receive stop -> ok end.",
+    Holder = zev_tool_process:start(
+        ["erl", "-noshell", "-pa" | zev_tool_guide:paths(App)] ++ ["-eval", Code],
+        #{cwd => App, env => Env}),
+    try
+        zev_tool_process:output(Holder, ~"locked", 60000),
+        Check()
+    after zev_tool_process:stop(Holder)
+    end.
 
 probe(App, Env, Expression) ->
     Code = "#{database := File, models := Models} = teamdesk_db:options(), "

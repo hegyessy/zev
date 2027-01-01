@@ -1,6 +1,6 @@
 ## Backups, recovery & seed data {#backups}
 
-Create a team called Engineering, add Ada, then restore both records into a separate SQLite file. Stop the app and all other database users before each database command. The `--offline` flag confirms that you did this. It cannot stop other processes for you.
+Create a team called Engineering, add Ada, then restore both records into a separate SQLite file. Stop the app and all other database users before each database command. The `--offline` flag confirms that you did this. It cannot stop other processes for you. If another program still holds the database, the command changes nothing and prints `Database busy. Stop other database users before retrying.`
 
 <h3 id="1-tell-the-commands-about-your-database">1. Tell the commands about your database</h3>
 

@@ -244,6 +244,14 @@ finish_lease(Action, #state{owner = {_, {_, Ref}}, adapter = A, db = Db} = S) ->
     demonitor(Ref, [flush]),
     case A:Action(Db) of
         ok -> {reply, ok, S#state{owner = none}};
+        %% A busy COMMIT wrote nothing and left the transaction open. Once
+        %% the rollback succeeds the outcome is certain and the session is
+        %% reusable. Otherwise retire it without claiming either.
+        {error, busy} = Busy when Action =:= commit ->
+            case A:rollback(Db) of
+                ok -> {reply, Busy, S#state{owner = none}};
+                _ -> {stop, normal, {error, unavailable}, S}
+            end;
         Error -> {stop, normal, Error, S}
     end.
 

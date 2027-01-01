@@ -182,7 +182,11 @@ Use `zev_inspect:drift/1` to identify the affected columns and indexes.
 -spec plan(store()) -> {ok, [zev_store_adapter:step()]} | failure().
 plan(Store) -> zev_connection:call(Store, plan).
 
--doc "Recheck and apply pending changes atomically. Stop other database users first.".
+-doc """
+Recheck and apply pending changes atomically. Stop other database users first.
+A database locked by another connection returns `{error, busy}` without
+changing the schema, as it does for `plan/1`.
+""".
 -spec migrate(store()) -> ok | failure().
 migrate(Store) -> zev_connection:call(Store, migrate).
 
@@ -190,6 +194,11 @@ migrate(Store) -> zev_connection:call(Store, migrate).
 Run Fun in this process using the supplied transaction handle for every call.
 Return `ok` or `{ok, Value}` to commit. Other results roll back and are returned
 unchanged. Exceptions roll back and propagate. A busy store rejects other callers.
+
+`{error, busy}` means another connection held a lock, whether at the start
+or at the commit. The transaction was rolled back, nothing was saved and the
+store stays open. `{error, unavailable}` means the connection was lost and
+retired. A commit may have been saved.
 Never keep the handle or perform external side effects inside the callback.
 """.
 -spec transaction(store(), fun((store()) -> T)) -> T | failure().

@@ -4,7 +4,9 @@ SQLite storage for `zev_store`. Pass a Unicode filename or `":memory:"`.
 
 Each store owns one connection with foreign keys enabled. Transactions acquire
 the write lock up front. A competing connection waits up to 500 ms for a lock
-before reporting `{error, busy}`. Writes are never replayed.
+before reporting `{error, busy}`. Writes are never replayed. Schema checks and
+migrations report a lock the same way. A commit blocked by a reader rolls the
+transaction back, reports busy and keeps the store open.
 
 Dates use YYYY-MM-DD text and UTC timestamps use YYYY-MM-DDTHH:MM:SSZ.
 Booleans use integers 0 and 1. Updates and deletes match both the primary
@@ -13,7 +15,7 @@ key and the revision in the writing statement.
 -behaviour(zev_store_adapter).
 -compile(warn_missing_doc).
 -export([open/1, close/1, plan/2, drift/2, migrate/2, begin_tx/1, begin_snapshot/1, commit/1, rollback/1,
-         supports_scope/0, execute/4, select_sql/3, encode/1, maintenance/4]).
+         supports_scope/0, execute/4, select_sql/3, encode/1, maintenance/4, query/3]).
 
 -doc false.
 supports_scope() -> true.
@@ -37,7 +39,7 @@ connect(Path) ->
         {ok, Db} ->
             maybe
                 ok ?= esqlite3:exec(Db, "PRAGMA busy_timeout=500; PRAGMA foreign_keys=ON"),
-                [[1]] ?= esqlite3:q(Db, "PRAGMA foreign_keys"),
+                [[1]] ?= query(Db, "PRAGMA foreign_keys", []),
                 {ok, Db}
             else
                 _ -> close(Db), {error, unavailable}
@@ -85,7 +87,7 @@ report(Db, SQL, Params) ->
         {ok, Stmt} ->
             try
                 case bind(Stmt, Params) of
-                    ok -> report_rows(Db, esqlite3:fetchall(Stmt));
+                    ok -> report_rows(Db, fetchall(Stmt));
                     _ -> {error, invalid_parameters}
                 end
             after esqlite3:reset(Stmt) end;
@@ -117,13 +119,22 @@ execute(Db, Spec, {save_all, Ops}, transaction) ->
                       fun() -> zev_sql:batch(sqlite, Spec, Ops, Run) end);
 execute(Db, Spec, Op, _Mode) ->
     zev_sql:execute(sqlite, Spec, Op, fun(Columns, SQL, Params) ->
-        %% esqlite 0.10.1 finalizes the statement but its fetchall loop
-        %% does not handle the documented '$busy' result of step/1.
-        try esqlite3:q(Db, zev_sql:generated(SQL), [encode(V) || V <- Params]) of
-            Result -> rows(Columns, Result)
-        catch error:{case_clause, '$busy'} -> {error, busy}
-        end
+        rows(Columns, query(Db, zev_sql:generated(SQL), [encode(V) || V <- Params]))
     end).
+
+%% Model and schema statements share this path, so a lock held by another
+%% connection reads as SQLITE_BUSY (5) to both.
+-doc false.
+query(Db, SQL, Args) -> guard(fun() -> esqlite3:q(Db, SQL, Args) end).
+
+fetchall(Statement) -> guard(fun() -> esqlite3:fetchall(Statement) end).
+
+%% esqlite 0.10.1 finalizes the statement but its fetchall loop
+%% does not handle the documented '$busy' result of step/1.
+guard(Fetch) ->
+    try Fetch()
+    catch error:{case_clause, '$busy'} -> {error, 5}
+    end.
 
 batch(Db, Columns, SQL, Params) ->
     case esqlite3:prepare(Db, SQL) of
@@ -139,7 +150,7 @@ save(Statement, Columns, Args) ->
         {error, Code} -> failure(Code);
         ok ->
             %% fetchall resets a completed statement, ready for the next bind.
-            case rows(Columns, esqlite3:fetchall(Statement)) of
+            case rows(Columns, fetchall(Statement)) of
                 {ok, [Row]} -> {ok, Row};
                 {ok, []} -> {error, conflict};
                 Error -> Error
