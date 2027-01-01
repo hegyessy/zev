@@ -24,11 +24,21 @@ Revocation of view access sends `{zev_channel, Pid, revoked}` and ends the
 membership. The application is responsible for invalidating on access
 changes and for keeping its callbacks bounded. Use ordinary Erlang sends
 for a known recipient when you don't need these policies.
+
+A callback that raises an exception, or returns a value of the wrong shape,
+ends the membership. A join in progress fails with `{error, unavailable}`.
+Each failure logs an error report with `event => zev_channels_callback_failed`,
+the `callback` as `{Module, Function, Arity}` and the exception `class`, or
+`bad_return` for a wrong shape. The reason, arguments and stack trace are left
+out because they can hold credentials or user data, so catch and log the cause
+inside your own callback when you need it. A full subscriber table or a stopped
+notifier also answers `unavailable`, and writes no such report.
 """.
 -compile(warn_missing_doc).
 -behaviour(gen_server).
 -export([join/4, join_async/4, request/3, request_async/3, seen/2, leave/1]).
 -export([init/1, handle_continue/2, handle_call/3, handle_cast/2, handle_info/2, format_status/1]).
+-export([format_report/1]).
 -export_type([options/0, result/0]).
 
 -doc """
@@ -37,21 +47,48 @@ Optional sources for a worker. `topics` selects 1–16 exact event terms.
 already queued at this membership. See `zev_batch:new/1`. An application
 with its own bounded notifier can instead provide a `signal` atom sent
 directly to the worker. Rearm that source when reading the view.
+
+`init/3` may return only these keys. A mistake fails the join with
+`{error, unavailable}` and logs an error report with
+`event => zev_channels_invalid_options`, the `callback` and
+`error => {invalid_option, channels, Key, Reason}` using one of these pairs.
+The report never includes a supplied value.
+
+- `options`, `expected_map`
+- `options`, `expected_atom_keys`
+- `options`, `{unknown_keys, SortedKeys}`
+- `topics`, `expected_topic_list`
+- `window`, `expected_milliseconds_or_mailbox`
+- `signal`, `expected_atom`
 """.
 -type options() :: #{topics => [term()], window => non_neg_integer() | mailbox, signal => atom()}.
 -doc "A successful map or an application error such as forbidden or conflict.".
 -type result() :: {ok, map()} | {error, atom()}.
 
--doc "Check join, read and command permissions. An exception ends the membership.".
+-doc """
+Check join, read and command permissions. An exception ends the membership
+and is logged without its reason.
+""".
 -callback authorize(Identity :: term(), Topic :: term(), join | view | {request, map()}) -> boolean().
 -doc """
 Initialize in the membership process after authorization. Monitor any
 required application processes here. Any DOWN ends the membership.
+An exception, or an options map with an unknown key or a wrongly shaped
+value, fails the join with `unavailable`. The exception is logged without its
+reason and the options mistake by key name.
 """.
 -callback init(term(), term(), map()) -> {ok, State :: term(), options()} | {error, atom()}.
--doc "Read the initial snapshot or the next update and retain any application state.".
+-doc """
+Read the initial snapshot or the next update and retain any application state.
+An exception ends the membership and is logged without its reason.
+""".
 -callback view(State :: term()) -> {map(), NewState :: term()}.
--doc "Validate and perform a command. Publish changes only after committing.".
+-doc """
+Validate and perform a command. Publish changes only after committing.
+Return `{error, Reason, State}` for a command you refuse without committing.
+An exception ends the membership without a reply, even when the command
+already committed, and is logged without its reason.
+""".
 -callback handle_request(map(), term()) -> {ok, map(), term()} | {error, atom(), term()}.
 
 -doc "Join and wait up to five seconds for the initial authorized view.".
@@ -79,9 +116,22 @@ join_async(Mod, Identity, Topic, Params) ->
     end.
 
 -doc """
-Wait for one correlated reply. Use a fresh ID. On timeout (five seconds)
-a leave is queued behind any running command. Discard late replies.
-Rejoin and reconcile before considering another write.
+Wait for one correlated reply. Use a fresh ID. `{ok, Map}` and your own
+`{error, Reason}` are replies from `handle_request/2`. The membership adds
+these reasons.
+
+- `{error, forbidden}`: `authorize/3` refused the command, so
+  `handle_request/2` did not run. The membership continues.
+- `{error, revoked}`: view access was revoked and the membership ended before
+  a reply. The command may have run and committed, for example when it
+  removed the caller's own access.
+- `{error, unavailable}`: the membership ended for another reason before a
+  reply, such as a callback that raised. The command may have run.
+- `{error, timeout}`: no reply within five seconds. The command may still
+  run. A leave is queued behind it.
+
+After `revoked`, `unavailable` or `timeout`, discard late replies, then
+rejoin and read fresh state before considering another write.
 """.
 -spec request(pid(), term(), map()) -> result().
 request(Pid, Id, Request) ->
@@ -94,7 +144,7 @@ await(Pid, Key) ->
         receive
             {zev_channel, Pid, {joined, Result}} when Key =:= joined -> Result;
             {zev_channel, Pid, {reply, Id, Result}} when Key =:= {request, Id} -> Result;
-            {zev_channel, Pid, revoked} -> {error, forbidden};
+            {zev_channel, Pid, revoked} -> {error, revoked};
             {'DOWN', Ref, process, Pid, _} -> {error, unavailable}
         after 5000 ->
             case Key of joined -> exit(Pid, kill); _ -> leave(Pid) end,
@@ -107,6 +157,11 @@ Send from the owning process. Expect `{zev_channel, Pid, {reply, Id, Result}}`
 or membership termination. IDs correlate replies and do not deduplicate
 writes. Bound outstanding IDs before dispatch and monitor the worker. Prefer
 `request/3` for a single caller without pipelining.
+
+A reply of `{error, forbidden}` from `authorize/3` means `handle_request/2`
+did not run. `{zev_channel, Pid, revoked}` or DOWN without a reply leaves
+every outstanding ID uncertain: the command may have run and committed.
+Rejoin and read fresh state before deciding.
 """.
 -spec request_async(pid(), term(), map()) -> ok.
 request_async(Pid, Id, Request) -> gen_server:cast(Pid, {self(), request, Id, Request}).
@@ -131,8 +186,8 @@ handle_continue(Params, S = #{mod := Mod, identity := Identity, topic := Topic})
         case allowed(join, S) of
             false -> reject(forbidden, S);
             true ->
-                case Mod:init(Identity, Topic, Params) of
-                    {ok, State, Options} -> subscribe(State, Options, S);
+                case callback(Mod, init, [Identity, Topic, Params]) of
+                    {ok, State, Options} -> subscribe(State, options(Mod, Options), S);
                     {error, Reason} -> reject(Reason, S)
                 end
         end
@@ -155,7 +210,100 @@ reject(Reason, S) ->
     {stop, normal, S}.
 
 allowed(Action, #{mod := Mod, identity := Identity, topic := Topic}) ->
-    Mod:authorize(Identity, Topic, Action) =:= true.
+    callback(Mod, authorize, [Identity, Topic, Action]) =:= true.
+
+%% Run application code. The owner only learns that the membership is
+%% unavailable or over, so the operator must learn which callback failed.
+%% Log fixed fields only: the reason, stack trace and arguments can hold
+%% credentials or user data. The throw reaches the caller's catch-all.
+callback(Mod, Function, Args) ->
+    try apply(Mod, Function, Args) of
+        Result ->
+            case shaped(Function, Result) of
+                true -> Result;
+                false -> failed(Mod, Function, length(Args), bad_return)
+            end
+    catch Class:_ -> failed(Mod, Function, length(Args), Class)
+    end.
+
+shaped(authorize, _) -> true;
+shaped(init, {ok, _, _}) -> true;
+shaped(init, {error, _}) -> true;
+shaped(view, {View, _}) -> is_map(View);
+shaped(handle_request, {ok, Value, _}) -> is_map(Value);
+shaped(handle_request, {error, Reason, _}) -> is_atom(Reason);
+shaped(_, _) -> false.
+
+failed(Mod, Function, Arity, Class) ->
+    report(#{event => zev_channels_callback_failed,
+        callback => {Mod, Function, Arity}, class => Class}).
+
+report(Report) ->
+    logger:error(Report, #{zev_component => channels, report_cb => fun ?MODULE:format_report/1}),
+    throw(reported).
+
+%% A mistyped key would otherwise join and then never update. Key names are
+%% application code. Only atoms are named, so a key copied from client
+%% parameters stays out of the log.
+options(Mod, Options) ->
+    case invalid(Options) of
+        none -> Options;
+        {Key, Reason} ->
+            report(#{event => zev_channels_invalid_options, callback => {Mod, init, 3},
+                error => {invalid_option, channels, Key, Reason}})
+    end.
+
+invalid(Options) when not is_map(Options) -> {options, expected_map};
+invalid(Options) ->
+    Keys = maps:keys(Options),
+    case {lists:all(fun is_atom/1, Keys), lists:sort(Keys -- [topics, window, signal])} of
+        {false, _} -> {options, expected_atom_keys};
+        {true, [_ | _] = Unknown} -> {options, {unknown_keys, Unknown}};
+        {true, []} ->
+            Checks = [{topics, expected_topic_list},
+                {window, expected_milliseconds_or_mailbox}, {signal, expected_atom}],
+            case [Check || {Key, _} = Check <- Checks, is_map_key(Key, Options),
+                    not valid(Key, maps:get(Key, Options))] of
+                [] -> none;
+                [First | _] -> First
+            end
+    end.
+
+valid(topics, Topics) ->
+    try length(lists:uniq(Topics)) of
+        Count -> Count >= 1 andalso Count =< 16
+    catch error:_ -> false
+    end;
+valid(window, Window) -> Window =:= mailbox orelse (is_integer(Window) andalso Window >= 0);
+valid(signal, Signal) -> is_atom(Signal).
+
+-doc false.
+format_report(#{event := zev_channels_callback_failed, callback := {Mod, Function, Arity}, class := Class}) ->
+    {Failure, Withheld} = case Class of
+        bad_return -> {"returned a value of the wrong shape", "value"};
+        _ -> {io_lib:format("raised (~ts)", [Class]), "reason"}
+    end,
+    Outcome = case Function of
+        init -> "so the join failed with unavailable.";
+        handle_request -> "so the membership ended. The command may already have committed.";
+        _ -> "so the membership ended or its join failed with unavailable."
+    end,
+    {"Channel callback ~ts:~ts/~B ~ts, ~ts "
+     "The ~ts is not logged because it can hold credentials or user data.",
+        [Mod, Function, Arity, Failure, Outcome, Withheld]};
+format_report(#{event := zev_channels_invalid_options, callback := {Mod, Function, Arity},
+        error := {invalid_option, channels, Key, Reason}}) ->
+    Mistake = case {Key, Reason} of
+        {options, expected_map} -> "the options must be a map";
+        {options, expected_atom_keys} -> "every key must be an atom";
+        {options, {unknown_keys, Keys}} -> io_lib:format("unknown keys ~0tp", [Keys]);
+        {topics, _} -> "topics must be a list of 1 to 16 distinct terms";
+        {window, _} -> "window must be a whole number of milliseconds, zero or more, or mailbox";
+        {signal, _} -> "signal must be an atom"
+    end,
+    {"Channel callback ~ts:~ts/~B returned invalid options, so the join failed with unavailable: ~ts. "
+     "The known keys are topics, window and signal. Values are not logged.",
+        [Mod, Function, Arity, Mistake]}.
 
 notify(Event, #{owner := Owner}) -> Owner ! {zev_channel, self(), Event}.
 
@@ -171,11 +319,9 @@ handle_cast({Owner, seen, Ref}, S = #{owner := Owner, credit := {Ref, Start}}) w
 handle_cast({Owner, request, Id, Request}, S = #{owner := Owner, mod := Mod, state := State}) ->
     try
         {Status, Value, Next} = case allowed({request, Request}, S) of
-            true -> Mod:handle_request(Request, State);
+            true -> callback(Mod, handle_request, [Request, State]);
             false -> {error, forbidden, State}
         end,
-        true = (Status =:= ok andalso is_map(Value)) orelse
-               (Status =:= error andalso is_atom(Value)),
         case allowed(view, S) of
             true ->
                 notify({reply, Id, {Status, Value}}, S),
@@ -206,8 +352,7 @@ deliver(S) -> {noreply, S}.
 
 read(Kind, S = #{mod := Mod, flag := Flag, state := State}) ->
     case Flag of none -> ok; _ -> zev_events:acknowledge(Flag) end,
-    {View, Next} = zev_metrics:time(channel_view_us, fun() -> Mod:view(State) end),
-    true = is_map(View),
+    {View, Next} = zev_metrics:time(channel_view_us, fun() -> callback(Mod, view, [State]) end),
     case allowed(view, S) of
         false when Kind =:= joined -> reject(forbidden, S);
         false -> revoked(S);
