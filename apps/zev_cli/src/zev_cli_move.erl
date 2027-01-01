@@ -15,10 +15,12 @@ run(#{root := Root, build_root := BuildRoot}, Bundle, Options, Rebar) ->
                 io:put_chars("This app already uses package versions. Run zev upgrade to update them.\n"), 0;
             _ ->
                 Entry = zev_cli_files:read(filename:join(Bundle, "priv/templates/registry.config.tpl")),
+                %% Refusals decided by the app's own files come before the first request.
+                Addition = addition(Config, Entry),
                 Repository = repository(Config, Entry),
                 Target = zev_cli_upgrade:select(published(Repository, Deps),
                     [Tag || #{revision := {tag, Tag}} <- Deps], maps:get(target, Options, undefined)),
-                {Original, Planned} = plan(Root, Bundle, Deps, Target, addition(Config, Entry)),
+                {Original, Planned} = plan(Root, Bundle, Deps, Target, Addition),
                 show(Deps, Target, Original, Planned),
                 case maps:get(dry_run, Options, false) of
                     true -> io:put_chars("Dry run: no files written and no rebar3 commands run.\n"), 0;
