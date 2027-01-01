@@ -340,3 +340,14 @@ syntax_errors_keep_their_report_test() ->
         zev_frontmatter:parse(<<"---\ntitle: One\ntags: [unfinished\n---\n">>)),
     ?assertError({frontmatter_decode_failed, {error, {invalid_yaml, 5, 1, _}}},
         zev_frontmatter:parse(<<"---\ntext: \"unfinished\n\ttab inside\nmore\n---\n">>)).
+
+%% Large maps and nested sequences must hit the input bound before any
+%% decoding. Both used to reach the less predictable worker heap limit.
+dense_input_limit_test() ->
+    Map = iolist_to_binary([[~"k", integer_to_binary(I), ~": 1\n"] || I <- lists:seq(1, 6000)]),
+    Nested = iolist_to_binary([~"key: ", binary:copy(~"[", 30000), binary:copy(~"]", 30000), ~"\n"]),
+    lists:foreach(fun(Yaml) ->
+        Source = <<"---\n", Yaml/binary, "---\nbody">>,
+        ?assertError(frontmatter_size_limit, zev_frontmatter:parse(Source)),
+        ?assertError(frontmatter_size_limit, zev_frontmatter:parse(Source, fun(_) -> error(decoded) end))
+    end, [Map, Nested]).
