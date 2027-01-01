@@ -4,6 +4,9 @@
 -compile(warn_missing_doc).
 -export([enable/2, enable/1, disable/1, overlay/4, inject/4, policy/2]).
 
+-define(LETTER(C), (C >= $a andalso C =< $z orelse C >= $A andalso C =< $Z)).
+-define(SPACE(C), (C =:= $\s orelse C =:= $\t orelse C =:= $\n orelse C =:= $\f orelse C =:= $\r)).
+
 enable(Module) -> enable(Module, sse).
 enable(Module, Transport) ->
     {ok, Script} = file:read_file(filename:join(code:priv_dir(zev_dev), "reload.js")),
@@ -44,12 +47,87 @@ inject(#{headers := Headers, body := Body} = Response, Method, Version, Options)
         false -> Response;
         true ->
             Html = iolist_to_binary(Body),
-            case {re:run(Html, ~B/<html(?:\s|>)/, [caseless, {capture, none}]),
-                  re:run(Html, ~B#</body\s*>#, [caseless, {capture, first, index}])} of
-                {match, {match, [{Offset, _}]}} -> add_script(Response, Html, Offset, Method, Version, Options);
-                _ -> Response %% Fragments remain fragments.
+            case re:run(Html, ~B/<html(?:\s|>)/, [caseless, {capture, none}]) =:= match
+                    andalso closing_body(Html, 0, nomatch) of
+                Offset when is_integer(Offset) -> add_script(Response, Html, Offset, Method, Version, Options);
+                _ -> Response %% Fragments remain fragments, as do documents that omit the closing tag.
             end
     end.
+
+%% The offset of the document's last `</body>` tag. The same characters are text,
+%% not a tag, inside a comment, a quoted attribute value, or a script, style,
+%% textarea or title element; a script tag written there would break the page.
+%% This follows the HTML tokenizer only as far as that needs. It does not know
+%% the rarer text-only elements or `<!--` escapes inside a script.
+closing_body(Html, From, Last) ->
+    case binary:match(Html, ~"<", [{scope, {From, byte_size(Html) - From}}]) of
+        nomatch -> Last;
+        {At, _} ->
+            case binary:part(Html, At + 1, byte_size(Html) - At - 1) of
+                <<"!--", _/binary>> -> continue(Html, past(Html, ~"-->", At + 2), Last);
+                <<$/, C, _/binary>> = Tag when ?LETTER(C) ->
+                    case {tag_end(Tag, At + 1), name(Tag, [])} of
+                        {nomatch, _} -> Last;
+                        {End, "/body"} -> closing_body(Html, End, At);
+                        {End, _} -> closing_body(Html, End, Last)
+                    end;
+                <<C, _/binary>> = Tag when ?LETTER(C) ->
+                    Name = name(Tag, []),
+                    case {tag_end(Tag, At + 1), lists:member(Name, ["script", "style", "textarea", "title"])} of
+                        {nomatch, _} -> Last;
+                        {End, true} -> continue(Html, text_end(Html, Name, End), Last);
+                        {End, false} -> closing_body(Html, End, Last)
+                    end;
+                %% `<!doctype html>`, and what the parser turns into a comment.
+                <<C, _/binary>> when C =:= $!; C =:= $?; C =:= $/ -> continue(Html, past(Html, ~">", At + 1), Last);
+                _ -> closing_body(Html, At + 1, Last)
+            end
+    end.
+
+%% Text that never closes runs to the end of the document.
+continue(_, nomatch, Last) -> Last;
+continue(Html, From, Last) -> closing_body(Html, From, Last).
+
+past(Html, Pattern, From) ->
+    case binary:match(Html, Pattern, [{scope, {From, byte_size(Html) - From}}]) of
+        {At, Length} -> At + Length;
+        nomatch -> nomatch
+    end.
+
+%% The element's text ends at its own closing tag, which is then read as a tag.
+text_end(Html, Name, From) ->
+    case re:run(Html, ["</", Name, ~B"[\s/>]"], [caseless, {offset, From}, {capture, first, index}]) of
+        {match, [{At, _}]} -> At;
+        nomatch -> nomatch
+    end.
+
+%% A tag name in lower case, with the `/` of a closing tag.
+name(<<C, _/binary>>, Name) when C =:= $>; ?SPACE(C) -> lists:reverse(Name);
+name(<<$/, _/binary>>, [_ | _] = Name) -> lists:reverse(Name);
+name(<<C, Rest/binary>>, Name) when C >= $A, C =< $Z -> name(Rest, [C + 32 | Name]);
+name(<<C, Rest/binary>>, Name) -> name(Rest, [C | Name]);
+name(<<>>, Name) -> lists:reverse(Name).
+
+%% A tag ends at the first `>` outside a quoted attribute value. A quote opens a
+%% value only after `=`; anywhere else it is an ordinary character.
+tag_end(<<$>, _/binary>>, At) -> At + 1;
+tag_end(<<$=, Rest/binary>>, At) -> value(Rest, At + 1);
+tag_end(<<_, Rest/binary>>, At) -> tag_end(Rest, At + 1);
+tag_end(<<>>, _) -> nomatch.
+
+value(<<C, Rest/binary>>, At) when ?SPACE(C) -> value(Rest, At + 1);
+value(<<Quote, Rest/binary>>, At) when Quote =:= $"; Quote =:= $' ->
+    case binary:match(Rest, <<Quote>>) of
+        {Length, _} ->
+            <<_:Length/binary, _, After/binary>> = Rest,
+            tag_end(After, At + Length + 2);
+        nomatch -> nomatch
+    end;
+value(Rest, At) -> unquoted(Rest, At).
+
+unquoted(<<C, _/binary>> = Rest, At) when C =:= $>; ?SPACE(C) -> tag_end(Rest, At);
+unquoted(<<_, Rest/binary>>, At) -> unquoted(Rest, At + 1);
+unquoted(<<>>, _) -> nomatch.
 
 add_script(#{headers := Headers} = Response, Html, Offset, Method, Version, Options) ->
     Nonce = binary:encode_hex(crypto:strong_rand_bytes(16)),
