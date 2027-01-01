@@ -381,11 +381,13 @@ stop_port(Port) ->
         {os_pid, Pid} ->
             {Exe, Args} = case os:type() of
                 {win32, _} -> {os:find_executable("taskkill"), ["/PID", integer_to_list(Pid), "/T", "/F"]};
-                _ -> {"/bin/kill", ["-TERM", integer_to_list(Pid)]}
+                _ -> {os:find_executable("kill"), ["-TERM", integer_to_list(Pid)]}
             end,
-            case Exe of
-                false -> ok;
-                _ -> stopped(open_port({spawn_executable, Exe}, [exit_status, stderr_to_stdout, {args, Args}]))
+            %% Without the program, or if it cannot be started, closing the
+            %% port below is all that can be done. The watcher must not fail.
+            try Exe =/= false andalso
+                    stopped(open_port({spawn_executable, Exe}, [exit_status, stderr_to_stdout, {args, Args}]))
+            catch error:_ -> ok
             end;
         undefined -> ok
     end,

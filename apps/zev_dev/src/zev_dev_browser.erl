@@ -58,7 +58,8 @@ inject(#{headers := Headers, body := Body} = Response, Method, Version, Options)
 %% not a tag, inside a comment, a quoted attribute value, or a script, style,
 %% textarea or title element; a script tag written there would break the page.
 %% This follows the HTML tokenizer only as far as that needs. It does not know
-%% the rarer text-only elements or `<!--` escapes inside a script.
+%% the rarer text-only elements or `<!--` escapes inside a script, and it takes
+%% `/>` on one of the four elements as the self-closing form wherever it occurs.
 closing_body(Html, From, Last) ->
     case binary:match(Html, ~"<", [{scope, {From, byte_size(Html) - From}}]) of
         nomatch -> Last;
@@ -75,8 +76,11 @@ closing_body(Html, From, Last) ->
                     Name = name(Tag, []),
                     case {tag_end(Tag, At + 1), lists:member(Name, ["script", "style", "textarea", "title"])} of
                         {nomatch, _} -> Last;
-                        {End, true} -> continue(Html, text_end(Html, Name, End), Last);
-                        {End, false} -> closing_body(Html, End, Last)
+                        %% Inline SVG and MathML close these elements with `/>`.
+                        %% Such a tag holds no text to skip.
+                        {End, true} when binary_part(Html, End - 2, 1) =/= ~"/" ->
+                            continue(Html, text_end(Html, Name, End), Last);
+                        {End, _} -> closing_body(Html, End, Last)
                     end;
                 %% `<!doctype html>`, and what the parser turns into a comment.
                 <<C, _/binary>> when C =:= $!; C =:= $?; C =:= $/ -> continue(Html, past(Html, ~">", At + 1), Last);

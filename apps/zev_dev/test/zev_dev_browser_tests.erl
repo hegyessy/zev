@@ -48,7 +48,9 @@ closing_body_cases() -> [
 <body><textarea></body></textarea><a title="</body>" data-mark='>'>x</a>|, ~B|</body></html>|},
     %% Tag names are not case sensitive, and a closing tag may hold white space.
     {~B|<HTML><HEAD><SCRIPT>var end = "</BODY>";</SCRIPT></HEAD><BODY>Page|, <<"</BODY\n></HTML>">>},
-    {~B|<html><body>one</body>two|, ~B|</body></html>|}].
+    {~B|<html><body>one</body>two|, ~B|</body></html>|},
+    %% Inline SVG closes these elements with `/>`: there is no text to skip.
+    {~B|<html><body><svg><style/><title/><script href="a.js"/></svg><p>Page</p>|, ~B|</body></html>|}].
 
 %% Without a closing tag of its own, a document is left alone, as a fragment is.
 no_closing_body_tag_test_() ->
