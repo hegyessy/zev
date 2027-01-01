@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- CORS policies can expose selected response headers and set a cache lifetime in seconds for successful preflights.
+
 - Configure URL-encoded form limits and repeatable field names through `zev_http:form/2`, the CSRF middleware or browser sessions. The defaults still reject duplicate fields.
 
 - Set `num_acceptors` and `request_timeout_ms` on a direct Cowboy listener.

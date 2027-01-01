@@ -131,3 +131,24 @@ invalid_config_test() ->
     [?assertError({invalid_option, cors, origins, expected_nonempty_origin_list}, zev_cors:middleware(#{origins => [Origin]})) ||
         Origin <- [<<"*">>, <<"null">>, <<"https://spa.test/">>, <<"https://spa.test\n">>]],
     ?assertError({invalid_option, cors, headers, expected_header_list}, zev_cors:middleware(#{origins => [<<"https://spa.test">>], headers => [<<"*">>]})).
+
+optional_headers_test() ->
+    Origin = ~"https://spa.test",
+    Policy = #{origins => [Origin], max_age => 0, expose_headers => [~"etag", ~"x-page"]},
+    Run = fun(M, Method, Headers) ->
+        #{headers := H} = M(ctx(Method, Headers), fun(_) -> zev_http:text(~"ok") end),
+        maps:with([~"access-control-max-age", ~"access-control-expose-headers"], H)
+    end,
+    M = zev_cors:middleware(Policy),
+    H = #{~"origin" => Origin},
+    Pre = H#{~"access-control-request-method" => ~"POST"},
+    ?assertEqual(#{~"access-control-max-age" => ~"0"}, Run(M, ~"OPTIONS", Pre)),
+    ?assertEqual(#{~"access-control-expose-headers" => ~"etag, x-page"}, Run(M, ~"GET", H)),
+    ?assertEqual(#{}, Run(M, ~"GET", #{~"origin" => ~"https://other.test"})),
+    ?assertEqual(#{}, Run(M, ~"OPTIONS", Pre#{~"access-control-request-method" => ~"DELETE"})),
+    ?assertEqual(#{}, Run(middleware(), ~"OPTIONS", Pre)),
+    ?assertEqual(#{}, Run(middleware(), ~"GET", H)),
+    lists:foreach(fun({Key, Value}) ->
+        ?assertError({invalid_option, cors, Key, _}, zev_cors:early_error_headers(Policy#{Key => Value})),
+        ?assertError({invalid_option, cors, Key, _}, zev_cors:middleware(Policy#{Key => Value}))
+    end, [{max_age, -1}, {max_age, 0.5}, {expose_headers, [~"*"]}, {expose_headers, [~"x\n"]}]).
