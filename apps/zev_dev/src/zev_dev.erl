@@ -13,7 +13,11 @@ A watched file that cannot be read for a moment (an editor replacing it, a
 half-saved `tailwind.config`) is reported and read again on the next poll; a build
 finishing at that moment is not applied but repeated once the files read again.
 Restart failure may leave the application stopped: inspect `status/1`/logs.
-Build settings/`.app.src` changes require a full development-server restart.
+Build settings changes require a full development-server restart: the project
+root's `rebar.config`, `rebar.config.script` and `rebar.lock`, the application
+folder's own `rebar.config` and `rebar.config.script` in an umbrella project, its
+`tailwind.config`, and `src/*.app.src`. A file with one of those names anywhere
+else is an ordinary watched file.
 Not a production deployment or hot-upgrade mechanism.
 """.
 -compile(warn_missing_doc).
@@ -363,7 +367,12 @@ snapshot(Root0, Source0, App) ->
             {error, Reason} -> error({watch_directory, Path, Reason})
         end
     end, Directories) ++ resource_files(App, Source),
-    Settings = [filename:join(Root, N) || N <- ["rebar.config", "rebar.config.script", "rebar.lock"]],
+    %% Build settings are these files and no others: a `rebar.lock` saved under
+    %% `priv/public` is a public file. In an umbrella project the application's
+    %% folder has a `rebar.config` of its own beside the project's.
+    Settings = [filename:join(Root, "rebar.lock"), Tailwind | [filename:join(Dir, N) ||
+        Dir <- [Root, Source], N <- ["rebar.config", "rebar.config.script"]]],
+    Src = filename:join(Source, "src"),
     Output = case HasTailwind of
         true ->
             {module, zev_tailwind} = code:ensure_loaded(zev_tailwind),
@@ -371,8 +380,8 @@ snapshot(Root0, Source0, App) ->
             filename:join(Source, Relative);
         false -> undefined
     end,
-    maps:from_list([{P, {kind(P), digest(P)}} ||
-        P <- lists:usort(Files ++ Settings ++ [Tailwind]), P =/= Output]).
+    maps:from_list([{P, {kind(P, Settings, Src), digest(P)}} ||
+        P <- lists:usort(Files ++ Settings), P =/= Output]).
 
 resource_files(App, Source) ->
     Default = [filename:join(Source, "priv/public")],
@@ -407,10 +416,9 @@ digest(Path) ->
         {ok, _} -> ignored;
         {error, Reason} -> error({watch_file, Path, Reason})
     end.
-kind(Path) ->
-    Name = filename:basename(Path),
-    case lists:member(Name, ["rebar.config", "rebar.config.script", "rebar.lock", "tailwind.config"])
-        orelse lists:suffix(".app.src", Name) of
+kind(Path, Settings, Src) ->
+    case lists:member(Path, Settings) orelse
+            (filename:dirname(Path) =:= Src andalso lists:suffix(".app.src", Path)) of
         true -> settings;
         false -> case filename:extension(Path) of
             ".erl" -> source;

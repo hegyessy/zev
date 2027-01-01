@@ -30,6 +30,45 @@ snapshot_test() ->
     after file:del_dir_r(Root)
     end.
 
+%% Build settings are the files the build reads, where it reads them. A file with
+%% one of their names elsewhere in the watched folders is an ordinary file.
+settings_locations_test() ->
+    Root = filename:join(os:getenv("TMPDIR", "/tmp"), "zev-watch-" ++ integer_to_list(erlang:unique_integer([positive]))),
+    App = filename:join(Root, "apps/example"),
+    Settings = [filename:join(Root, "rebar.config"), filename:join(Root, "rebar.lock"),
+        filename:join(App, "rebar.config"), filename:join(App, "src/example.app.src")],
+    Ordinary = [filename:join(App, Name) || Name <- ["priv/public/rebar.lock", "priv/rebar.config",
+        "priv/views/tailwind.config", "priv/templates/example.app.src", "src/nested/example.app.src",
+        "include/rebar.config.script"]],
+    try
+        [begin ok = filelib:ensure_dir(Path), ok = file:write_file(Path, ~"#{}.\n") end || Path <- Settings ++ Ordinary],
+        Snapshot = zev_dev:snapshot(Root, App),
+        [?assertMatch({Path, {settings, _}}, {Path, maps:get(Path, Snapshot)}) || Path <- Settings],
+        [?assertMatch({Path, {resource, _}}, {Path, maps:get(Path, Snapshot)}) || Path <- Ordinary],
+        %% Watched where they would be, so that adding one is noticed.
+        [?assertMatch({Path, {settings, missing}}, {Path, maps:get(Path, Snapshot)}) || Path <-
+            [filename:join(Root, "rebar.config.script"), filename:join(App, "tailwind.config")]],
+        %% Only the project root has a lock file.
+        ?assertNot(maps:is_key(filename:join(App, "rebar.lock"), Snapshot))
+    after file:del_dir_r(Root)
+    end.
+
+%% A public file that happens to be called `rebar.lock` is published like any
+%% other; a change to the project's own `rebar.config` still asks for a restart.
+settings_named_file_elsewhere_test_() ->
+    {timeout, 60, fun() -> watched_fixture(fun settings_named_file_elsewhere/2) end}.
+
+settings_named_file_elsewhere(Root, _) ->
+    {ok, _} = zev_dev:start(zev_dev_fixture, Root, #{browser_reload => false}),
+    Worker = whereis(zev_dev_fixture),
+    Version = zev_resources:version(zev_dev_fixture),
+    ok = file:write_file(filename:join(Root, "priv/public/rebar.lock"), ~"public"),
+    await_version(Version, 800),
+    ?assertMatch(#{result := ready}, zev_dev:status(zev_dev_fixture)),
+    ?assertEqual(Worker, whereis(zev_dev_fixture)),
+    ok = file:write_file(filename:join(Root, "rebar.config"), ~"{deps, []}.\n"),
+    await_status(restart_required, 800).
+
 resource_paths_preserve_state_test_() ->
     [{timeout, 10, fun() -> resource_paths_preserve_state(Format, Layout) end} ||
         {Format, Layout} <- [{list, flat}, {binary, flat}, {binary, nested}]].
