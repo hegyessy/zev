@@ -62,7 +62,7 @@ session_diagnostics_test() ->
         {Base#{store => {mnesia, #{table => test_tokens, key => ?SECRET}}}, {store, key}, expected_32_byte_key},
         {Base#{name => different_name, store => {mnesia, #{table => test_tokens, key => <<0:256>>}}}, name, expected_store_table_name}
     ] ++ [{Base#{Key => ?SECRET}, Key, expected_positive_integer} ||
-        Key <- [idle_timeout_ms, absolute_timeout_ms, max_sessions, cleanup_interval_ms]],
+        Key <- [idle_timeout_ms, absolute_timeout_ms, max_sessions, refresh_timeout_ms, cleanup_interval_ms]],
     lists:foreach(fun({Options, Key, Reason}) ->
         Expected = {invalid_option, supabase_sessions, Key, Reason},
         assert_safe_error(Expected, fun() -> zev_supabase_sessions:child_spec(Options) end),

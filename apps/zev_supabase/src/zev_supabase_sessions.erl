@@ -19,15 +19,26 @@ payloads and backups, not trusted host access. Key changes or older-backup resto
 require deliberately invalidating sessions with fresh tables; restored backups
 cannot safely recover later revocations.
 
+Rotate the storage key by draining traffic, stopping the authority, and
+installing a fresh table with a new independent key. Switch the table name
+and key together before restarting. Everyone signs in again. Keep the old
+table offline and retire its key and backups under your retention policy.
+There is no in-place key migration. Only durable mutations rewrite metadata
+after startup. Idle cleanup with no changes performs no writes.
+
 Durable refresh syncs a credential-free intent before contacting Supabase and
 verified replacement tokens before acknowledgement. Unfinished refresh requires
-sign-in after restart. Uncertain storage writes disable the authority until
-restart; never automatically replay them. Durability assumes storage honors sync.
+sign-in after restart. A deadline missed before writing fails
+only that request. Storage failures, including an uncertain write or failed log
+sync, disable the authority until restart. Never replay uncertain writes. Durability assumes storage honors sync.
 `revoke/2` acknowledges local revocation; `logout/2` also waits for remote results.
 
 Server-only PKCE credentials and flow/recovery handles disappear on restart. Recovery
 cannot authorize data access. Password reset invalidates local logins before
-the provider update and conservatively cancels pending login/confirmation jobs.
+the provider update. Overlapping login and confirmation results are refused
+only for the account being reset, after the provider identifies it. A fresh
+sign-in can be attempted after the reset finishes. If the local revocation
+cannot be saved in time, the update is not sent. Request a new recovery link.
 """.
 -compile(warn_missing_doc).
 -behaviour(gen_server).
@@ -55,7 +66,11 @@ Starts a linked authority with the `gen_server:start_link` result.
 Required: `client`, normally a publishable `zev_supabase` client. Optional `name`: local atom or
 `{via, Module, Name}`; omitted for unnamed memory processes. Positive integers:
 `idle_timeout_ms` (1800000), `absolute_timeout_ms` (28800000), `max_sessions`
-(10000), `cleanup_interval_ms` (1000). `store` defaults to `memory`.
+(10000), `cleanup_interval_ms` (1000), `refresh_timeout_ms` (15000).
+The default `max_sessions_per_user` is 32 or half the global limit, whichever
+is smaller (minimum one). A full account keeps its existing logins and refuses
+new ones. Pending account flows can use at most half the global limit, rounded
+up. Continue to rate limit authentication at the edge. `store` defaults to `memory`.
 
 Durable store: `{mnesia, #{table => Table, key => Key}}`. `Table` is a trusted
 atom excluding `undefined`/`schema` and becomes the local process name. `Key`:
@@ -109,7 +124,8 @@ Returns `{ok, UserUUID, AccessToken}` for a live handle; never log the token.
 
 Touches idle expiry without extending absolute expiry. Reuses tokens with more
 than 30 seconds left; otherwise concurrent callers share one refresh (at most
-100 waiters). Verifies replacement credentials against the same user before
+100 waiters). Each caller keeps its own deadline. The provider job has a
+separate timeout from the moment refresh starts. Verifies replacement credentials against the same user before
 commit; failed refresh removes the login.
 
 Absent/expired handles return `{error, unauthorized}`; service/capacity/storage
@@ -178,9 +194,10 @@ confirm(Authority, Flow, Code) -> request(Authority, {confirm, Flow, Code}).
 Consumes restricted recovery authorization to update the provider password.
 
 Returns `ok` or `{error, rejected | unauthorized | unavailable}`. Invalidates
-that user's local logins before updating; conservatively cancels pending
-login/confirmation work. Definite password rejection restores a still-live
-recovery handle for retry; other outcomes consume it. Creates no login: clear
+that user's local logins before updating. A definite rejection permits a
+retry within the original lifetime, up to three attempts per handle. The
+third rejection returns `unauthorized` and requires a new recovery link.
+Other outcomes consume the handle. Creates no login: clear
 the browser session and require fresh sign-in after success.
 """.
 reset_password(Authority, Handle, Password) -> request(Authority, {reset_password, Handle, Password}).
@@ -191,8 +208,8 @@ request(Authority, Operation) ->
     catch exit:_ -> {error, unavailable} end.
 config(Options) when is_map(Options) ->
     Defaults = #{idle_timeout_ms => 1800000, absolute_timeout_ms => 28800000,
-        max_sessions => 10000, cleanup_interval_ms => 1000},
-    Allowed = [name, client, store | maps:keys(Defaults)],
+        max_sessions => 10000, cleanup_interval_ms => 1000, refresh_timeout_ms => ?REQUEST_MS},
+    Allowed = [name, client, store, max_sessions_per_user | maps:keys(Defaults)],
     require(map_size(maps:without(Allowed, Options)) =:= 0, options, unknown_keys),
     _ = required(Options, client, client),
     case maps:find(name, Options) of
@@ -201,11 +218,18 @@ config(Options) when is_map(Options) ->
         {ok, {via, M, _}} when is_atom(M) -> ok;
         _ -> invalid(name, expected_local_or_via_name)
     end,
-    Config = maps:merge(Defaults, Options),
+    Merged = maps:merge(Defaults, Options),
     maps:foreach(fun(K, _) ->
-        V = maps:get(K, Config),
+        V = maps:get(K, Merged),
         require(is_integer(V) andalso V > 0, K, expected_positive_integer)
     end, Defaults),
+    require(maps:get(refresh_timeout_ms, Merged) =< ?REQUEST_MS,
+        refresh_timeout_ms, exceeds_request_timeout),
+    Max = maps:get(max_sessions, Merged),
+    PerUser = maps:get(max_sessions_per_user, Merged, max(1, min(32, Max div 2))),
+    require(is_integer(PerUser) andalso PerUser > 0 andalso PerUser =< Max,
+        max_sessions_per_user, expected_within_capacity),
+    Config = Merged#{max_sessions_per_user => PerUser},
     case maps:get(store, Config, memory) of
         memory -> Config#{store => memory};
         {mnesia, Store} -> durable_config(Store, Config);
@@ -251,15 +275,20 @@ new_handle() -> binary:encode_hex(crypto:strong_rand_bytes(32)).
 init(Config) ->
     process_flag(sensitive, true),
     process_flag(trap_exit, true),
-    try initialize(Config)
-    catch _:_ -> {stop, {supabase_sessions_not_ready, corrupt_record}} end.
+    Result = try initialize(Config)
+        catch _:_ -> {stop, {supabase_sessions_not_ready, corrupt_record}} end,
+    case Result of
+        {stop, _} -> logger:error(#{event => supabase_sessions_start_failed});
+        _ -> ok
+    end,
+    Result.
 initialize(Config) ->
     case restore(Config) of
         {ok, HighWater, Rows} ->
             {Wall, Mono} = zev_supabase_sessions_clock:sample(),
             case zev_supabase_sessions_clock:start(Wall, Mono, HighWater) of
                 {ok, Clock} ->
-                    State = Config#{rows => #{}, expiry => gb_trees:empty(), jobs => #{}, monitors => #{},
+                    State = Config#{rows => #{}, user_counts => #{}, expiry => gb_trees:empty(), jobs => #{}, monitors => #{},
                         flows => #{}, recoveries => #{}, dirty => #{}, clock => Clock, now => Wall,
                         unavailable => false},
                     Loaded = maps:fold(fun restore_row/3, State, Rows),
@@ -314,12 +343,12 @@ handle_call({request, Deadline, Operation}, From, #{unavailable := false} = Stat
     case mono_ms() < Deadline of
         true ->
             Clean = cleanup(advance(State), 128),
-            case persist(Clean, Deadline) of
+            case flush_changes(Clean, Deadline) of
                 {ok, Ready} ->
                     Normalized = normalize(Operation),
                     Now = maps:get(now, Ready),
                     Transition = operate(Normalized, From, Deadline, Now, Ready),
-                    finish_operation(Transition, Deadline, Normalized);
+                    finish_operation(Transition, Deadline, Normalized, Ready);
                 {error, Failed} -> {reply, {error, unavailable}, Failed}
             end;
         false -> {reply, {error, unavailable}, State}
@@ -329,18 +358,22 @@ normalize({revoke, Handle}) -> {revoke, handle_key(Handle), Handle};
 normalize({Kind, Handle}) when Kind =:= access; Kind =:= context; Kind =:= logout ->
     {Kind, handle_key(Handle)};
 normalize(Operation) -> Operation.
-finish_operation({reply, Result, State}, Deadline, Operation) ->
-    case persist(State, Deadline) of
+finish_operation({reply, Result, State}, Deadline, Operation, Before) ->
+    %% An expired touch must not extend the session in memory. Keep removals
+    %% (including cancelled jobs) pending for the next successful sync.
+    OnExpiry = case {Operation, Result} of
+        {{access, _}, {ok, _, _}} -> Before;
+        {{context, _}, {ok, _}} -> Before;
+        _ -> State
+    end,
+    case flush_changes(State, Deadline, fun() -> OnExpiry end) of
         {ok, Next} ->
             {Checked, Final} = check_authorized_reply(Operation, Result, Next, Deadline),
             {reply, Checked, Final};
         {error, Next} -> {reply, {error, unavailable}, Next}
     end;
-finish_operation({noreply, State}, Deadline, _) ->
-    case persist(State, Deadline) of
-        {ok, Next} -> {noreply, Next};
-        {error, Next} -> {noreply, Next}
-    end.
+%% Jobs commit any required intent before starting the provider call.
+finish_operation({noreply, State}, _, _, _) -> {noreply, State}.
 check_authorized_reply({Kind, Key}, {ok, _} = Result, State, Deadline)
         when Kind =:= context -> check_live_reply(Key, Result, State, Deadline);
 check_authorized_reply({access, Key}, {ok, _, _} = Result, State, Deadline) ->
@@ -372,6 +405,17 @@ handle_info({complete, Ref, Result}, State) ->
                 false -> {noreply, fail_job(Ref, State)}
             end
     end;
+handle_info({timeout, Timer, {waiter, Ref}}, #{jobs := Jobs} = State) ->
+    case maps:find(Ref, Jobs) of
+        error -> {noreply, State};
+        {ok, #{waiters := Waiters} = Job} ->
+            case lists:keytake(Timer, 3, Waiters) of
+                {value, {From, _, Timer}, Rest} ->
+                    reply_to(From, {error, unavailable}),
+                    {noreply, State#{jobs => Jobs#{Ref => Job#{waiters => Rest}}}};
+                false -> {noreply, State}
+            end
+    end;
 handle_info({deadline, Ref}, State) -> {noreply, fail_job(Ref, State)};
 handle_info({'DOWN', Monitor, process, _, _}, State) ->
     case maps:find(Monitor, maps:get(monitors, State)) of
@@ -380,7 +424,7 @@ handle_info({'DOWN', Monitor, process, _, _}, State) ->
     end;
 handle_info(cleanup, #{unavailable := false} = State) ->
     Clean = cleanup(advance(State), 128),
-    {_, Next} = persist(Clean, mono_ms() + ?REQUEST_MS),
+    {_, Next} = flush_changes(Clean, mono_ms() + ?REQUEST_MS),
     schedule(Next),
     {noreply, Next};
 handle_info(_, State) -> {noreply, State}.
@@ -393,7 +437,7 @@ format_status(Status) -> maps:map(fun(_, _) -> redacted end, Status).
 schedule(#{cleanup_interval_ms := Interval}) -> erlang:send_after(Interval, self(), cleanup).
 
 operate({establish, Email, Password}, From, Deadline, _, State) ->
-    case capacity(State) andalso not resetting(State) of
+    case capacity(State) of
         false -> {reply, {error, unavailable}, State};
         true ->
             Client = maps:get(client, State),
@@ -438,9 +482,8 @@ operate({sign_up, Email, Password, Redirect}, From, Deadline, Now, State) ->
 operate({recover, Email, Redirect}, From, Deadline, Now, State) ->
     begin_flow(recovery, {Email, Redirect}, From, Deadline, Now, State);
 operate({confirm, Flow, Code}, From, Deadline, Now, #{flows := Flows} = State) ->
-    case {resetting(State), maps:take(Flow, Flows)} of
-        {true, _} -> {reply, {error, unavailable}, State};
-        {false, {#{deadline := Expiry, verifier := Verifier, kind := Kind}, Rest}} when Now < Expiry ->
+    case maps:take(Flow, Flows) of
+        {#{deadline := Expiry, verifier := Verifier, kind := Kind}, Rest} when Now < Expiry ->
             %% Consume before exchange, even when network outcome is uncertain.
             Client = maps:get(client, State),
             Work = fun() -> verified(Client, zev_supabase_auth:exchange_code(Client, Code, Verifier)) end,
@@ -451,31 +494,35 @@ operate({confirm, Flow, Code}, From, Deadline, Now, #{flows := Flows} = State) -
         _ -> {reply, {error, unauthorized}, State#{flows => maps:remove(Flow, Flows)}}
     end;
 operate({reset_password, Handle, Password}, From, Deadline, Now, #{recoveries := Recoveries} = State) ->
-    case {resetting(State), maps:take(Handle, Recoveries)} of
-        {true, _} -> {reply, {error, unavailable}, State};
-        {false, {#{deadline := Expiry, user := User, tokens := Tokens} = Recovery, Rest}} when Now < Expiry ->
-            %% Retire local logins before sending a possibly successful password update.
-            Consumed = State#{recoveries => Rest},
-            Revoked = invalidate_user(User, Consumed),
-            case persist(Revoked, Deadline) of
-                {error, Failed} -> {reply, {error, unavailable}, Failed};
-                {ok, Durable} ->
-                    Client = maps:get(client, Durable),
-                    Work = fun() -> reset_remote(Client, Tokens, User, Password) end,
-                    {Ref, Started} = start_job(reset, undefined, From, Deadline, Work, Durable),
-                    Pending = annotate_job(Ref, #{recovery_handle => Handle, recovery => Recovery}, Started),
-                    {noreply, Pending}
+    case maps:take(Handle, Recoveries) of
+        {#{deadline := Expiry, user := User} = Recovery, Rest} when Now < Expiry ->
+            case is_map_key(string:lowercase(User), resetting(State)) of
+                true -> {reply, {error, unavailable}, State};
+                false -> begin_reset(Handle, Recovery, Password, From, Deadline, State#{recoveries => Rest})
             end;
         _ -> {reply, {error, unauthorized}, State#{recoveries => maps:remove(Handle, Recoveries)}}
     end;
 operate(_, _, _, _, State) -> {reply, {error, unauthorized}, State}.
+
+begin_reset(Handle, #{user := User, tokens := Tokens} = Recovery, Password, From, Deadline, State) ->
+    %% Retire local logins before sending a possibly successful password update.
+    Revoked = invalidate_user(User, State),
+    case persist(Revoked, Deadline) of
+        {error, Failed} -> {reply, {error, unavailable}, Failed};
+        {ok, Durable} ->
+            Client = maps:get(client, Durable),
+            Work = fun() -> reset_remote(Client, Tokens, User, Password) end,
+            {Ref, Started} = start_job(reset, undefined, From, Deadline, Work, Durable),
+            Pending = annotate_job(Ref, #{recovery_handle => Handle, recovery => Recovery}, Started),
+            {noreply, Pending}
+    end.
 
 join_refresh(Ref, From, Deadline, #{jobs := Jobs} = State) ->
     Job = maps:get(Ref, Jobs),
     Waiters = maps:get(waiters, Job),
     case length(Waiters) < 100 of
         true ->
-            Waiting = Job#{waiters => [{From, Deadline} | Waiters]},
+            Waiting = Job#{waiters => [waiter(Ref, From, Deadline, maps:get(deadline, Job)) | Waiters]},
             {noreply, State#{jobs => Jobs#{Ref => Waiting}}};
         false -> {reply, {error, unavailable}, State}
     end.
@@ -484,7 +531,7 @@ begin_refresh(Key, #{tokens := Tokens} = Row, From, Deadline, State) ->
     %% The persisted intent has no tokens; sync it before remote token consumption.
     IntentRow = Row#{status => refreshing},
     Intent = insert(Key, IntentRow, State),
-    case persist(Intent, Deadline) of
+    case persist(Intent, Deadline, fun() -> State end) of
         {error, Failed} -> {reply, {error, unavailable}, Failed};
         {ok, Durable} ->
             Client = maps:get(client, Durable),
@@ -492,8 +539,9 @@ begin_refresh(Key, #{tokens := Tokens} = Row, From, Deadline, State) ->
                 verified(Client, zev_supabase_auth:refresh(Client, maps:get(~"refresh_token", Tokens)))
             end,
             {Ref, Started} = start_job(refresh, Key, From, Deadline, Work, Durable),
-            Pending = insert(Key, IntentRow#{pending => Ref}, Started),
-            {noreply, Pending}
+            %% The job reference is local and does not change the durable intent.
+            Rows = maps:get(rows, Started),
+            {noreply, Started#{rows => Rows#{Key => IntentRow#{pending => Ref}}}}
     end.
 
 begin_logout(Kind, Tokens, User, From, Deadline, State) ->
@@ -538,7 +586,7 @@ revoke_auxiliary(Handle, Deadline, #{flows := Flows, recoveries := Recoveries} =
     end.
 
 begin_flow(Kind, Args, From, Deadline, Now, State) ->
-    case capacity(State) of
+    case capacity(State) andalso flow_capacity(State) of
         false -> {reply, {error, unavailable}, State};
         true ->
             Client = maps:get(client, State),
@@ -562,9 +610,23 @@ annotate_job(Ref, Extra, #{jobs := Jobs} = State) ->
     Job = maps:merge(maps:get(Ref, Jobs), Extra),
     State#{jobs => Jobs#{Ref => Job}}.
 resetting(#{jobs := Jobs}) ->
-    lists:any(fun(#{kind := Kind}) -> Kind =:= reset end, maps:values(Jobs)).
+    #{string:lowercase(User) => true ||
+        #{kind := reset, recovery := #{user := User}} <- maps:values(Jobs)}.
 capacity(#{rows := Rows, jobs := Jobs, flows := Flows, recoveries := Recoveries, max_sessions := Max}) ->
     map_size(Rows) + map_size(Jobs) + map_size(Flows) + map_size(Recoveries) < Max.
+flow_capacity(#{jobs := Jobs, flows := Flows, recoveries := Recoveries, max_sessions := Max}) ->
+    Pending = maps:fold(fun
+        (_, #{kind := Kind}, Acc) when Kind =:= begin_flow; Kind =:= reset -> Acc + 1;
+        (_, #{kind := {confirm, _}}, Acc) -> Acc + 1;
+        (_, _, Acc) -> Acc
+    end, 0, Jobs),
+    Pending + map_size(Flows) + map_size(Recoveries) < (Max + 1) div 2.
+
+%% Only the provider can identify the account. Serialize admission here
+%% after verification, including sign-ups, without evicting older sessions.
+account_capacity(User, #{user_counts := Counts, max_sessions_per_user := Max}) ->
+    maps:get(string:lowercase(User), Counts, 0) < Max.
+
 verified(Client, {ok, Tokens}) ->
     case valid_tokens(Tokens) of
         true ->
@@ -602,8 +664,19 @@ reset_remote(Client, Tokens, User, Password) ->
         _ -> {error, unavailable}
     end.
 
-start_job(Kind, Handle, From, Deadline, Work, State) ->
+waiter(Ref, From, Deadline, JobDeadline) ->
+    Timer = case Deadline < JobDeadline of
+        true -> erlang:start_timer(max(0, Deadline - mono_ms()), self(), {waiter, Ref});
+        false -> undefined
+    end,
+    {From, Deadline, Timer}.
+
+start_job(Kind, Handle, From, CallerDeadline, Work, State) ->
     Ref = make_ref(),
+    Deadline = case Kind of
+        refresh -> mono_ms() + maps:get(refresh_timeout_ms, State);
+        _ -> CallerDeadline
+    end,
     Parent = self(),
     {Pid, Monitor} = spawn_opt(fun() ->
         process_flag(sensitive, true),
@@ -611,11 +684,17 @@ start_job(Kind, Handle, From, Deadline, Work, State) ->
         Parent ! {complete, Ref, Result}
     end, [link, monitor]),
     Timer = erlang:send_after(max(0, Deadline - mono_ms()), self(), {deadline, Ref}),
-    Waiters = case From of none -> []; _ -> [{From, Deadline}] end,
+    Waiters = case From of none -> []; _ -> [waiter(Ref, From, CallerDeadline, Deadline)] end,
     Job = #{kind => Kind, handle => Handle, pid => Pid, monitor => Monitor,
         timer => Timer, deadline => Deadline, waiters => Waiters},
     #{jobs := Jobs, monitors := Monitors} = State,
-    {Ref, State#{jobs => Jobs#{Ref => Job}, monitors => Monitors#{Monitor => Ref}}}.
+    %% Keep the overlap on the job even if the reset finishes first.
+    Pending = case Kind of
+        establish -> Job#{blocked => resetting(State)};
+        {confirm, _} -> Job#{blocked => resetting(State)};
+        _ -> Job
+    end,
+    {Ref, State#{jobs => Jobs#{Ref => Pending}, monitors => Monitors#{Monitor => Ref}}}.
 finish_job(Ref, #{jobs := Jobs, monitors := Monitors} = State) ->
     {#{pid := Pid, monitor := Monitor, timer := Timer}, Rest} = maps:take(Ref, Jobs),
     erlang:cancel_timer(Timer),
@@ -631,6 +710,13 @@ fail_job(Ref, State) ->
             Current = advance(Finished),
             complete(Job, {error, unavailable}, Current)
     end.
+complete(#{blocked := Blocked} = Job, {ok, _, User} = Result, State) ->
+    case is_map_key(string:lowercase(User), Blocked) of
+        true ->
+            reply(Job, {error, unavailable}),
+            State;
+        false -> complete(maps:remove(blocked, Job), Result, State)
+    end;
 complete(#{kind := establish} = Job, {ok, Tokens, User}, State) ->
     establish_result(Job, Tokens, User, State, normal);
 complete(#{kind := {confirm, signup}, flow_deadline := Expiry} = Job, {ok, Tokens, User}, State) ->
@@ -671,14 +757,17 @@ complete(#{kind := refresh, handle := Key} = Job, {ok, Tokens, User}, State) ->
             commit_reply(Job, {error, unauthorized}, Removed)
     end;
 complete(#{kind := refresh, handle := Key} = Job, Error, State) ->
+    logger:warning(#{event => supabase_sessions_refresh_failed}),
     Removed = remove(Key, State),
     commit_reply(Job, safe_error(Error), Removed);
 complete(#{kind := reset, recovery_handle := Handle, recovery := Recovery} = Job, {rejected, Fresh}, State) ->
     %% Only a definite rejection can restore recovery, with its original expiry.
-    case not maps:get(revoked, Job, false) andalso maps:get(now, State) < maps:get(deadline, Recovery) of
+    Attempts = maps:get(attempts, Recovery, 0) + 1,
+    case Attempts < 3 andalso not maps:get(revoked, Job, false)
+            andalso maps:get(now, State) < maps:get(deadline, Recovery) of
         true ->
             reply(Job, {error, rejected}),
-            State#{recoveries => (maps:get(recoveries, State))#{Handle => Recovery#{tokens => Fresh}}};
+            State#{recoveries => (maps:get(recoveries, State))#{Handle => Recovery#{tokens => Fresh, attempts => Attempts}}};
         false ->
             reply(Job, {error, unauthorized}),
             State
@@ -696,6 +785,12 @@ complete(Job, Error, State) ->
     State.
 
 establish_result(Job, Tokens, User, State, Kind) ->
+    case account_capacity(User, State) of
+        true -> install_login(Job, Tokens, User, State, Kind);
+        false -> reply(Job, {error, unavailable}), State
+    end.
+
+install_login(Job, Tokens, User, State, Kind) ->
     Now = maps:get(now, State),
     Handle = new_handle(),
     Row = #{tokens => Tokens, user => User, born => Now, status => ready,
@@ -703,11 +798,21 @@ establish_result(Job, Tokens, User, State, Kind) ->
         deadline => Now + min(maps:get(idle_timeout_ms, State), maps:get(absolute_timeout_ms, State))},
     Result = case Kind of normal -> {ok, Handle, User}; signup -> {ok, signup, Handle, User} end,
     Inserted = insert(handle_key(Handle), Row, State),
-    commit_reply(Job, Result, Inserted).
+    commit_reply(Job, Result, Inserted, State).
 commit_reply(Job, Result, State) ->
+    commit_reply(Job, Result, State, State).
+commit_reply(Job, Result, State, Before) ->
     %% A successful credential reply must follow its durable commit and expiry check.
     Deadline = maps:get(deadline, Job),
-    case persist(State, Deadline) of
+    %% A refresh may already have consumed the old tokens. Discard both
+    %% generations if the replacement cannot be committed in time.
+    OnExpiry = fun() ->
+        case Job of
+            #{kind := refresh, handle := Key} -> remove(Key, State);
+            _ -> Before
+        end
+    end,
+    case persist(State, Deadline, OnExpiry) of
         {ok, Durable} ->
             {Checked, Final} = check_job_reply(Job, Result, Durable, Deadline),
             reply(Job, Checked),
@@ -727,7 +832,8 @@ safe_error({error, unauthorized}) -> {error, unauthorized};
 safe_error(_) -> {error, unavailable}.
 reply(#{waiters := Waiters}, Result) ->
     Now = mono_ms(),
-    lists:foreach(fun({From, Deadline}) ->
+    lists:foreach(fun({From, Deadline, Timer}) ->
+        case Timer of undefined -> ok; _ -> erlang:cancel_timer(Timer) end,
         Reply = case Now < Deadline of true -> Result; false -> {error, unavailable} end,
         reply_to(From, Reply)
     end, Waiters).
@@ -746,18 +852,25 @@ live(Key, Now, #{rows := Rows} = State) ->
 touch(Key, #{absolute_deadline := Absolute} = Row, Now, State) ->
     Deadline = min(Now + maps:get(idle_timeout_ms, State), Absolute),
     insert(Key, Row#{deadline => Deadline}, State).
-insert(Key, #{deadline := Deadline} = Row, State) ->
-    #{rows := Rows, expiry := Tree, dirty := Dirty} = erase_row(Key, State),
-    State#{rows => Rows#{Key => Row},
+insert(Key, #{deadline := Deadline, user := User} = Row, State) ->
+    #{rows := Rows, expiry := Tree, dirty := Dirty, user_counts := Counts} = erase_row(Key, State),
+    Subject = string:lowercase(User),
+    State#{user_counts => Counts#{Subject => maps:get(Subject, Counts, 0) + 1},
+        rows => Rows#{Key => Row},
         expiry => gb_trees:insert({Deadline, Key}, true, Tree),
         dirty => Dirty#{Key => stored_row(Row)}}.
 stored_row(#{status := refreshing} = Row) -> maps:without([tokens, pending], Row);
 stored_row(Row) -> maps:remove(pending, Row).
-erase_row(Key, #{rows := Rows, expiry := Tree} = State) ->
+erase_row(Key, #{rows := Rows, expiry := Tree, user_counts := Counts} = State) ->
     case maps:take(Key, Rows) of
         error -> State;
-        {#{deadline := Deadline}, Rest} ->
-            State#{rows => Rest, expiry => gb_trees:delete({Deadline, Key}, Tree)}
+        {#{deadline := Deadline, user := User}, Rest} ->
+            Subject = string:lowercase(User),
+            Updated = case maps:get(Subject, Counts) of
+                1 -> maps:remove(Subject, Counts);
+                Count -> Counts#{Subject => Count - 1}
+            end,
+            State#{rows => Rest, user_counts => Updated, expiry => gb_trees:delete({Deadline, Key}, Tree)}
     end.
 remove(Key, State) ->
     Removed = case maps:find(Key, maps:get(rows, State)) of
@@ -774,25 +887,20 @@ remove(Key, State) ->
     Dirty = maps:get(dirty, Removed),
     Removed#{dirty => Dirty#{Key => deleted}}.
 invalidate_user(User, State) ->
+    Subject = string:lowercase(User),
     Revoked = maps:fold(fun(Key, Row, Acc) ->
-        case maps:get(user, Row) of
-            User -> remove(Key, Acc);
+        case string:lowercase(maps:get(user, Row)) of
+            Subject -> remove(Key, Acc);
             _ -> Acc
         end
     end, State, maps:get(rows, State)),
-    %% Pending establishments have not checked identity yet. Conservatively
-    %% cancel them, rather than allowing a pre-reset sign-in to arrive afterward.
-    maps:fold(fun(Ref, Job, Acc) ->
-        case maps:get(kind, Job) of
-            establish ->
-                reply(Job, {error, unavailable}),
-                finish_job(Ref, Acc);
-            {confirm, _} ->
-                reply(Job, {error, unavailable}),
-                finish_job(Ref, Acc);
-            _ -> Acc
-        end
-    end, Revoked, maps:get(jobs, Revoked)).
+    %% Identity is unknown until the provider replies. Remember this account
+    %% on older sign-ins and confirmations without interrupting other users.
+    Jobs = maps:map(fun
+        (_, #{blocked := Blocked} = Job) -> Job#{blocked => Blocked#{Subject => true}};
+        (_, Job) -> Job
+    end, maps:get(jobs, Revoked)),
+    Revoked#{jobs => Jobs}.
 cleanup(State, 0) -> cleanup_flows(State);
 cleanup(#{expiry := Tree, now := Now} = State, Budget) ->
     case gb_trees:is_empty(Tree) of
@@ -812,16 +920,26 @@ advance(#{clock := Clock} = State) ->
     {Wall, Mono} = zev_supabase_sessions_clock:sample(),
     {Now, NextClock} = zev_supabase_sessions_clock:advance(Clock, Wall, Mono),
     State#{clock => NextClock, now => Now}.
-persist(#{unavailable := true} = State, _) -> {error, State};
-persist(#{store := memory} = State, _) -> {ok, State#{dirty => #{}}};
-persist(#{store := {mnesia, Store}, dirty := Dirty, clock := Clock} = State, Deadline) ->
+%% Preserve the sync barrier for writes, startup and refresh intents.
+%% A clean preflight or timer tick has no state to acknowledge.
+flush_changes(State, Deadline) -> flush_changes(State, Deadline, fun() -> State end).
+flush_changes(#{unavailable := false, dirty := Dirty} = State, _, _) when map_size(Dirty) =:= 0 ->
+    {ok, State};
+flush_changes(State, Deadline, OnExpiry) -> persist(State, Deadline, OnExpiry).
+
+persist(State, Deadline) -> persist(State, Deadline, fun() -> State end).
+persist(#{unavailable := true} = State, _, _) -> {error, State};
+persist(#{store := memory} = State, _, _) -> {ok, State#{dirty => #{}}};
+persist(#{store := {mnesia, Store}, dirty := Dirty, clock := Clock} = State, Deadline, OnExpiry) ->
     case zev_supabase_sessions_mnesia:commit(Store, Dirty, Clock, Deadline) of
         {ok, NextClock} -> {ok, advance(State#{dirty => #{}, clock => NextClock})};
+        {error, expired} -> {error, OnExpiry()};
         {error, unavailable} -> {error, poison(State)}
     end.
 poison(#{jobs := Jobs} = State) ->
     %% Commit may have succeeded before its acknowledgement failed. Keep the
     %% authority unavailable until restart; neither old tokens nor jobs may retry.
+    logger:error(#{event => supabase_sessions_disabled, reason => storage_unavailable}),
     Stopped = maps:fold(fun(Ref, Job, Acc) ->
         reply(Job, {error, unavailable}),
         finish_job(Ref, Acc)

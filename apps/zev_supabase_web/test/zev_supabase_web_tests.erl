@@ -133,6 +133,17 @@ end).
 
 provider_outage_and_logout_test() -> with_store(fun(Store) ->
     Connection = provider(),
+    Anonymous = run(Store, Connection, <<>>, [],
+        fun(Ctx) -> zev_supabase_web:sign_out(Ctx, zev_http:redirect(~"/login")) end),
+    ?assertEqual(303, maps:get(status, Anonymous)),
+    lists:foreach(fun(Key) ->
+        Pending = run(Store, Connection, <<>>, [], fun(_) ->
+            zev_session:renew(#{Key => ~"pending"}, zev_http:text(~"ok")) end),
+        Failed = run(Store, Connection, cookie(Pending), [],
+            fun(Ctx) -> zev_supabase_web:sign_out(Ctx, zev_http:redirect(~"/login")) end),
+        ?assertEqual(503, maps:get(status, Failed)),
+        ?assertMatch(#{~"__Host-zev_web_test" := {<<>>, #{max_age := 0}}}, maps:get(cookies, Failed))
+    end, [supabase_recovery, supabase_flow]),
     Missing = run(Store, Connection, <<>>, [zev_supabase_web:require()], fun no_handler/1),
     ?assertEqual(303, maps:get(status, Missing)),
     ?assertEqual({error, unavailable}, zev_supabase_web:sign_in(~"ada", ~"password", private(Connection))),
@@ -145,7 +156,9 @@ provider_outage_and_logout_test() -> with_store(fun(Store) ->
     Logout = run(Store, Connection, Cookie, [],
         fun(Ctx) -> zev_supabase_web:sign_out(Ctx, zev_http:redirect(~"/login")) end),
     ?assertEqual(503, maps:get(status, Logout)),
-    ?assertNot(maps:is_key(cookies, Logout))
+    ?assertMatch(#{~"__Host-zev_web_test" := {<<>>, #{max_age := 0}}}, maps:get(cookies, Logout)),
+    ?assertEqual(303, maps:get(status, run(Store, Connection, Cookie,
+        [zev_supabase_web:require()], fun no_handler/1)))
 end).
 
 provider_tls_bridge_test() ->
@@ -178,6 +191,32 @@ provider_tls_bridge_test() ->
                 [zev_supabase_web:require()], fun no_handler/1)))
         end)
         after gen_server:stop(Authority) end
+    end).
+
+bearer_budget_test() ->
+    Parent = self(),
+    Handler = fun(Request) ->
+        Parent ! {checking, self()},
+        receive release -> provider_request(Request) after 2000 -> error(no_release) end
+    end,
+    zev_supabase_web_test_tls:with_server(Handler, fun(Client) ->
+        Base = #{client => Client, authority => web_test_authority},
+        ?assertError({invalid_option, supabase_web, max_bearer_checks, expected_positive_integer},
+            zev_supabase_web:new(Base#{max_bearer_checks => 0})),
+        Connection = zev_supabase_web:new(Base#{max_bearer_checks => 1}),
+        Check = fun() ->
+            Pipeline = zev_http:pipeline([zev_supabase_web:middleware(Connection),
+                zev_supabase_web:require(#{auth => bearer})], fun(_) -> zev_http:text(~"ok") end),
+            Pipeline(ctx(#{~"authorization" => ~"Bearer synthetic.private.jwt"}))
+        end,
+        First = spawn(fun() -> Parent ! {checked, Check()} end),
+        Worker = receive {checking, W} -> W after 1000 -> error(missing_check) end,
+        ?assertMatch(#{status := 503, headers := #{~"cache-control" := ~"no-store"}}, Check()),
+        Worker ! release,
+        receive {checked, Answer} -> ?assertMatch(#{status := 200}, Answer) after 1500 -> error({missing, First}) end,
+        spawn(fun() -> Parent ! {again, Check()} end),
+        receive {checking, W2} -> W2 ! release after 1000 -> error(slot_not_released) end,
+        receive {again, Retry} -> ?assertMatch(#{status := 200}, Retry) after 1500 -> error(missing_retry) end
     end).
 
 bearer_tls_bridge_test() ->

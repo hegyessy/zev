@@ -374,6 +374,31 @@ queries(S) ->
             #{where => #{available => 1}}, #{include => [invalid]}, #{order_by => [{title, bad}]},
             #{order_by => [{title, asc}, {title, desc}]}, #{limit => 0}, #{wher => []}]].
 
+predicate_budget_test() ->
+    with_store(fun(M) -> zev_store:open(":memory:", M) end, fun(S) ->
+        Full = lists:duplicate(128, {id, ne, null}),
+        Query = #{where => Full},
+        ?assertEqual({ok, []}, zev_store:all(S, library_book, Query)),
+        ?assertEqual({error, invalid_query}, zev_store:all(S, library_book,
+            #{where => [{id, ne, 1} | Full]})),
+        ?assertEqual({error, invalid_query}, zev_store:all(S, library_book,
+            Query#{search => #{fields => [title], text => ~"test"}})),
+        ?assertEqual({error, invalid_query}, zev_store:all(S, library_member,
+            #{where => [{loans, any, Full}]})),
+        ?assertEqual({error, invalid_query}, zev_store:page(S, library_book, Query#{limit => 1})),
+        ?assertMatch({ok, _}, zev_store:page(S, library_book, #{where => tl(Full), limit => 1})),
+        Sorted = #{limit => 1, order_by => [{title, asc}]},
+        OverBudget = lists:nthtail(3, Full),
+        ?assertEqual({error, invalid_query}, zev_store:page(S, library_book, Sorted#{where => OverBudget})),
+        ?assertMatch({ok, _}, zev_store:page(S, library_book, Sorted#{where => tl(OverBudget)})),
+        Scoped = zev_store:scope(S, #{library_book => #{available => true}}),
+        ?assertEqual({error, invalid_query}, zev_store:all(Scoped, library_book, Query)),
+        ?assertEqual({ok, []}, zev_store:all(Scoped, library_book, #{where => tl(Full)})),
+        ?assertEqual({error, invalid_query}, zev_store:summarize(S, library_book,
+            #{where => [{id, ne, 1} | Full], group_by => id, select => #{total => count}})),
+        ?assertEqual({ok, []}, zev_store:all(S, library_book, #{where => [{id, in, lists:seq(1, 256)}]}))
+    end).
+
 page_validation_test() ->
     with_store(fun(M) -> zev_store:open(":memory:", M) end, fun(S) ->
         Page = fun(Q) -> zev_store:page(S, library_book, Q) end,

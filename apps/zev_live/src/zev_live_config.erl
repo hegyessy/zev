@@ -11,12 +11,18 @@ limits() ->
         max_queue => 128, max_heap_words => 2000000},
     Overrides = application:get_env(zev_live, limits, #{}),
     case is_map(Overrides) andalso maps:fold(fun(Key, Value, Valid) ->
-        Valid andalso maps:is_key(Key, Defaults) andalso is_integer(Value)
+        Valid andalso (maps:is_key(Key, Defaults) orelse Key =:= max_anonymous_connections) andalso is_integer(Value)
             andalso Value > 0 andalso byte_limit(Key, Value)
     end, true, Overrides) of
         true ->
             Limits = maps:merge(Defaults, Overrides),
-            Limits#{frame_bytes => maps:get(render_bytes, Limits) * 6 + 65536,
+            Max = maps:get(max_connections, Limits),
+            Anonymous = maps:get(max_anonymous_connections, Limits, Max - Max div 8),
+            case Anonymous > Max of
+                true -> error(invalid_live_limits);
+                false -> ok
+            end,
+            Limits#{max_anonymous_connections => Anonymous, frame_bytes => maps:get(render_bytes, Limits) * 6 + 65536,
                 transport_timeout_ms => max(15000, maps:get(callback_timeout_ms, Limits) + 3000)};
         false -> error(invalid_live_limits)
     end.

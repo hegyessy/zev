@@ -32,6 +32,59 @@ cancel_compiler_test() -> with_compiler(fun(Root, _) ->
     ?assertNot(filelib:is_file(Stage))
 end).
 
+bounded_download_test() -> with_compiler(fun(_, Exe) ->
+    {ok, Previous} = file:read_file(Exe),
+    SHA = binary:encode_hex(crypto:hash(sha256, ~"good"), lowercase),
+    Forbid = fun(Response, Limit, Expected) ->
+        try install(Response, Exe, SHA, Limit) of
+            _ -> error(accepted)
+        catch throw:{tailwind_error, Message} ->
+            Text = lists:flatten(Message),
+            ?assert(length(Text) < 150),
+            ?assert(string:find(Text, Expected) =/= nomatch),
+            ?assertEqual(nomatch, string:find(Text, "PRIVATE"))
+        end,
+        ?assertEqual({ok, Previous}, file:read_file(Exe)),
+        ?assertEqual([], filelib:wildcard(Exe ++ ".download-*"))
+    end,
+    Forbid("200 OK\r\nContent-Length: 5\r\n\r\nextra", 4, "too large"),
+    Forbid("200 OK\r\nConnection: close\r\n\r\nextra", 4, "too large"),
+    Forbid("200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\ngoo\r\n2\r\nd!\r\n0\r\n\r\n", 4, "Cannot download"),
+    Forbid({headers_only, "503 PRIVATE\r\nContent-Length: 999999999\r\n\r\n"}, 4, "HTTP 503"),
+    Forbid("302 Redirect\r\nLocation: http://127.0.0.1/\r\n\r\n", 4, "Cannot download"),
+    Forbid(["502 PRIVATE\r\nContent-Length: 7000\r\n\r\n", binary:copy(~"PRIVATE", 1000)], 8000, "HTTP 502"),
+    Forbid("200 OK\r\nContent-Length: 4\r\n\r\noops", 4, "checksum"),
+    ok = install("200 OK\r\nContent-Length: 4\r\n\r\ngood", Exe, SHA, 4),
+    ?assertEqual({ok, ~"good"}, file:read_file(Exe)),
+    ?assertEqual([], filelib:wildcard(Exe ++ ".download-*"))
+end).
+
+install(Response, Exe, SHA, Limit) ->
+    {ok, Listen} = gen_tcp:listen(0, [binary, {ip, {127,0,0,1}}, {active, false}]),
+    {ok, Port} = inet:port(Listen),
+    Owner = self(),
+    Server = spawn_link(fun() ->
+        {ok, Client} = gen_tcp:accept(Listen, 3000),
+        {ok, _} = gen_tcp:recv(Client, 0, 3000),
+        case Response of
+            {headers_only, Headers} ->
+                ok = gen_tcp:send(Client, ["HTTP/1.1 ", Headers]),
+                {error, closed} = gen_tcp:recv(Client, 0, 2000),
+                Owner ! {closed, self()};
+            _ -> gen_tcp:send(Client, ["HTTP/1.1 ", Response])
+        end,
+        gen_tcp:close(Client)
+    end),
+    try zev_tailwind:install_url("https://127.0.0.1:" ++ integer_to_list(Port) ++ "/", {gen_tcp, []}, Exe, SHA, Limit)
+    after
+        try
+            case Response of
+                {headers_only, _} -> receive {closed, Server} -> ok after 2500 -> error(not_closed) end;
+                _ -> ok
+            end
+        after unlink(Server), exit(Server, kill), gen_tcp:close(Listen) end
+    end.
+
 config_boundaries_test() -> with_compiler(fun(Root, _) ->
     #{input := _, output := _} = Config = zev_tailwind:config(Root),
     [begin

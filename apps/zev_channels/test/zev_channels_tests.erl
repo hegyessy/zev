@@ -30,6 +30,47 @@ commit(Table, Topic, N) ->
     true = ets:insert(Table, {Topic, N}),
     ok = zev_events:publish(Topic).
 
+subscriber_budget_test() ->
+    T = setup(),
+    Limits = [{max_subscribers, 4}, {max_channel_subscribers, 3}, {max_subscribers_per_identity, 2}],
+    Old = [{Key, application:get_env(zev_channels, Key)} || {Key, _} <- Limits],
+    try
+        ok = supervisor:terminate_child(zev_channels_sup, zev_events),
+        ok = application:set_env(zev_channels, max_subscribers, 4),
+        ok = application:set_env(zev_channels, max_channel_subscribers, 5),
+        ?assertError({badmatch, false}, zev_events:init([])),
+        ok = application:set_env(zev_channels, max_channel_subscribers, 3),
+        ok = application:set_env(zev_channels, max_subscribers_per_identity, 0),
+        ?assertError({badmatch, false}, zev_events:init([])),
+        [ok = application:set_env(zev_channels, Key, N) || {Key, N} <- Limits],
+        {ok, _} = supervisor:restart_child(zev_channels_sup, zev_events),
+        A = join(T, editor),
+        B = join(T, editor),
+        ?assertEqual({error, unavailable}, zev_channels:join(?MODULE, {T, editor}, T, #{})),
+        C = join(T, reader),
+        ?assertEqual({error, unavailable}, zev_channels:join(?MODULE, {T, other}, T, #{})),
+        {ok, _, _} = zev_events:subscribe([live]),
+        exit(A, kill),
+        down(A),
+        wait_for_release(100),
+        D = join(T, editor),
+        [begin zev_channels:leave(Pid), down(Pid) end || Pid <- [B, C, D]]
+    after
+        ok = supervisor:terminate_child(zev_channels_sup, zev_events),
+        lists:foreach(fun
+            ({Key, undefined}) -> application:unset_env(zev_channels, Key);
+            ({Key, {ok, Value}}) -> application:set_env(zev_channels, Key, Value)
+        end, Old),
+        {ok, _} = supervisor:restart_child(zev_channels_sup, zev_events)
+    end.
+
+wait_for_release(0) -> error(missing_release);
+wait_for_release(N) ->
+    case sys:get_state(zev_events) of
+        #{channel_count := 2} -> ok;
+        _ -> receive after 5 -> wait_for_release(N - 1) end
+    end.
+
 setup() ->
     {ok, _} = application:ensure_all_started(zev_channels),
     Table = ets:new(values, [public]),

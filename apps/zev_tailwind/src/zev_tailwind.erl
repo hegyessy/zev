@@ -7,7 +7,10 @@ Build-time integration with standalone Tailwind CSS.
 `build/1` reads `tailwind.config`, verifies the pinned checksum, and publishes only
 successful CSS. Compiler cache: project `_build/tailwind`. Missing compilers
 download from official Tailwind GitHub releases; cached compilers are reverified
-and work offline. Serving requires no compiler.
+and work offline. The download limit is 256 MiB. A failed download
+discards the staged file and leaves the cache unchanged. Downloads use
+HTTPS with HTTP/1.0 identity responses from GitHub release hosts.
+Serving requires no compiler.
 
 Tools controlling publication use `start/1`, consume port messages, then
 `publish/1` after successful exit; `cancel/1` stops/cleans unfinished builds.
@@ -16,6 +19,9 @@ platform SHA-256 checksums, and input/output paths.
 """.
 -compile(warn_missing_doc).
 -include_lib("kernel/include/file.hrl").
+-ifdef(TEST).
+-export([install_url/5]).
+-endif.
 -export([config/1, platform/0, start/1, publish/1, discard/1, cancel/1, build/1]).
 
 -doc """
@@ -130,23 +136,108 @@ compiler(Root, #{version := Version, checksums := Checksums}) ->
 
 install(Exe, Version, Asset, SHA) ->
     check(filelib:ensure_dir(Exe), Exe),
-    Temp = Exe ++ ".download-" ++ unique(),
     io:format("Tailwind: downloading ~s (~s); verifying SHA-256.~n", [Version, Asset]),
-    try
-        {ok, _} = application:ensure_all_started(inets),
-        {ok, _} = application:ensure_all_started(ssl),
-        URL = "https://github.com/tailwindlabs/tailwindcss/releases/download/v" ++ Version ++ "/" ++ Asset,
-        TLS = [{verify, verify_peer}, {cacerts, public_key:cacerts_get()},
-            {customize_hostname_check, [{match_fun, public_key:pkix_verify_hostname_match_fun(https)}]}],
-        case httpc:request(get, {URL, []}, [{ssl, TLS}, {timeout, 180000}, {connect_timeout, 15000}],
-                [{stream, Temp}]) of
-            {ok, saved_to_file} -> ok;
-            Error -> fail(io_lib:format("Cannot download Tailwind (~tp). Check network access and retry; cached tools work offline.", [Error]))
-        end,
-        verify(Temp, SHA),
-        check(file:change_mode(Temp, 8#755), Temp),
-        check(file:rename(Temp, Exe), Exe)
-    after file:delete(Temp) end.
+    {ok, _} = application:ensure_all_started(ssl),
+    URL = "https://github.com/tailwindlabs/tailwindcss/releases/download/v" ++ Version ++ "/" ++ Asset,
+    TLS = [{verify, verify_peer}, {cacerts, public_key:cacerts_get()},
+        {customize_hostname_check, [{match_fun, public_key:pkix_verify_hostname_match_fun(https)}]}],
+    install_url(URL, {ssl, TLS}, Exe, SHA, 256 * 1024 * 1024).
+
+-doc false.
+install_url(URL, Options, Exe, SHA, Limit) ->
+    Temp = Exe ++ ".download-" ++ unique(),
+    case file:open(Temp, [write, exclusive, binary, raw]) of
+        {ok, File} ->
+            try
+                try download(URL, Options, File, Limit)
+                after check(file:close(File), Temp) end,
+                verify(Temp, SHA),
+                check(file:change_mode(Temp, 8#755), Temp),
+                check(file:rename(Temp, Exe), Exe)
+            after file:delete(Temp) end;
+        Error -> check(Error, Temp)
+    end.
+
+%% This downloader only needs a single release asset. Request a close-delimited
+%% or fixed-length identity response. Stop at the status line on failure:
+%% httpc's streaming mode would buffer non-success bodies in the client.
+download(URL, Transport, File, Limit) ->
+    Deadline = erlang:monotonic_time(millisecond) + 180000,
+    try fetch(URL, Transport, File, Limit, Deadline, 5)
+    catch
+        throw:{tailwind_error, _} = Failure -> throw(Failure);
+        _:_ -> download_failed()
+    end.
+
+fetch(URL, {Mod, TLS} = Transport, File, Limit, Deadline, Redirects) ->
+    #{scheme := "https", host := Host, path := Path} = Uri = uri_string:parse(URL),
+    true = Host =/= [] andalso not maps:is_key(userinfo, Uri),
+    true = lists:all(fun(C) -> C > 32 andalso C < 127 end, URL),
+    Target = case Uri of #{query := Q} -> [Path, $?, Q]; _ -> Path end,
+    Port = maps:get(port, Uri, 443),
+    true = Mod =:= gen_tcp orelse (Port =:= 443 andalso
+        (Host =:= "github.com" orelse lists:suffix(".githubusercontent.com", Host))),
+    Opts = [binary, {active, false}, {packet, http_bin}, {packet_size, 16384},
+        {send_timeout, min(15000, remaining(Deadline))} | TLS],
+    {ok, Socket} = Mod:connect(Host, Port, Opts, min(15000, remaining(Deadline))),
+    Result = try
+        ok = Mod:send(Socket, ["GET ", Target, " HTTP/1.0\r\nHost: ", Host,
+            "\r\nUser-Agent: zev\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"]),
+        {ok, {http_response, _, Status, _}} = Mod:recv(Socket, 0, remaining(Deadline)),
+        case Status of
+            200 ->
+                Headers = headers(Mod, Socket, Deadline, 64, #{}),
+                false = maps:is_key('Transfer-Encoding', Headers),
+                Length = case maps:find('Content-Length', Headers) of
+                    error -> unknown;
+                    {ok, Value} when byte_size(Value) =< 16 -> binary_to_integer(Value)
+                end,
+                case is_integer(Length) andalso Length > Limit of true -> too_large(); false -> ok end,
+                Set = case Mod of ssl -> ssl; gen_tcp -> inet end,
+                ok = Set:setopts(Socket, [{packet, raw}]),
+                receive_file(Mod, Socket, File, Limit, Length, Deadline);
+            Code when Code =:= 301; Code =:= 302; Code =:= 303; Code =:= 307; Code =:= 308 ->
+                #{'Location' := Location} = headers(Mod, Socket, Deadline, 64, #{}),
+                {redirect, Location};
+            _ -> fail(io_lib:format("Cannot download Tailwind (HTTP ~b). Check network access and retry.", [Status]))
+        end
+    after Mod:close(Socket) end,
+    case Result of
+        ok -> ok;
+        {redirect, Next} when Redirects > 0 ->
+            fetch(uri_string:resolve(binary_to_list(Next), URL), Transport, File, Limit, Deadline, Redirects - 1)
+    end.
+
+headers(Mod, Socket, Deadline, Left, Acc) when Left > 0 ->
+    case Mod:recv(Socket, 0, remaining(Deadline)) of
+        {ok, http_eoh} -> Acc;
+        {ok, {http_header, _, Key, _, Value}} when Key =:= 'Content-Length';
+                Key =:= 'Transfer-Encoding'; Key =:= 'Location' ->
+            false = maps:is_key(Key, Acc),
+            headers(Mod, Socket, Deadline, Left - 1, Acc#{Key => Value});
+        {ok, {http_header, _, _, _, _}} -> headers(Mod, Socket, Deadline, Left - 1, Acc)
+    end.
+
+remaining(Deadline) ->
+    case Deadline - erlang:monotonic_time(millisecond) of
+        N when N > 0 -> N;
+        _ -> download_failed()
+    end.
+
+receive_file(_, _, _, _, 0, _) -> ok;
+receive_file(Mod, Socket, File, Left, Length, Deadline) ->
+    case Mod:recv(Socket, 0, remaining(Deadline)) of
+        {ok, Part} when byte_size(Part) > Left -> too_large();
+        {ok, Part} when Length =:= unknown; byte_size(Part) =< Length ->
+            check(file:write(File, Part), "staged Tailwind compiler"),
+            Next = case Length of unknown -> unknown; _ -> Length - byte_size(Part) end,
+            receive_file(Mod, Socket, File, Left - byte_size(Part), Next, Deadline);
+        {error, closed} when Length =:= unknown -> ok;
+        _ -> download_failed()
+    end.
+
+too_large() -> fail("Tailwind download is too large. Check the configured version and retry.").
+download_failed() -> fail("Cannot download Tailwind. Check network access and retry. Cached tools work offline.").
 
 verify(Path, SHA) ->
     {ok, Io} = file:open(Path, [read, binary, raw]),
