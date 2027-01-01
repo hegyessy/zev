@@ -1,5 +1,5 @@
 {application, zev_session, [
     {description, "Optional server-side sessions with atomic lifecycle operations"},
-    {vsn, "0.14.0"}, {modules, []}, {registered, []},
+    {vsn, "0.15.0"}, {modules, []}, {registered, []},
     {applications, [kernel, stdlib, crypto, zev_http]}
 ]}.

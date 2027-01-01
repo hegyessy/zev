@@ -1,2 +1,2 @@
-{zev_session, "~> 0.14.0"},
-{zev_csrf, "~> 0.14.0"}
+{zev_session, "~> 0.15.0"},
+{zev_csrf, "~> 0.15.0"}

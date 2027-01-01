@@ -262,7 +262,7 @@ new_project_and_preview_test() ->
             proplists:get_value(extended_start_script_hooks, Relx)),
         release_cookie(Dir, filename:join(Root, "config/cookie.sh")),
         Deps = proplists:get_value(deps, Config),
-        ?assertEqual([{zev, "~> 0.14.0"}, {zev_cli, "~> 0.14.0"}, {zev_dev, "~> 0.14.0"}], Deps),
+        ?assertEqual([{zev, "~> 0.15.0"}, {zev_cli, "~> 0.15.0"}, {zev_dev, "~> 0.15.0"}], Deps),
         ?assert(zev_cli_registry:configured(Config)),
         ?assertNot(filelib:is_dir(filename:join(Root, "vendor"))),
         ?assertNot(filelib:is_file(filename:join(Root, "rebar.lock"))),

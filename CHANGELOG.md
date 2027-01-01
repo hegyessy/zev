@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.15.0
+
 The board example verifies PostgreSQL TLS during setup, recovery and fault tests. Run `escript scripts/test_postgres --board` for a disposable fixture or supply `BOARD_TEST_PG_CA` with your local test settings.
 
 The core checks configured Mustache layouts and error templates at startup, requires binary GET paths and reports invalid static options under `static` with their documented keys. Renderer registration errors identify `views.engines` and collection conflicts identify `content.alias` without exposing supplied aliases. Fix missing templates before upgrading. Resource restarts return 503 while no snapshot is available. Static MIME matching ignores extension case and includes HTM and CSV. Route helpers now include `put/2`, `patch/2` and `delete/2`. Diagnostics link to the published guides and explain optional packages, content and export errors.
