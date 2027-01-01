@@ -26,7 +26,7 @@ Listener limits may reject requests before dispatch.
 """.
 -type request() :: #{
     method := binary(), path := binary(), headers := #{binary() => binary()},
-    body := binary(), query_string := binary()
+    body := binary(), query_string := binary(), websocket_connection => pid()
 }.
 -doc """
 Request, decoded binary captures in `params`, and request-local `state` set by
@@ -38,8 +38,10 @@ Request, decoded binary captures in `params`, and request-local `state` set by
 Status, header map (lowercase binary names, binary values), and byte-iodata body.
 `cookie/4` stores cookies separately; session middleware consumes pending
 session operations. Construct SSE metadata with `zev_sse:response/2`.
+A WebSocket handoff from `zev_cowboy:websocket/3` carries status 101.
 """.
--type response() :: #{status := 200..599, headers := #{binary() => binary()}, body := iodata(),
+-type response() :: #{status := 101 | 200..599, websocket => {module(), term()},
+    '$websocket_required' => true, headers := #{binary() => binary()}, body := iodata(),
     cookies => #{binary() => {binary(), map()}}, zev_session => [term()], stream => map()}.
 -doc """
 Pending session operations from `zev_session` helpers. Session middleware applies
@@ -275,6 +277,8 @@ pipeline(Middleware, Handler) when is_function(Handler, 1) ->
 -doc """
 Checks status, headers, cookies, optional SSE metadata, and byte iodata; returns
 the same map. Statuses 204/205/304 require an empty body (`body_not_allowed`).
+Only a WebSocket handoff can use status 101. It must have an empty body
+and cannot also stream events.
 Transport framing/connection headers and `set-cookie` are forbidden; cookies
 use the separate cookie map.
 
@@ -283,7 +287,14 @@ Other errors: `invalid_response`, `invalid_response_header`, `invalid_cookie`,
 """.
 -spec validate(response()) -> response().
 validate(#{status := Status, headers := Headers, body := Body} = Response)
-    when is_integer(Status), Status >= 200, Status =< 599, is_map(Headers) ->
+    when is_integer(Status), (Status =:= 101 orelse Status >= 200), Status =< 599, is_map(Headers) ->
+    case {Status, maps:find(websocket, Response)} of
+        {101, {ok, {Module, _}}} when is_atom(Module), Body =:= <<>>,
+                                      not is_map_key(stream, Response) -> ok;
+        {101, _} -> error(invalid_response);
+        {_, error} -> ok;
+        _ -> error(invalid_response)
+    end,
     maps:foreach(fun validate_header/2, Headers),
     maps:foreach(fun validate_cookie/2, maps:get(cookies, Response, #{})),
     case maps:is_key(stream, Response) of true -> zev_sse:validate(Response); false -> ok end,

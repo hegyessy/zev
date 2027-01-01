@@ -29,3 +29,22 @@ try {
   await frames.return();
   socket.close();
 }
+
+// Consume the same bytes a Ze'ev route can serve. The raw exchange above
+// stays independent of the library.
+const { connect } = await import('./zev-socket.mjs');
+const ready = Promise.withResolvers();
+const updated = Promise.withResolvers();
+const client = connect('ws://127.0.0.1:' + process.argv[2] + '/v1', { token: () => 'demo' });
+try {
+  const visits = client.join('visits', {}, {
+    onState({ count }) { if (count === 2) updated.resolve(count); },
+    onStatus(status) { if (status === 'ready') ready.resolve(); },
+  });
+  await ready.promise;
+  assert.deepEqual(await visits.send({ op: 'increment' }), { ok: true, count: 2 });
+  assert.equal(await updated.promise, 2);
+  visits.leave();
+} finally {
+  client.close();
+}

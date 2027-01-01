@@ -64,6 +64,36 @@ generate("live", Bundle, Root, App, Name, Options) ->
     end,
     {Plan, ["\n", Mount, Next, Setup,
         "Review sessions.origin, then run bin/zev build and bin/zev test.\n"]};
+generate(Kind, Bundle, Root, App, Name, Options) when Kind =:= "api"; Kind =:= "channel" ->
+    {Prefix, Methods} = case Kind of
+        "api" -> {"/api/", [{"GET", "get"}, {"POST", "post"}]};
+        "channel" -> {"/socket/", [{"GET", "handle"}]}
+    end,
+    Path = maps:get(path, Options, Prefix ++ Name),
+    zev_cli_scaffold:route_path(Path),
+    Module = module(App, Name, "_" ++ Kind),
+    Vars = [{"MODULE", Module}, {"NAME", Name}],
+    Files = [file(Bundle, Kind ++ ".erl.tpl", "src/" ++ Module ++ ".erl", Vars),
+        file(Bundle, Kind ++ "_tests.erl.tpl", "test/" ++ Module ++ "_tests.erl", Vars)],
+    Routes = [{Method, Path, iolist_to_binary(["{", string:lowercase(Method),
+        ", <<\"", Path, "\">>, fun ", Module, ":", Function, "/1}"])}
+        || {Method, Function} <- Methods],
+    Registered = not maps:get(no_route, Options, false),
+    Base = zev_cli_scaffold:register(Root, App, Files, Routes, Registered),
+    Mount = route_instructions(App, [Route || {_, _, Route} <- Routes], Registered),
+    case Kind of
+        "api" -> {Base, [Mount, "Sample routes are public and stateless. Add guards before using private data.\n"]};
+        "channel" ->
+            Project = #{root => Root, build_root => Root, app => App},
+            {Plan, Next} = case maps:get(manual_setup, Options, false) of
+                true -> {Base, "Add zev_channels and zev_websocket to dependencies and applications.\n"};
+                false -> try zev_cli_optional:plan(Project, [channels], Base)
+                    catch throw:{cli_error, Message} ->
+                        fail([Message, " Use --manual-setup to configure channel packages yourself."])
+                    end
+            end,
+            {Plan, [Mount, Next, "Native joins are denied until you implement authenticate/1 and authorize/3.\n"]}
+    end;
 generate("route", Bundle, Root, App, Name, Options) ->
     Path = required_path(Options),
     Method = string:uppercase(maps:get(method, Options, "GET")),

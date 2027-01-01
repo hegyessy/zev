@@ -193,6 +193,17 @@ browser_store(Connection) -> zev_supabase_web_storage:browser_store(config(Conne
 -doc """
 Selects the persistent directory and starts configured Mnesia; returns `ok`.
 
+`SESSION_DATA_DIR` uses UTF-8. In Latin-1 filename mode Ze'ev preserves the
+original UTF-8 bytes as before. Keep the runtime filename mode stable.
+In UTF-8 filename mode, before upgrading a non-ASCII path from 0.13,
+stop the node, check mounts and back up the entire existing Mnesia directory
+and token key separately. Prior releases interpreted each UTF-8 byte as a
+character. If that old path exists or cannot be checked, startup fails with
+`{supabase_web_storage, directory_conflict}`. With the node stopped, move the
+verified database to the intended unused path and update any shared account
+settings. If both paths exist, reconcile them offline before proceeding.
+Never install over existing data to resolve this error.
+
 Memory is a no-op. Running Mnesia must use the same absolute directory or this
 raises `{supabase_web_storage, directory_conflict}`. Other startup failures raise
 `{supabase_web_storage, startup_failed}`. Installs no tables. Package optional
@@ -203,7 +214,8 @@ start_storage(Connection) -> zev_supabase_web_storage:start(config(Connection)).
 -doc """
 Explicitly starts storage and installs browser/provider-token tables; returns `ok`.
 
-Repeatable operator setup before serving; use ordinary startup's directory/key.
+Repeatable operator setup before serving. See `start_storage/1` for directory
+migration and conflicts. Use ordinary startup's directory/key.
 Memory is a no-op. Storage/installer errors propagate. `start_storage/1` never
 installs tables.
 """.
@@ -237,6 +249,8 @@ require() -> require(#{}).
 -doc """
 Protects routes with `auth => session | bearer` (default `session`) and
 `login => Path` (default `/login`, local absolute path excluding `//...`).
+Set `errors => json` for JSON 401/503 instead of redirects and text.
+Bearer 401s include a Bearer challenge in either format.
 Invalid/unknown options raise `invalid_supabase_require_options`.
 
 Session mode requires browser session middleware, reads the authority handle or
@@ -250,7 +264,7 @@ carry `cache-control: no-store`.
 require(Options) ->
     Settings = try
         true = is_map(Options),
-        true = map_size(maps:without([auth, login], Options)) =:= 0,
+        true = map_size(maps:without([auth, login, errors], Options)) =:= 0,
         Auth = maps:get(auth, Options, session),
         true = lists:member(Auth, [session, bearer]),
         Login = maps:get(login, Options, ~"/login"),
@@ -258,19 +272,21 @@ require(Options) ->
         <<"/", _/binary>> = Login,
         false = binary:match(Login, ~"//") =:= {0, 2},
         _ = zev_http:redirect(Login),
-        #{auth => Auth, login => Login}
+        Format = maps:get(errors, Options, default),
+        true = lists:member(Format, [default, json]),
+        #{auth => Auth, login => Login, errors => Format}
     catch _:_ -> error(invalid_supabase_require_options, []) end,
     fun(Ctx, Next) -> protect(Settings, config(connection(Ctx)), Ctx, Next) end.
 
-protect(#{auth := bearer}, #{mode := local}, _, _) ->
-    no_store(zev_http:text(401, ~"Sign-in required."));
-protect(#{auth := bearer}, #{client := Client, bearer_budget := Budget}, Ctx, Next) ->
-    case bearer(Ctx) of
+protect(#{auth := bearer} = Settings, #{mode := local}, _, _) ->
+    no_store(denial(Settings));
+protect(#{auth := bearer} = Settings, #{client := Client, bearer_budget := Budget}, Ctx, Next) ->
+    case zev_api:bearer(Ctx) of
         {ok, Token} -> authorized(check_bearer(Client, Token, Budget), Ctx, Next,
-            fun() -> zev_http:text(401, ~"Sign-in required.") end);
-        error -> no_store(zev_http:text(401, ~"Sign-in required."))
+            fun() -> denial(Settings) end, Settings);
+        error -> no_store(denial(Settings))
     end;
-protect(#{auth := session, login := Login}, Config, Ctx, Next) ->
+protect(#{auth := session} = Settings, Config, Ctx, Next) ->
     Key = session_key(Config),
     Value = zev_session:get(Key, Ctx, undefined),
     Result = case {Value, Config} of
@@ -282,10 +298,10 @@ protect(#{auth := session, login := Login}, Config, Ctx, Next) ->
         _ -> {error, unauthorized}
     end,
     Denied = fun() ->
-        Response = zev_http:redirect(Login),
+        Response = denial(Settings),
         case Value of undefined -> Response; _ -> zev_session:clear(Response) end
     end,
-    authorized(Result, Ctx, Next, Denied).
+    authorized(Result, Ctx, Next, Denied, Settings).
 
 %% The worker owns the slot for the duration of the provider call. An
 %% abruptly disconnected request must neither leak nor free its slot early.
@@ -308,22 +324,26 @@ check_bearer(Client, Token, {Count, Limit}) ->
         {'DOWN', Monitor, process, Pid, _} -> {error, unavailable}
     end.
 
-authorized({ok, Context}, Ctx, Next, _) ->
+authorized({ok, Context}, Ctx, Next, _, _) ->
     UserId = zev_supabase_context:user_id(Context),
     no_store(Next((zev_http:assign(user_id, UserId, Ctx))#{supabase => Context}));
-authorized({error, unavailable}, _, _, _) ->
+authorized({error, Reason}, _, _, _, #{errors := json})
+        when Reason =:= unavailable; Reason =:= invalid_response ->
+    no_store(zev_api:failure(503, unavailable));
+authorized({error, unavailable}, _, _, _, _) ->
     no_store(zev_http:text(503, ~"Sign-in is temporarily unavailable."));
-authorized({error, invalid_response}, _, _, _) ->
+authorized({error, invalid_response}, _, _, _, _) ->
     no_store(zev_http:text(503, ~"Sign-in is temporarily unavailable."));
-authorized(_, _, _, Denied) -> no_store(Denied()).
+authorized(_, _, _, Denied, _) -> no_store(Denied()).
 
-bearer(#{request := #{headers := Headers}}) ->
-    %% Header bytes need not be UTF-8; match the ASCII scheme without decoding.
-    case re:run(maps:get(~"authorization", Headers, <<>>),
-            ~B|^bearer ([A-Za-z0-9._~+/-]+=*)\z|, [caseless, {capture, [1], binary}]) of
-        {match, [Token]} -> {ok, Token};
-        _ -> error
-    end.
+denial(#{auth := bearer} = Settings) ->
+    Body = case Settings of
+        #{errors := json} -> zev_api:failure(401, unauthorized);
+        _ -> zev_http:text(401, ~"Sign-in required.")
+    end,
+    zev_http:header(~"www-authenticate", ~"Bearer", Body);
+denial(#{errors := json}) -> zev_api:failure(401, unauthorized);
+denial(#{login := Login}) -> zev_http:redirect(Login).
 
 -doc """
 Checks credentials: `{ok, SessionData}`, `error` or `{error, unavailable}`.

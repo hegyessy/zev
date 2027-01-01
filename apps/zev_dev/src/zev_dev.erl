@@ -8,9 +8,11 @@ waits for stable saves, and runs `rebar3` from the project root. Erlang changes
 restart application workers while preserving VM/dependencies; supported
 template/asset changes refresh site resources without worker restarts.
 
+Erlang and Tailwind compilers have three minutes each. On timeout the watcher
+stops the compiler group and waits for exit before accepting a new build.
+If exit cannot be confirmed, check for remaining children and restart the watcher.
 Compile failures retain running code; resource failures retain working snapshots.
-A `rebar3` or Tailwind run that takes longer than three minutes is stopped and
-counts as a failed build (`compile_error`); the next save builds again.
+A confirmed timeout reports `compile_error`. Edit a watched file to retry.
 A watched file that cannot be read for a moment (an editor replacing it, a
 half-saved `tailwind.config`) is reported once and read again on every poll; a build
 finishing at that moment is not applied but repeated once the files read again.
@@ -157,7 +159,7 @@ handle_info(poll, #{problem := Problem} = State) ->
     timer(),
     {noreply, Next};
 handle_info({Port, {data, Data}}, #{build := #{port := Port}} = State) ->
-    io:put_chars(Data),
+    compiler_output(Data),
     {noreply, State};
 handle_info({Port, {exit_status, Status}},
         #{build := #{kind := tailwind, port := Port, snapshot := Snap} = Build} = State) ->
@@ -167,9 +169,13 @@ handle_info({Port, {exit_status, Status}},
         unreadable ->
             zev_tailwind:discard(Build),
             {noreply, retry(Next)};
+        false when Status =:= 0 ->
+            zev_tailwind:discard(Build),
+            notice("files changed during compilation; waiting for the next stable save.", []),
+            {noreply, Next};
         false ->
             zev_tailwind:discard(Build),
-            notice("Tailwind failed or inputs changed during compilation; keeping the last working page and styles. Fix and save to retry.", []),
+            notice("Tailwind failed; keeping the last working page and styles. Fix and save to retry.", []),
             {noreply, Next#{result => compile_error}}
     end;
 handle_info({Port, {exit_status, Status}},
@@ -192,30 +198,60 @@ handle_info({Port, {exit_status, Status}},
             notice("compilation failed; the running app is unchanged. Fix and save to retry.", []),
             {noreply, Next#{result => compile_error}}
     end;
-handle_info({tailwind_timeout, Port}, #{build := #{kind := tailwind, port := Port} = Build} = State) ->
-    zev_tailwind:cancel(Build),
-    notice("Tailwind compilation timed out; keeping the last working page and styles.", []),
-    {noreply, State#{build => undefined, result => compile_error}};
-%% A rebar3 that never finishes (a hook waiting for input, say) would otherwise
-%% leave the watcher compiling for good, with every later save ignored.
-handle_info({build_timeout, Port}, #{build := #{kind := erlang, port := Port, tailwind := Tailwind}} = State) ->
-    stop_port(Port),
-    discard_tailwind(Tailwind),
-    notice("compilation timed out after ~b seconds and was stopped; the running app is unchanged. Save again to retry.",
-        [?BUILD_DEADLINE div 1000]),
-    {noreply, State#{build => undefined, result => compile_error}};
+handle_info({build_timeout, Port}, #{build := #{port := Port} = Build} = State) ->
+    case cancel_build(Build) of
+        ok ->
+            notice("compilation timed out; keeping the last working build. Edit a watched file to retry.", []),
+            {noreply, State#{build => undefined, result => compile_error}};
+        timeout ->
+            notice("compiler exit unconfirmed. Check for remaining processes before restarting.", []),
+            {noreply, State#{build => Build#{kind => cancelled}, result => restart_required}}
+    end;
 handle_info(_, State) -> {noreply, State}.
 -doc false.
 terminate(_, #{browser := Browser, build := Build}) ->
     case Browser of false -> ok; _ -> zev_dev_browser:disable(Browser) end,
-    case Build of
-        #{kind := tailwind} -> zev_tailwind:cancel(Build);
-        #{kind := erlang, port := Port, tailwind := Tailwind} ->
-            stop_port(Port),
-            discard_tailwind(Tailwind);
-        _ -> ok
-    end,
+    _ = cancel_build(Build),
     ok.
+
+cancel_build(undefined) -> ok;
+cancel_build(#{port := Port} = Build) ->
+    Result = stop_compiler(Port),
+    discard_tailwind(maps:get(tailwind, Build, Build)),
+    Result.
+
+%% These packages also ship independently. OTP starts a Unix executable
+%% port in a new process group. Signal that group (including build helpers),
+%% then require port termination before allowing another build.
+stop_compiler(Port) ->
+    case erlang:port_info(Port, os_pid) of
+        undefined -> ok;
+        {os_pid, Pid} when Pid > 1 ->
+            Ref = monitor(port, Port),
+            try
+                case erlang:port_info(Port, os_pid) of
+                    {os_pid, Pid} -> stop_group(Pid);
+                    _ -> ok
+                end,
+                receive {'DOWN', Ref, port, Port, _} -> ok
+                after 2000 -> timeout
+                end
+            after demonitor(Ref, [flush]) end
+    end.
+
+stop_group(Pid) ->
+    Id = integer_to_list(Pid),
+    {Exe, Args} = case os:type() of
+        {win32, _} -> {os:find_executable("taskkill"), ["/PID", Id, "/T", "/F"]};
+        _ -> {os:find_executable("kill"), ["-KILL", "-" ++ Id]}
+    end,
+    try open_port({spawn_executable, Exe}, [binary, exit_status, stderr_to_stdout, {args, Args}]) of
+        Killer ->
+            receive {Killer, {exit_status, _}} -> ok
+            after 1000 -> catch port_close(Killer)
+            end,
+            receive {Killer, {data, _}} -> ok after 0 -> ok end
+    catch error:_ -> ok end.
 
 %% The CLI knows the selected app folder. Keep the traditional defaults for
 %% callers starting a watcher directly in a flat or umbrella project.
@@ -288,7 +324,7 @@ tailwind(Snap, #{source := Source} = State) ->
     try
         {module, zev_tailwind} = code:ensure_loaded(zev_tailwind),
         #{port := Port} = Build = zev_tailwind:start(Source),
-        erlang:send_after(?BUILD_DEADLINE, self(), {tailwind_timeout, Port}),
+        erlang:send_after(?BUILD_DEADLINE, self(), {build_timeout, Port}),
         State#{build => Build#{kind => tailwind, snapshot => Snap}, result => compiling}
     catch Class:Reason ->
         notice("Tailwind could not start (~p:~tp); keeping the last working page and styles.", [Class, Reason]),
@@ -372,32 +408,6 @@ compile(Snap, #{root := Root, app := App, modules := Modules} = State, Tailwind)
             Deadline = erlang:send_after(?BUILD_DEADLINE, self(), {build_timeout, Port}),
             State#{build => #{kind => erlang, port => Port, deadline => Deadline, snapshot => Snap,
                 tailwind => Tailwind}, result => compiling}
-    end.
-
-%% Closing a port only closes the program's input and output. The program itself
-%% has to be stopped as well, or a blocked rebar3 outlives the watcher.
-stop_port(Port) ->
-    case erlang:port_info(Port, os_pid) of
-        {os_pid, Pid} ->
-            {Exe, Args} = case os:type() of
-                {win32, _} -> {os:find_executable("taskkill"), ["/PID", integer_to_list(Pid), "/T", "/F"]};
-                _ -> {os:find_executable("kill"), ["-TERM", integer_to_list(Pid)]}
-            end,
-            %% Without the program, or if it cannot be started, closing the
-            %% port below is all that can be done. The watcher must not fail.
-            try Exe =/= false andalso
-                    stopped(open_port({spawn_executable, Exe}, [exit_status, stderr_to_stdout, {args, Args}]))
-            catch error:_ -> ok
-            end;
-        undefined -> ok
-    end,
-    try port_close(Port) catch error:badarg -> ok end,
-    ok.
-stopped(Killer) ->
-    receive
-        {Killer, {data, _}} -> stopped(Killer);
-        {Killer, {exit_status, _}} -> ok
-    after 2000 -> try port_close(Killer) catch error:badarg -> ok end
     end.
 
 reload(#{app := App, ebin := Ebin, modules := Previous, seen := Snap} = State, LoadCode) ->
@@ -515,11 +525,20 @@ kind(Path, Settings, Src) ->
     case lists:member(Path, Settings) orelse
             (filename:dirname(Path) =:= Src andalso lists:suffix(".app.src", Path)) of
         true -> settings;
-        false -> case filename:extension(Path) of
-            ".erl" -> source;
-            ".hrl" -> source;
-            _ -> resource
-        end
+        false ->
+            case {filename:extension(Path), within(Path, Src) orelse within(Path, filename:join(filename:dirname(Src), "include"))} of
+                {".erl", true} -> source;
+                {".hrl", true} -> source;
+                _ -> resource
+            end
     end.
 settings(Snap) -> maps:filter(fun(_, {Kind, _}) -> Kind =:= settings end, Snap).
 sources(Snap) -> maps:filter(fun(_, {Kind, _}) -> Kind =:= source end, Snap).
+
+%% A compiler can emit arbitrary bytes or split a Unicode character across
+%% two port messages. Never replace its exit status with an I/O exception.
+compiler_output(Data) ->
+    case unicode:characters_to_binary(Data) of
+        Data -> io:put_chars(Data);
+        _ -> io:put_chars("[non-UTF-8 compiler output omitted]\n")
+    end.

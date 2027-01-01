@@ -57,11 +57,17 @@ checkout_check(Root) ->
     case Overrides of [] -> ok; _ -> fail(io_lib:format(
         "Local _checkouts override Ze'ev dependencies: ~s. Remove those overrides or update them with Git.",
         [string:join(Overrides, ", ")])) end.
-snapshot(Root, Extra) -> maps:from_list([{Name, case file:read_file(filename:join(Root, Name)) of
-    {ok, Data} -> Data;
-    {error, enoent} -> missing;
-    {error, Why} -> fail(io_lib:format("Cannot read ~s: ~p", [Name, Why]))
-end} || Name <- ["rebar.config", "rebar.config.script", "rebar.lock" | Extra]]).
+snapshot(Root, Extra) ->
+    maps:from_list([{Name, original(Root, Name)}
+        || Name <- ["rebar.config", "rebar.config.script", "rebar.lock" | Extra]]).
+
+original(Root, Name) ->
+    _ = zev_cli_files:regular_or_missing(Root, Name),
+    case file:read_file(filename:join(Root, Name)) of
+        {ok, Data} -> Data;
+        {error, enoent} -> missing;
+        {error, Why} -> fail(io_lib:format("Cannot read ~s: ~p", [Name, Why]))
+    end.
 checked({ok, Value}) -> Value;
 checked({error, Message}) -> fail(Message).
 
@@ -228,7 +234,7 @@ roll_back(Root, Original, Cause, Rebar) ->
 %% must not leave the others upgraded, or hide which ones still are.
 restore(Root, Original) ->
     Failed = [{Name, Why} || {Name, Value} <- lists:sort(maps:to_list(Original)),
-        {error, Why} <- [write_value(filename:join(Root, Name), Value)]],
+        {error, Why} <- [write_value(Root, Name, Value)]],
     case Failed of
         [] -> ok;
         _ ->
@@ -250,12 +256,18 @@ list([]) -> "none";
 list(Items) -> lists:join(", ", Items).
 
 write_changed(Root, Before, After) ->
-    [case write_value(filename:join(Root, N), V) of
+    [case write_value(Root, N, V) of
         ok -> ok;
         {error, Why} -> fail(io_lib:format("cannot write ~ts (~p)", [N, Why]))
     end || {N, V} <- lists:sort(maps:to_list(After)), V =/= maps:get(N, Before)], ok.
-write_value(Path, missing) -> case file:delete(Path) of {error, enoent} -> ok; Result -> Result end;
-write_value(Path, Data) -> file:write_file(Path, Data).
+write_value(Root, Name, Value) ->
+    %% A build hook may have replaced a target or parent since snapshot/2.
+    try zev_cli_files:regular_or_missing(Root, Name) of
+        _ -> write_file_value(filename:join(Root, Name), Value)
+    catch throw:{cli_error, _} -> {error, unsafe_path} end.
+
+write_file_value(Path, missing) -> case file:delete(Path) of {error, enoent} -> ok; Result -> Result end;
+write_file_value(Path, Data) -> file:write_file(Path, Data).
 backup(Root, Original) ->
     Name = ".zev-upgrade-backup-" ++ integer_to_list(erlang:system_time(microsecond)),
     Dir = filename:join(Root, Name), ok = file:make_dir(Dir),

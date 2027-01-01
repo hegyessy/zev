@@ -10,7 +10,7 @@ plan(#{root := Root, build_root := BuildRoot, app := App} = Project, Features, E
         true -> ok;
         false -> fail("Optional setup cannot safely edit a shared build_root. Add the packages and application wiring manually at the shared build root.")
     end,
-    true = lists:all(fun(F) -> lists:member(F, [sessions, data, html, model, live, content, export]) end, Features),
+    true = lists:all(fun(F) -> lists:member(F, [sessions, data, html, model, live, channels, content, export]) end, Features),
     Packages = lists:usort(lists:append([packages(F) || F <- Features])),
     Config = read(Root, "rebar.config", Existing),
     ConfigTerms = terms(Config, "rebar.config"),
@@ -68,6 +68,7 @@ plan(#{root := Root, build_root := BuildRoot, app := App} = Project, Features, E
 
 packages(export) -> [zev_static];
 packages(content) -> [zev_content, zev_markdown, zev_frontmatter];
+packages(channels) -> [zev_channels, zev_websocket];
 packages(live) -> [zev_live, zev_html, zev_session, zev_csrf];
 packages(sessions) -> [zev_session, zev_csrf];
 packages(data) -> [zev_store, zev_sqlite];
@@ -114,7 +115,7 @@ sessions(Root, App, Plan) ->
                     require(length(Keys) =:= length(lists:usort(Keys)), "Duplicate config/0 settings require manual optional setup."),
                     case lists:member(sessions, Keys) of
                         true -> Source;
-                        false -> insert(Source, inside(Source, Anno),
+                        false -> insert(Source, map_start(Source, Anno, Path),
                             [Setting, case Fields of [] -> ""; _ -> ", " end])
                     end;
                 _ -> fail("Cannot safely add sessions. config/0 must end in a literal map; retain custom configuration and add sessions manually.")
@@ -142,13 +143,13 @@ live(Root, App, Plan, Template) ->
             require(is_tuple(Session) andalso element(1, Session) =:= map,
                 "Sessions are disabled or computed. Configure sessions manually for live components and use --manual-setup for generation."),
             case [V || {map_field_assoc, _, {atom, _, static}, V} <- Fields] of
-                [] -> insert(Source, inside(Source, MapAnno),
+                [] -> insert(Source, map_start(Source, MapAnno, Path),
                     ["static => #{include => [fun zev_live:assets/0]}, "]);
                 [{map, StaticAnno, StaticFields}] ->
                     StaticKeys = [map_key(F, Path) || F <- StaticFields],
                     require(length(StaticKeys) =:= length(lists:usort(StaticKeys)), "Duplicate static settings require manual live setup."),
                     case [V || {map_field_assoc, _, {atom, _, include}, V} <- StaticFields] of
-                        [] -> insert(Source, inside(Source, StaticAnno),
+                        [] -> insert(Source, map_start(Source, StaticAnno, Path),
                             ["include => [fun zev_live:assets/0]", case StaticFields of [] -> ""; _ -> ", " end]);
                         [Include] ->
                             Entries = list_nodes(Include, "static.include"),
@@ -274,19 +275,22 @@ split_forms([{dot, _} = Dot | Rest], Current, Acc, Path) ->
 split_forms([T | Rest], Current, Acc, Path) -> split_forms(Rest, [T | Current], Acc, Path);
 split_forms(_, _, _, Path) -> unsafe(Path).
 
+%% The map annotation points to '#'. A line break or a comment can
+%% separate it from the opening brace, so use the brace token itself.
+map_start(Source, Anno, Path) ->
+    Location = erl_anno:location(Anno),
+    Tokens = lists:append(scan_forms(Source, Path)),
+    case lists:dropwhile(fun(T) -> erl_anno:location(element(2, T)) =/= Location end, Tokens) of
+        [{'#', _}, {'{', Brace} | _] -> offset(Source, Brace) + 1;
+        _ -> unsafe(Path)
+    end.
+
 offset(Source, Anno) ->
     {Line, Column} = erl_anno:location(Anno),
     Lines = binary:split(Source, <<"\n">>, [global]),
     Previous = lists:sublist(Lines, Line - 1),
     Prefix = unicode:characters_to_binary(lists:sublist(unicode:characters_to_list(lists:nth(Line, Lines)), Column - 1)),
     lists:sum([byte_size(L) + 1 || L <- Previous]) + byte_size(Prefix).
-%% Where a map's first entry goes: just after its opening brace. Erlang allows
-%% white space and comments between # and {, so the brace is found, not assumed.
-inside(Source, Anno) ->
-    {ok, Tokens, _} = erl_scan:string(unicode:characters_to_list(Source), {1, 1}),
-    Map = erl_anno:location(Anno),
-    [_, {'{', Brace} | _] = lists:dropwhile(fun(Token) -> erl_anno:location(element(2, Token)) =/= Map end, Tokens),
-    offset(Source, Brace) + 1.
 insert(Source, Offset, Text) ->
     <<Before:Offset/binary, After/binary>> = Source,
     iolist_to_binary([Before, Text, After]).
@@ -342,13 +346,13 @@ collection(Root, App, Alias, Settings, Plan) ->
                     require(length(Keys) =:= length(lists:usort(Keys)), "Duplicate config settings require manual content setup."),
                     content_alias(Fields, Alias, Path),
                     case [V || {map_field_assoc, _, {atom, _, content}, V} <- Fields] of
-                        [] -> insert(Source, inside(Source, Anno),
+                        [] -> insert(Source, map_start(Source, Anno, Path),
                             [Setting, case Fields of [] -> ""; _ -> ", " end]);
                         [{map, ContentAnno, Collections}] ->
                             Names = [map_key(F, Path) || F <- Collections],
                             require(not lists:member(Alias, Names), "This content collection already exists. Choose another NAME."),
                             require(length(Names) =:= length(lists:usort(Names)), "Duplicate content collections require manual setup."),
-                            insert(Source, inside(Source, ContentAnno),
+                            insert(Source, map_start(Source, ContentAnno, Path),
                                 [atom_to_list(Alias), " => ", format(Settings), case Collections of [] -> ""; _ -> ", " end]);
                         _ -> fail("Cannot safely extend computed content configuration. Use a literal content map; no files were changed.")
                     end;

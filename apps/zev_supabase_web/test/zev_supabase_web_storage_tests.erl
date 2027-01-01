@@ -54,18 +54,38 @@ key_file_test() -> with_environment(fun() ->
     after file:delete(Path) end
 end).
 
-explicit_storage_lifecycle_test() -> with_environment(fun() ->
-    Directory = filename:join("/tmp", "zev-web-storage-" ++ integer_to_list(erlang:unique_integer([positive]))),
+explicit_storage_lifecycle_test_() ->
+    [fun() -> storage_lifecycle(Name) end || Name <- ["ascii", "caf" ++ [16#E9, 16#65E5]]].
+
+storage_lifecycle(Name) -> with_environment(fun() ->
+    Root = filename:join("/tmp", "zev-web-storage-" ++ integer_to_list(erlang:unique_integer([positive]))),
+    Unicode = filename:join(Root, Name),
+    Encoded = unicode:characters_to_binary(Unicode),
+    Legacy = binary_to_list(Encoded),
+    Directory = case file:native_name_encoding() of utf8 -> Unicode; latin1 -> Legacy end,
     {ok, _} = application:ensure_all_started(crypto),
     _ = application:load(mnesia), Previous = application:get_env(mnesia, dir),
-    Env = (provider_env())#{~"SESSION_STORE" => ~"mnesia", ~"SESSION_DATA_DIR" => list_to_binary(Directory),
+    Env = (provider_env())#{~"SESSION_STORE" => ~"mnesia", ~"SESSION_DATA_DIR" => Encoded,
         ~"SUPABASE_TOKEN_KEY" => base64:encode(binary:copy(<<5>>, 32))},
     Connection = zev_supabase_web:from_env(#{authority => storage_auth, session_table => storage_browser, env => Env}),
+    ok = file:make_dir(Root),
     try
+        case Directory of
+            Legacy -> ok;
+            _ ->
+                ok = file:make_dir(Legacy),
+                ?assertError({supabase_web_storage, directory_conflict}, zev_supabase_web:start_storage(Connection)),
+                ?assertNot(filelib:is_dir(Directory)),
+                ok = file:make_dir(Directory),
+                ?assertError({supabase_web_storage, directory_conflict}, zev_supabase_web:install_storage(Connection)),
+                ?assertNot(lists:keymember(mnesia, 1, application:which_applications())),
+                ok = file:del_dir(Legacy)
+        end,
         ok = zev_supabase_web:start_storage(Connection),
+        ?assertEqual(Directory, mnesia:system_info(directory)),
         ?assertEqual([schema], mnesia:system_info(tables)),
         Different = zev_supabase_web:from_env(#{authority => storage_auth, session_table => storage_browser,
-            env => Env#{~"SESSION_DATA_DIR" => list_to_binary(Directory ++ "-other")}}),
+            env => Env#{~"SESSION_DATA_DIR" => unicode:characters_to_binary(Unicode ++ "-other")}}),
         ?assertError({supabase_web_storage, directory_conflict}, zev_supabase_web:start_storage(Different)),
         ok = zev_supabase_web:install_storage(Connection),
         ?assert(lists:member(storage_browser, mnesia:system_info(tables))),
@@ -88,7 +108,7 @@ explicit_storage_lifecycle_test() -> with_environment(fun() ->
     after
         application:stop(mnesia),
         case Previous of {ok, Value} -> application:set_env(mnesia, dir, Value); undefined -> application:unset_env(mnesia, dir) end,
-        file:del_dir_r(Directory)
+        file:del_dir_r(Root)
     end
 end).
 

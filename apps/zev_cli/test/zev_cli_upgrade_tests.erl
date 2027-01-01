@@ -96,6 +96,35 @@ dynamic_pin_test() -> with_dir(fun(Root) ->
     ?assertThrow({cli_error,_}, zev_cli_upgrade:rewrite(#{"rebar.config" => read(Root,"rebar.config"), "rebar.config.script" => Script}, Deps,"v0.2.0"))
 end).
 
+linked_rollback_test() -> with_dir(fun(Root) ->
+    put_file(Root, "external", ~"unchanged"),
+    ok = file:make_symlink("external", filename:join(Root, "rebar.config")),
+    ?assertThrow({cli_error, _}, zev_cli_upgrade:snapshot(Root, [])),
+    Original = #{"rebar.config" => ~"original"},
+    ?assertThrow({cli_error, "Upgrade stopped with an incomplete rollback." ++ _},
+        zev_cli_upgrade:apply_upgrade(Root, Original, Original#{"rebar.config" := ~"new"},
+                                      [], "v0.13.0", fun(_, _, _) -> error(unexpected_build) end)),
+    ?assertEqual(~"unchanged", read(Root, "external"))
+end).
+
+partial_rollback_test() -> with_dir(fun(Root) ->
+    %% Block the first restore, leaving two other files recoverable.
+    Original = #{"rebar.config" => ~"original", "rebar.config.script" => missing,
+                 "rebar.lock" => ~"old lock"},
+    ok = file:make_dir(filename:join(Root, "rebar.config")),
+    put_file(Root, "rebar.config.script", ~"temporary"),
+    put_file(Root, "rebar.lock", ~"changed"),
+    Rebar = fun(_, _, _) -> self() ! unexpected_build, 1 end,
+    ?assertThrow({cli_error, "Upgrade stopped with an incomplete rollback." ++ _},
+        zev_cli_upgrade:apply_upgrade(Root, Original, Original#{"rebar.config" := ~"new"},
+                                      [], "v0.13.0", Rebar)),
+    ?assertNot(filelib:is_file(filename:join(Root, "rebar.config.script"))),
+    ?assertEqual(~"old lock", read(Root, "rebar.lock")),
+    [Backup] = filelib:wildcard(filename:join(Root, ".zev-upgrade-backup-*/rebar.config")),
+    ?assertEqual({ok, ~"original"}, file:read_file(Backup)),
+    receive unexpected_build -> error(unexpected_build) after 0 -> ok end
+end).
+
 local_git_lifecycle_test_() -> {timeout, 40, fun() -> with_dir(fun(Root) ->
     Repo = filename:join(Root,"repository with spaces"), ok = file:make_dir(Repo),
     command(Repo,"git",["init","-q"]),
@@ -177,7 +206,7 @@ rollback_restores_what_it_can_test() -> with_dir(fun(Root) ->
     ?assert(filelib:is_dir(Script)),
     [?assertNotEqual({Line, nomatch}, {Line, binary:match(Output, Line)}) || Line <- [
         ~"Restored to the original: rebar.config, rebar.lock.\n",
-        ~"Not restored: rebar.config.script (eisdir).\n",
+        ~"Not restored: rebar.config.script (unsafe_path).\n",
         ~"The app now mixes original and upgraded files."]],
     ?assertEqual(nomatch, binary:match(Output, ~"write_failed")),
     %% The only copy of the original script was in memory; it is kept, with
@@ -289,3 +318,23 @@ collect(Port,Acc) -> receive
     {Port,{exit_status,0}} -> iolist_to_binary(lists:reverse(Acc));
     {Port,{exit_status,S}} -> error({command_failed,S,Acc})
 end.
+
+remote_tag_deadline_test_() ->
+    {timeout, 20, fun() -> with_dir(fun(Root) ->
+        Git = filename:join(Root, "git"),
+        ok = file:write_file(Git, ~"""
+            #!/bin/sh
+            test "$GIT_TERMINAL_PROMPT" = 0 && test "$GCM_INTERACTIVE" = never || exit 2
+            test "$*" = '-c credential.interactive=false ls-remote --tags -- fixture' || exit 3
+            if test -f stall; then trap '' TERM; sleep 16; exit 4; fi
+            printf 'abc\trefs/tags/v0.1.0\n'
+            """),
+        ok = file:change_mode(Git, 8#755),
+        Path = os:getenv("PATH"),
+        try
+            true = os:putenv("PATH", Root ++ ":" ++ Path),
+            ?assertEqual(["v0.1.0"], zev_cli_upgrade:remote_tags(Root, "fixture", 1000)),
+            ok = file:write_file(filename:join(Root, "stall"), <<>>),
+            ?assertThrow({cli_error, "Listing release tags took longer" ++ _}, zev_cli_upgrade:remote_tags(Root, "fixture", 1000))
+        after os:putenv("PATH", Path) end
+    end) end}.

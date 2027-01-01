@@ -1,0 +1,21 @@
+async function watchBoard() {
+  const { connect } = await import('/zev-socket.js');
+  const response = await fetch('/board');
+  if (response.status === 401) throw Error('Sign in before watching the board');
+  if (!response.ok) throw Error('Board unavailable');
+  const initial = await response.json();
+  let latest = initial;
+  const client = connect('wss://' + location.host + '/socket', {
+    retries: 0,
+    onStatus(status) {
+      if (status === 'closed') document.querySelector('#column').textContent = 'offline';
+    },
+  });
+  client.join('board', {}, {
+    onState(board) {
+      latest = board;
+      document.querySelector('#column').textContent = board.column;
+    },
+  });
+  return { initial, latest: () => latest, stop: () => client.close() };
+}

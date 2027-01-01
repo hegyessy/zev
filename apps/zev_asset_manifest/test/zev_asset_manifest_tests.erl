@@ -108,6 +108,20 @@ base_test_() ->
     [?_assertEqual(ok, zev_asset_manifest:validate_base(B)) || B <- Good] ++
         [?_assertException(error, {invalid_asset_manifest, _}, zev_asset_manifest:validate_base(B)) || B <- Bad].
 
+chunked_verify_test() -> temporary(fun(Root) ->
+    Body = binary:copy(~"abc", 50000),
+    Path = ~"app.js",
+    Hash = binary:encode_hex(crypto:hash(sha256, Body), lowercase),
+    M = zev_asset_manifest:create(#{~"app" => Path},
+        #{Path => #{sha256 => Hash, bytes => byte_size(Body)}}),
+    ok = file:make_dir(filename:join(Root, "empty")),
+    File = filename:join(Root, Path),
+    write(File, Body),
+    ?assertEqual(ok, zev_asset_manifest:verify(M, Root)),
+    write(File, <<(binary:part(Body, 0, byte_size(Body) - 1))/binary, "x">>),
+    ?assertError({invalid_asset_manifest, {hash_mismatch, Path}}, zev_asset_manifest:verify(M, Root))
+end).
+
 verify_test() -> temporary(fun(Root) ->
     M = zev_asset_manifest:decode(golden()),
     write(filename:join(Root, "app.js"), ~"export {};\n"),

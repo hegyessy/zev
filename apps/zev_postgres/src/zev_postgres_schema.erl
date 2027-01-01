@@ -51,11 +51,19 @@ transaction(C, Begin, Fun) ->
             command(C, "COMMIT"),
             Result
         catch Class:Error:Stack ->
-            command(C, "ROLLBACK"),
+            %% A cleanup error must not replace the cause of a failed plan,
+            %% drift check or migration. Retire a session of uncertain state.
+            rollback_or_close(C),
             erlang:raise(Class, Error, Stack)
         end
     catch throw:{schema, Reason} -> {error, Reason}
     end.
+
+rollback_or_close(C) ->
+    try zev_postgres:rollback(C) of
+        ok -> ok;
+        _ -> zev_postgres:close(C)
+    catch _:_ -> zev_postgres:close(C) end.
 
 changes(C, Schemas) ->
     Tables = #{Table => maps:map(fun(K, D) -> column(C, K, D, Schemas) end, Fields)

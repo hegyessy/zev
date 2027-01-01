@@ -247,7 +247,8 @@ safe_path(_) -> false.
 %% no symlinks, and stay unchanged during verification. The serving adapter also
 %% compares the bodies it actually loads into its snapshot.
 -doc """
-Checks exact directory inventory, file sizes, and SHA-256 digests; returns `ok`.
+Checks the exact set of files, file sizes, and SHA-256 digests. Returns `ok`.
+Empty directories are allowed. Files are read in bounded chunks.
 Includes every indexed file, even without an entry alias. Root must be a real directory;
 descendants must be real directories/regular files, without symlinks or special
 files. Ancestors are trusted; the tree must remain unchanged during verification.
@@ -269,18 +270,32 @@ verify(Manifest, Directory) ->
     Index = files(Manifest),
     Root = filename:absname(Directory),
     regular_directory(Root),
-    Found = inventory(Root, <<>>, Index),
-    require(lists:sort(Found) =:= lists:sort(maps:keys(Index)), inventory_mismatch),
+    Found = maps:from_list(inventory(Root, <<>>, Index)),
+    require(lists:sort(maps:keys(Found)) =:= lists:sort(maps:keys(Index)), inventory_mismatch),
     maps:foreach(fun(Path, #{sha256 := Expected, bytes := Size}) ->
         Full = filename:join(Root, Path),
-        case file:read_file(Full) of
-            {ok, Body} ->
-                require(byte_size(Body) =:= Size, {size_mismatch, Path}),
-                require(hash(Body) =:= Expected, {hash_mismatch, Path});
+        require(maps:get(Path, Found) =:= Size, {size_mismatch, Path}),
+        case file:open(Full, [read, raw, binary]) of
+            {ok, File} ->
+                try
+                    Digest = file_hash(File, Path, Size, crypto:hash_init(sha256)),
+                    require(Digest =:= Expected, {hash_mismatch, Path})
+                after file:close(File) end;
             {error, Reason} -> invalid({file_error, Path, Reason})
         end
     end, Index),
     ok.
+
+file_hash(File, Path, Left, State) ->
+    case file:read(File, 65536) of
+        {ok, Chunk} ->
+            require(byte_size(Chunk) =< Left, {size_mismatch, Path}),
+            file_hash(File, Path, Left - byte_size(Chunk), crypto:hash_update(State, Chunk));
+        eof ->
+            require(Left =:= 0, {size_mismatch, Path}),
+            binary:encode_hex(crypto:hash_final(State), lowercase);
+        {error, Reason} -> invalid({file_error, Path, Reason})
+    end.
 
 regular_directory(Path) ->
     case file:read_link_info(Path) of
@@ -303,9 +318,9 @@ inventory(Root, Parent, Index) ->
             Path = case Parent of <<>> -> Name; _ -> <<Parent/binary, "/", Name/binary>> end,
             Full = filename:join(Root, Path),
             case file:read_link_info(Full) of
-                {ok, #file_info{type = regular}} ->
+                {ok, #file_info{type = regular, size = Size}} ->
                     require(maps:is_key(Path, Index), {unexpected_file, Path}),
-                    [Path];
+                    [{Path, Size}];
                 {ok, #file_info{type = directory}} ->
                     require(safe_path(Path), {unexpected_file, Path}),
                     inventory(Root, Path, Index);

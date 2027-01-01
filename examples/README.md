@@ -1,5 +1,7 @@
 # Examples
 
+[Board](board/README.md) recovers a signed-in socket and a committed move after a server crash.
+
 [Metrics](metrics/README.md) separates a slow data read from a slow subscriber in a standalone OTP app and a Live board.
 
 [Peers](peers/README.md) tests board notifications, expiring attendance and a meeting that combines both libraries.

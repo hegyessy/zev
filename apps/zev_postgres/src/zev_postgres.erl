@@ -10,6 +10,9 @@ Dates use native dates. UTC timestamps use `timestamptz` constrained to whole se
 A store owns one session. Inside transactions, reading one row by primary key
 reserves it for editing. A competing reader waits for the owner to finish, up
 to the lock timeout. The adapter never replays a callback or a statement.
+A failed schema operation returns its original error even if rollback
+fails. In that case the adapter closes the session. Reopen the store
+and inspect its plan before retrying.
 
 Ordinary and snapshot reads can share prepared statements for the lifetime
 of the session. The adapter sets `plan_cache_mode` to `force_custom_plan` so

@@ -134,7 +134,7 @@ For private data, use [current access checks](#limits). Scope the query to the s
 
 ## Share updates across tabs {#shared}
 
-A service dashboard counts every request. Each tab watches one feed and only needs the latest count. Use `zev_events` to wake readers, add `zev_batch` when updates come in bursts, and use `zev_presence` if you also need to know who is watching. All three modules come with `zev_web`. In the source preview they also work independently through [channels](/docs/channels#server). Live keeps its usual POST and event stream.
+A service dashboard counts every request. Each tab watches one feed and only needs the latest count. Use `zev_events` to wake readers, add `zev_batch` when updates come in bursts, and use `zev_presence` if you also need to know who is watching. All three modules come with `zev_web`. They also work independently through [channels](/docs/channels#server). Live keeps its usual POST and event stream.
 
 **Source checkout.** These examples use the current Ze'ev source. From the repository root with OTP 28, run `rebar3 compile`, then `erl -pa _build/default/lib/*/ebin`. Paste each block once in the same fresh Erlang shell. The shell plays both the counter and a connected tab so you can see the order of operations.
 

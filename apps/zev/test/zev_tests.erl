@@ -275,3 +275,9 @@ receive_all(Socket, Acc) ->
         {error, closed} -> iolist_to_binary(lists:reverse(Acc));
         Error -> error(Error)
     end.
+
+api_options_test() ->
+    App = zev:compile(zev_test_hello_app, #{port => 0, early_errors => json,
+        error_handler => fun zev_api:framework_error/1}),
+    #{status := 404, body := Body} = zev_web:handle(App, zev_web:request(get, ~"/missing")),
+    ?assertEqual(#{~"error" => ~"not_found"}, json:decode(iolist_to_binary(Body))).

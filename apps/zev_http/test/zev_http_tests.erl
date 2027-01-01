@@ -1,6 +1,14 @@
 -module(zev_http_tests).
 -include_lib("eunit/include/eunit.hrl").
 
+websocket_response_test() ->
+    Upgrade = #{status => 101, headers => #{}, body => <<>>, websocket => {?MODULE, []}},
+    ?assertEqual(Upgrade, zev_http:validate(Upgrade)),
+    lists:foreach(fun(R) -> ?assertError(invalid_response, zev_http:validate(R)) end,
+        [maps:remove(websocket, Upgrade), Upgrade#{status := 200},
+         Upgrade#{body := ~"invalid"}, Upgrade#{stream => #{}},
+         Upgrade#{websocket := {42, []}}]).
+
 middleware_order_test() ->
     Outer = fun(Req, Next) -> [outer, Next(Req), outer_done] end,
     Inner = fun(Req, Next) -> [inner, Next(Req), inner_done] end,

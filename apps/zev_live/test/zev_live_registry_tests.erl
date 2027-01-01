@@ -2,6 +2,14 @@
 -include_lib("eunit/include/eunit.hrl").
 -export([mount/1, handle_event/3, handle_info/2, render/1, allowed/0, allowed/1]).
 
+unexpected_call_test() ->
+    with_limits(#{}, fun() ->
+        Registry = whereis(zev_live_registry),
+        ?assertEqual({error, unavailable}, gen_server:call(Registry, unexpected)),
+        ?assertEqual(Registry, whereis(zev_live_registry)),
+        ?assertEqual({error, gone}, zev_live_registry:lookup(~"unknown", ~"binding"))
+    end).
+
 limits_validation_test() ->
     Previous = application:get_env(zev_live, limits),
     try

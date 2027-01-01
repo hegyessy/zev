@@ -16,6 +16,8 @@
 <p><code>zev add tailwind [--preflight|--no-preflight] [--dry-run]</code></p>
 <p>Adds Tailwind to an existing app. <code>--dry-run</code> previews changes. It asks whether to enable the Preflight browser reset when run in a terminal; Enter means No. <code>--preflight</code> and <code>--no-preflight</code> choose without prompting, including previews. Noninteractive runs default to no reset. Edit <code>assets/tailwind.css</code> afterward; see <a href="/docs/tailwind">setup requirements</a>.</p>
 <pre tabindex="0"><code>zev add tailwind --dry-run</code></pre>
+<h3 id="add-channels">add channels</h3>
+<p><code>zev add channels [--dry-run]</code> adds <code>zev_channels</code> and <code>zev_websocket</code> to dependencies and OTP applications using the existing framework pin. The generators require the 0.14.0 CLI and matching application packages.</p>
 <h3 id="add-live">add live</h3>
 <p><code>zev add live [--dry-run]</code></p>
 <p>Adds <code>zev_live</code>, <code>zev_html</code>, browser sessions and CSRF support to a recognizable generated app, retaining compatible existing session settings, static configuration and view layout. Adds <code>fun zev_live:assets/0</code> to static includes once. Preview the atomic file plan with <code>--dry-run</code>; repeating setup preserves compatible configuration. Custom or conflicting configuration is refused before changes, with manual steps. Keep the CLI and all framework dependencies on the same version. See <a href="/docs/live-components">Live components</a>.</p>
@@ -134,6 +136,10 @@ zev: Cannot safely edit src/APP.erl: config/0 uses the macro ?SITE_NAME on line 
 <p><code>zev generate blog NAME --path PATH [--dry-run]</code></p>
 <p>Creates a public journal with a listing page, ordinary and feature article layouts, Markdown posts, adjacent CSS, tests and <code>docs/generated/NAME_blog.md</code>. It installs the optional content packages and adds a collection declaration while preserving the existing home page and site layout. <code>NAME</code> is a single snake_case name; <code>--path</code> is a required non-root literal path, such as <code>/journal</code>.</p>
 <p>The collection's <code>index</code> selects the listing module, and its <code>path</code> owns the listing, article, backlink and asset addresses. No per-post routes are needed. Existing files, route collisions, disabled views, renderer alias clashes and computed configuration are refused before writes. For custom apps, use explicit library configuration instead of the generator. Use matching versions as described under <a href="#add-content">add content</a>.</p>
+<h3 id="generate-api">generate api</h3>
+<p><code>zev generate api NAME [--path PATH] [--no-route] [--dry-run]</code> creates a public GET and POST at <code>/api/NAME</code> and tests. POST accepts a JSON message of 1–256 bytes and returns the byte count. Add guards before accessing private data.</p>
+<h3 id="generate-channel">generate channel</h3>
+<p><code>zev generate channel NAME [--path PATH] [--manual-setup] [--no-route] [--dry-run]</code> adds the channel packages, a native WebSocket GET route at <code>/socket/NAME</code>, callbacks and tests. Joins are denied until you implement credential verification and topic access checks. Use <code>--manual-setup</code> to manage dependencies and OTP applications yourself. Both generators accept <code>--no-route</code> to print routes for manual placement.</p>
 <h3 id="generate-live">generate live</h3>
 <p><code>zev generate live NAME [--path PATH] [--manual-setup] [--no-route] [--dry-run]</code></p>
 <p>Creates <code>src/APP_NAME_live.erl</code> and a test. The default leaves routes and templates alone. Add the component to an existing page as shown in <a href="/docs/live-components#components">Live components</a>. Generation includes <a href="#add-live">live setup</a> unless you pass <code>--manual-setup</code>.</p>

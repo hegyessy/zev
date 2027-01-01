@@ -48,10 +48,15 @@ subscriber_budget_test() ->
         ok = supervisor:terminate_child(zev_channels_sup, zev_events),
         ok = application:set_env(zev_channels, max_subscribers, 4),
         ok = application:set_env(zev_channels, max_channel_subscribers, 5),
-        ?assertError({badmatch, false}, zev_events:init([])),
+        ?assertError({invalid_option, channels, max_channel_subscribers, {exceeds, max_subscribers}},
+            zev_events:init([])),
         ok = application:set_env(zev_channels, max_channel_subscribers, 3),
         ok = application:set_env(zev_channels, max_subscribers_per_identity, 0),
-        ?assertError({badmatch, false}, zev_events:init([])),
+        ?assertError({invalid_option, channels, max_subscribers_per_identity, expected_positive_integer},
+            zev_events:init([])),
+        ok = application:set_env(zev_channels, max_subscribers_per_identity, 4),
+        ?assertError({invalid_option, channels, max_subscribers_per_identity, {exceeds, max_channel_subscribers}},
+            zev_events:init([])),
         [ok = application:set_env(zev_channels, Key, N) || {Key, N} <- Limits],
         {ok, _} = supervisor:restart_child(zev_channels_sup, zev_events),
         A = join(T, editor),
@@ -237,6 +242,7 @@ wrong_shape_is_logged_test() ->
         assert_callback_report(Function, Arity, bad_return, from(Pid, Events))
     end || {Point, Step, Function, Arity} <- [
         {{returns, init}, join, init, 3},
+        {{returns, init_error}, join, init, 3},
         {{returns, view, 1}, join, view, 1},
         {{returns, view, 2}, refresh, view, 1},
         {{returns, handle_request}, request, handle_request, 2}]],
@@ -301,6 +307,7 @@ invalid_options() ->
      {#{topics => [?OPTION | ?OPTION]}, topics, expected_topic_list},
      {#{topics => [{?OPTION, N} || N <- lists:seq(1, 17)]}, topics, expected_topic_list},
      {#{window => ?OPTION}, window, expected_milliseconds_or_mailbox},
+     {#{window => 16#100000000}, window, expected_milliseconds_or_mailbox},
      {#{window => -1}, window, expected_milliseconds_or_mailbox},
      {#{window => 1.5}, window, expected_milliseconds_or_mailbox},
      {#{window => leading}, window, expected_milliseconds_or_mailbox},
@@ -341,6 +348,7 @@ valid_options_join_test() ->
             #{topics => [{board, N rem 16} || N <- lists:seq(1, 40)]},
             #{window => 0},
             #{window => 20},
+            #{window => 16#ffffffff},
             #{window => mailbox},
             #{signal => change},
             #{topics => [{board, 2}], window => mailbox, signal => change}]],
@@ -488,3 +496,32 @@ logged() -> receive {log, Event} -> [Event | logged()] after 0 -> [] end.
 log(Event, #{config := Owner}) ->
     Owner ! {log, Event},
     ok.
+
+non_owner_request_test() ->
+    T = setup(),
+    Worker = join(T, editor),
+    Parent = self(),
+    try
+        Other = spawn(fun() ->
+            Parent ! {self(), zev_channels:request(Worker, 1, #{write => 3})}
+        end),
+        receive {Other, Result} -> ?assertEqual({error, forbidden}, Result)
+        after 1000 -> error(no_refusal) end,
+        ?assertEqual(0, ets:lookup_element(T, T, 2)),
+        ?assertEqual({ok, #{saved => 4}}, zev_channels:request(Worker, 1, #{write => 4})),
+        _ = next(Worker, 4)
+    after zev_channels:leave(Worker) end.
+
+private_worker_test() ->
+    _ = setup(),
+    {ok, Worker, _} = zev_channels:join(?FAULTY, identity(#{}), ?TOPIC, #{}),
+    try
+        {status, Worker, _, [_, _, _, _, Report]} = sys:get_status(Worker),
+        ?assertEqual(nomatch, binary:match(term_to_binary(Report), ?MARKERS)),
+        ok = sys:suspend(Worker),
+        try
+            Worker ! ?IDENTITY,
+            ?assertEqual({messages, []}, process_info(Worker, messages)),
+            ?assertMatch({message_queue_len, N} when N >= 1, process_info(Worker, message_queue_len))
+        after sys:resume(Worker) end
+    after zev_channels:leave(Worker) end.

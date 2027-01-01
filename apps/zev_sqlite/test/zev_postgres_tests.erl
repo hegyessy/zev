@@ -15,6 +15,7 @@ postgres_test_() ->
                                     {timestamp, fun timestamp/1},
                                     {unsafe_migration, fun unsafe_migration/1},
                                     {atomic_migration, fun atomic_migration/1},
+                                    {rollback_failure, fun rollback_failure/1},
                                     {native_transaction, fun native_transaction/1},
                                     {report_types, fun report_types/1},
                                     {lost_reply, fun lost_reply/1},
@@ -157,7 +158,12 @@ read_capacity(Options) ->
             Where = lists:duplicate(N, {id, gt, 0}),
             zev_store:all(S, library_book, #{where => Where})
         end,
-        ?assertEqual({ok, [Book]}, Read(300)),
+        %% Exceed the 4 KiB statement cache limit within the public
+        %% 128-comparison budget. Each qualified null check takes 29 bytes
+        %% plus the AND separating it from the next one.
+        ?assertEqual({error, invalid_query}, Read(129)),
+        Long = #{where => lists:duplicate(128, {catalog_number, eq, null})},
+        ?assertEqual({ok, [Book]}, zev_store:all(S, library_book, Long)),
         ?assertEqual(0, prepared(S)),
         [?assertEqual({ok, [Book]}, Read(N)) || N <- lists:seq(1, 20)],
         ?assertEqual(16, prepared(S)),
@@ -282,3 +288,39 @@ commit_status(Options) ->
         {error, _} = zev_postgres:query(C, "SELECT 1/0", []),
         ?assertEqual({error, unavailable}, zev_postgres:commit(C))
     end).
+
+%% Let a real session execute BEGIN and the migration lock. Simulate a
+%% failed rollback while the transaction is still open. Only the adapter's
+%% close can retire this connection and release the lock.
+rollback_failure(Options) ->
+    {Pid, Watch} = spawn_monitor(fun() ->
+        {ok, C} = zev_postgres:open(Options),
+        forward(C)
+    end),
+    Invalid = #{book => #{table => pg_reserved, fields => #{}}},
+    try
+        ?assertEqual({error, {reserved_table, pg_reserved}}, zev_postgres:migrate(Pid, Invalid)),
+        receive
+            {'DOWN', Watch, process, Pid, Reason} -> ?assertEqual(normal, Reason)
+        after 1000 -> error(session_not_retired)
+        end,
+        with_session(Options, fun(C) ->
+            ?assertEqual({error, {reserved_table, pg_reserved}}, zev_postgres:migrate(C, Invalid)),
+            ?assertEqual({ok, []}, zev_postgres:plan(C, #{}))
+        end)
+    after exit(Pid, kill), demonitor(Watch, [flush]) end.
+
+forward(C) ->
+    receive
+        {'$gen_call', From, {command, epgsql_cmd_squery, SQL}} when SQL =:= "ROLLBACK"; SQL =:= ~"ROLLBACK" ->
+            gen_server:reply(From, {error, closed}),
+            receive
+                {'$gen_cast', stop} ->
+                    Ref = monitor(process, C),
+                    ok = zev_postgres:close(C),
+                    receive {'DOWN', Ref, process, C, normal} -> ok end
+            end;
+        {'$gen_call', From, Request} ->
+            gen_server:reply(From, gen_server:call(C, Request)),
+            forward(C)
+    end.

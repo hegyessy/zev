@@ -1,0 +1,49 @@
+#!/usr/bin/env escript
+-mode(compile).
+main([Action, Dir, Name]) ->
+    match = re:run(Name, ~S"^board_[a-f0-9]{32}\z", [{capture, none}]),
+    ok = code:add_pathsa(filelib:wildcard("_build/default/lib/*/ebin")),
+    case os:getenv("BOARD_TEST_PG_PORT") of
+        false ->
+            {ok, _} = application:ensure_all_started(zev_sqlite),
+            File = filename:join(Dir, "board.db"),
+            true = filelib:is_regular(File),
+            {ok, Db} = esqlite3:open(File),
+            try
+                ok = esqlite3:exec(Db, "PRAGMA busy_timeout=3000"),
+                ok = esqlite3:exec(Db, lists:flatten(fault(Action, "")))
+            after esqlite3:close(Db) end;
+        _ -> postgres(Action, Dir, Name)
+    end.
+
+postgres(Action, Dir, Name) ->
+    {ok, _} = application:ensure_all_started(zev_postgres),
+    Conn = #{host => "127.0.0.1", port => list_to_integer(os:getenv("BOARD_TEST_PG_PORT")),
+        username => "postgres", password => os:getenv("BOARD_TEST_PG_PASSWORD"), database => "postgres"},
+    {ok, C} = epgsql:connect(Conn),
+    try
+        case Action of
+            "create" ->
+                Spec = #{connection => Conn, schema => list_to_binary(Name)},
+                ok = file:write_file(filename:join(Dir, "postgres.config"), io_lib:format("~p.~n", [Spec])),
+                {ok, [], []} = epgsql:squery(C, ["CREATE SCHEMA ", Name]);
+            "drop" ->
+                {ok, [], []} = epgsql:squery(C, ["DROP SCHEMA ", Name, " CASCADE"]);
+            _ ->
+                {ok, [], []} = epgsql:squery(C, fault(Action, Name ++ "."))
+        end
+    after epgsql:close(C) end.
+
+%% Only the disposable fixture schema or file is affected.
+fault("reject", "") ->
+    "CREATE TRIGGER reject_receipt BEFORE INSERT ON board_moves "
+    "BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END";
+fault("allow", "") -> "DROP TRIGGER reject_receipt";
+fault("reject", Schema) ->
+    ["ALTER TABLE ", Schema, "board_moves ADD CONSTRAINT reject_receipt CHECK (false) NOT VALID"];
+fault("allow", Schema) ->
+    ["ALTER TABLE ", Schema, "board_moves DROP CONSTRAINT reject_receipt"];
+fault("hide", Schema) ->
+    ["ALTER TABLE ", Schema, "board_moves RENAME TO paused_moves"];
+fault("restore", Schema) ->
+    ["ALTER TABLE ", Schema, "paused_moves RENAME TO board_moves"].

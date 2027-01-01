@@ -39,6 +39,24 @@ independent_export_test() ->
         end, [<<>>, <<"/zev">>])
     end).
 
+encoded_asset_test() ->
+    with_directory(fun(Directory) ->
+        Entries = [{page, ~"/"}, {asset, ~"/assets/icon@2x.png"}],
+        Export = fun(Link) ->
+            Render = fun
+                (~"/") -> [~"<img src='", Link, ~"'>"];
+                (~"/assets/icon@2x.png") -> <<1, 2, 3>>
+            end,
+            zev_static:export(Directory, Entries, Render, #{prefix => ~"/demo"})
+        end,
+        Export(~"/assets/icon%402x.png?v=2"),
+        contains(read(Directory, "index.html"), ~"/demo/assets/icon%402x.png?v=2"),
+        ?assertEqual(ok, zev_static:validate(Directory)),
+        Twice = ~"/assets/icon%25402x.png",
+        ?assertError({unexported_link, ~"/", Twice}, Export(Twice)),
+        ?assertEqual(ok, zev_static:validate(Directory))
+    end).
+
 at_sign_asset_test() ->
     with_directory(fun(Directory) ->
         Render = fun

@@ -3,7 +3,7 @@
 -moduledoc false.
 -compile(warn_missing_doc).
 -include_lib("kernel/include/file.hrl").
--export([apply/4, read/1, project_root/1]).
+-export([apply/4, read/1, project_root/1, regular_or_missing/2]).
 
 apply(Root, Plan, Kind, DryRun) ->
     preflight(Root, Plan, Kind),
@@ -45,6 +45,16 @@ preflight(Root, Plan, Kind) ->
             {delete, _, Old, _} -> regular(Path), unchanged(Path, Old)
         end
     end, Plan).
+
+-doc false.
+regular_or_missing(Root, Relative) ->
+    parents(Root, lists:droplast(filename:split(Relative))),
+    Path = filename:join(Root, Relative),
+    case file:read_link_info(Path) of
+        {error, enoent} -> false;
+        {ok, #file_info{type = regular}} -> true;
+        _ -> fail(["Expected a regular file or an absent path: ", Path])
+    end.
 
 parents(_, []) -> ok;
 parents(Root, [Part | Rest]) ->

@@ -24,7 +24,7 @@ init_site(Module, Overrides) ->
         true -> Module:children();
         false -> []
     end,
-    Transport0 = maps:with([port, ip, max_body_bytes, body_timeout_ms, idle_timeout_ms, max_connections], Config),
+    Transport0 = maps:with([port, ip, max_body_bytes, early_errors, body_timeout_ms, idle_timeout_ms, max_connections], Config),
     Transport = case maps:get(cors, Config) of
         false -> Transport0;
         Cors -> Transport0#{early_error_headers => zev_cors:early_error_headers(Cors)}

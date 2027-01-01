@@ -43,7 +43,7 @@ notifier also answers `unavailable`, and writes no such report.
 
 -doc """
 Optional sources for a worker. `topics` selects 1–16 exact event terms.
-`window` accepts milliseconds (default zero) or `mailbox` to group signals
+`window` accepts 0 to 4294967295 milliseconds (default zero) or `mailbox` to group signals
 already queued at this membership. See `zev_batch:new/1`. An application
 with its own bounded notifier can instead provide a `signal` atom sent
 directly to the worker. Rearm that source when reading the view.
@@ -120,8 +120,8 @@ Wait for one correlated reply. Use a fresh ID. `{ok, Map}` and your own
 `{error, Reason}` are replies from `handle_request/2`. The membership adds
 these reasons.
 
-- `{error, forbidden}`: `authorize/3` refused the command, so
-  `handle_request/2` did not run. The membership continues.
+- `{error, forbidden}`: the caller is not the owner or `authorize/3`
+  refused the command. `handle_request/2` did not run. The membership continues.
 - `{error, revoked}`: view access was revoked and the membership ended before
   a reply. The command may have run and committed, for example when it
   removed the caller's own access.
@@ -158,7 +158,8 @@ or membership termination. IDs correlate replies and do not deduplicate
 writes. Bound outstanding IDs before dispatch and monitor the worker. Prefer
 `request/3` for a single caller without pipelining.
 
-A reply of `{error, forbidden}` from `authorize/3` means `handle_request/2`
+A non-owner request or failed authorization returns `{error, forbidden}`.
+In either case the handler
 did not run. `{zev_channel, Pid, revoked}` or DOWN without a reply leaves
 every outstanding ID uncertain: the command may have run and committed.
 Rejoin and read fresh state before deciding.
@@ -176,6 +177,7 @@ leave(Pid) -> gen_server:cast(Pid, {self(), leave}).
 
 -doc false.
 init({Owner, Mod, Identity, Topic, Params}) ->
+    process_flag(sensitive, true),
     monitor(process, Owner),
     {ok, #{owner => Owner, mod => Mod, identity => Identity, topic => Topic,
            credit => ready, dirty => false}, {continue, Params}}.
@@ -228,7 +230,7 @@ callback(Mod, Function, Args) ->
 
 shaped(authorize, _) -> true;
 shaped(init, {ok, _, _}) -> true;
-shaped(init, {error, _}) -> true;
+shaped(init, {error, Reason}) -> is_atom(Reason);
 shaped(view, {View, _}) -> is_map(View);
 shaped(handle_request, {ok, Value, _}) -> is_map(Value);
 shaped(handle_request, {error, Reason, _}) -> is_atom(Reason);
@@ -274,7 +276,7 @@ valid(topics, Topics) ->
         Count -> Count >= 1 andalso Count =< 16
     catch error:_ -> false
     end;
-valid(window, Window) -> Window =:= mailbox orelse (is_integer(Window) andalso Window >= 0);
+valid(window, Window) -> Window =:= mailbox orelse (is_integer(Window) andalso Window >= 0 andalso Window =< 16#ffffffff);
 valid(signal, Signal) -> is_atom(Signal).
 
 -doc false.
@@ -298,7 +300,7 @@ format_report(#{event := zev_channels_invalid_options, callback := {Mod, Functio
         {options, expected_atom_keys} -> "every key must be an atom";
         {options, {unknown_keys, Keys}} -> io_lib:format("unknown keys ~0tp", [Keys]);
         {topics, _} -> "topics must be a list of 1 to 16 distinct terms";
-        {window, _} -> "window must be a whole number of milliseconds, zero or more, or mailbox";
+        {window, _} -> "window must be 0 to 4294967295 milliseconds or mailbox";
         {signal, _} -> "signal must be an atom"
     end,
     {"Channel callback ~ts:~ts/~B returned invalid options, so the join failed with unavailable: ~ts. "
@@ -329,6 +331,9 @@ handle_cast({Owner, request, Id, Request}, S = #{owner := Owner, mod := Mod, sta
             false -> revoked(S)
         end
     catch _:_ -> {stop, normal, S} end;
+handle_cast({Caller, request, Id, _}, S) when is_pid(Caller) ->
+    Caller ! {zev_channel, self(), {reply, Id, {error, forbidden}}},
+    {noreply, S};
 handle_cast(_, S) -> {noreply, S}.
 
 -doc false.

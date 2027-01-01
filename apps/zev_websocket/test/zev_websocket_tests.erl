@@ -12,6 +12,12 @@
 -define(COOKIE, ~"session=COOKIE-MARKER").
 -define(ORIGIN, ~"https://ORIGIN-MARKER.example").
 
+assets_test() ->
+    #{~"zev-socket.js" := Module} = zev_websocket:assets(),
+    ?assertMatch({_, _}, binary:match(Module, ~"export function connect(")),
+    {ok, Types} = file:read_file(filename:join(code:priv_dir(zev_websocket), "zev-socket.d.ts")),
+    ?assertMatch({_, _}, binary:match(Types, ~"export function connect(")).
+
 options_test() ->
     Valid = #{handler => ?MODULE, origins => [~"https://board.example"]},
     ?assertEqual(Valid, zev_websocket:options(Valid)),
@@ -23,7 +29,8 @@ options_test() ->
 %% Each mistake, with the option and reason it must be reported under.
 invalid_options() ->
     Valid = #{handler => ?MODULE},
-    [{handler, required, #{}},
+    [{close_codes, expected_legacy_or_actions, Valid#{close_codes => ?TOKEN}},
+     {handler, required, #{}},
      {handler, required, #{origins => []}},
      %% A loaded module with none of the callbacks, one with all but
      %% authenticate/1, one that does not exist, and a name that is not a module.
@@ -104,6 +111,16 @@ assert_private(Term) ->
     ?assertEqual(nomatch, binary:match(Text,
         [?TOKEN, ?IDENTITY, ~"COOKIE-MARKER", ~"ORIGIN-MARKER"])).
 
+session_origin_test() ->
+    Allowed = ~"https://board.example",
+    Opts = {session, ?IDENTITY, #{handler => ?MODULE, origins => [Allowed]}},
+    Req = #{headers => #{~"origin" => Allowed}, pid => self(), streamid => 1},
+    ?assertMatch({cowboy_websocket, _, _, _}, zev_websocket:init(Req, Opts)),
+    lists:foreach(fun(Headers) ->
+        ?assertMatch({ok, _, none}, zev_websocket:init(Req#{headers := Headers}, Opts))
+    end, [#{}, #{~"origin" => ~"null"}, #{~"origin" => ~"https://other.example"},
+          #{~"origin" => Allowed, ~"authorization" => ?TOKEN}]).
+
 origin_test() ->
     Allowed = ~"https://board.example",
     Opts = #{handler => ?MODULE, origins => [Allowed]},
@@ -112,6 +129,35 @@ origin_test() ->
     ?assertMatch({ok, _, _}, zev_websocket:init(Req, #{handler => ?MODULE})),
     Other = Req#{headers => #{~"origin" => ~"https://board.example.evil"}},
     ?assertMatch({ok, _, _}, zev_websocket:init(Other, Opts)).
+
+session_join_test() ->
+    Origin = ~"https://board.example",
+    Opts = {session, {self(), ?IDENTITY}, #{handler => ?MODULE, origins => [Origin]}},
+    {cowboy_websocket, _, S, _} = zev_websocket:init(#{headers => #{~"origin" => Origin}}, Opts),
+    ok = init_socket(S),
+    Join = #{id => 1, op => join, topic => room},
+    {#{~"error" := ~"invalid"}, S1} = text(send(Join#{token => invalid}, S)),
+    receive checked -> error(mixed_credential_checked) after 0 -> ok end,
+    {[], Pending} = send(Join, S1),
+    receive {member, _} -> ok after 1000 -> error(no_member) end,
+    {#{~"ok" := true}, Joined} = next(Pending),
+    ok = zev_websocket:terminate(stop, #{}, Joined).
+
+action_codes_test() ->
+    {cowboy_websocket, _, S, _} = zev_websocket:init(#{headers => #{}},
+        #{handler => ?MODULE, close_codes => actions}),
+    ok = init_socket(S),
+    ?assertMatch({[{close, 4400, <<>>}], _}, send(#{id => 0}, S)),
+    ?assertMatch({[{close, 4400, <<>>}], _}, send(#{id => 1, slot => <<>>}, S)),
+    ?assertMatch({[{close, 4408, <<>>}], _}, zev_websocket:websocket_info(authenticate, S)),
+    {[], P} = send(#{id => 1, op => join, topic => private, token => alice}, S),
+    ?assertMatch({[{close, 4401, <<>>}], _}, event(P)),
+    ok = zev_websocket:terminate(stop, #{}, P),
+    Bad = #{id => 1, op => join, topic => room, token => wrong},
+    Denied = lists:foldl(fun(_, Acc) ->
+        {#{~"error" := ~"forbidden"}, Next} = text(send(Bad, Acc)), Next
+    end, S, [1,2,3]),
+    ?assertMatch({[{close, 4429, <<>>}], _}, send(Bad, Denied)).
 
 reject_bad_frames_test() ->
     S = socket(),
@@ -292,7 +338,7 @@ invalid_output_test() ->
         {[], Echo} = send(#{id => 3, slot => b, op => echo}, Next),
         {#{~"slot" := ~"b", ~"echo" := true}, Active} = next(Echo),
         Active
-    end, S3, [huge, unencodable]),
+    end, S3, [huge, unencodable, duplicate, nested_duplicate]),
     ok = zev_websocket:terminate(stop, #{}, Final).
 
 authenticate_failure_is_logged_test() ->
@@ -390,7 +436,7 @@ socket() -> socket(#{}).
 socket(Headers) ->
     {cowboy_websocket, _, S, #{max_frame_size := 4096, idle_timeout := 60000}} =
         zev_websocket:init(#{headers => Headers}, #{handler => ?MODULE}),
-    {[], S} = zev_websocket:websocket_init(S),
+    ok = init_socket(S),
     S.
 
 join(Slot, S) ->
@@ -442,4 +488,69 @@ handle_request(#{~"op" := ~"block"}, State) -> receive resume -> {ok, #{}, State
 handle_request(#{~"op" := ~"echo"}, State) -> {ok, #{echo => true}, State};
 handle_request(#{~"op" := ~"spoof"}, State) -> {ok, #{~"slot" => ~"b"}, State};
 handle_request(#{~"op" := ~"unencodable"}, State) -> {ok, #{bad => {tuple}}, State};
+handle_request(#{~"op" := ~"duplicate"}, State) -> {ok, #{echo => 1, ~"echo" => 2}, State};
+handle_request(#{~"op" := ~"nested_duplicate"}, State) ->
+    {ok, #{items => [#{echo => 1, ~"echo" => 2}]}, State};
 handle_request(#{~"op" := ~"huge"}, State) -> {ok, #{body => binary:copy(~"a", 65536)}, State}.
+
+request_deadline_test_() ->
+    {timeout, 12, fun() ->
+        {A, S0} = join(~"a", socket()),
+        Watch = monitor(process, A),
+        {_, S1} = join(~"b", S0),
+        {[], Waiting} = send(#{id => 2, slot => a, op => block}, S1),
+        Wrong = {timeout, make_ref(), {request, ~"a", 2}},
+        ?assertEqual({[], Waiting}, zev_websocket:websocket_info(Wrong, Waiting)),
+        Timeout = receive {timeout, _, {request, ~"a", 2}} = Msg -> Msg
+            after 8000 -> error(no_request_timer) end,
+        {#{~"slot" := ~"a", ~"ended" := true}, S2} =
+            text(zev_websocket:websocket_info(Timeout, Waiting)),
+        receive {'DOWN', Watch, process, A, killed} -> ok after 1000 -> error(leaked_worker) end,
+        {_, S3} = join(~"a", S2),
+        {[], S4} = send(#{id => 2, slot => a, op => echo}, S3),
+        ?assertEqual({[], S4}, zev_websocket:websocket_info(Timeout, S4)),
+        {#{~"echo" := true}, S5} = next(S4),
+        {[], S6} = send(#{id => 2, slot => b, op => echo}, S5),
+        {#{~"slot" := ~"b", ~"echo" := true}, S7} = next(S6),
+        ok = zev_websocket:terminate(stop, #{}, S7)
+    end}.
+
+worker_exit_test() ->
+    {A, S0} = join(~"a", socket()),
+    {_, S1} = join(~"b", S0),
+    exit(A, kill),
+    Down = receive {'DOWN', _, process, A, killed} = Msg -> Msg
+        after 1000 -> error(no_worker_monitor) end,
+    {#{~"slot" := ~"a", ~"ended" := true}, S2} = text(zev_websocket:websocket_info(Down, S1)),
+    {[], S3} = send(#{id => 2, slot => b, op => echo}, S2),
+    {#{~"echo" := true}, S4} = next(S3),
+    ok = zev_websocket:terminate(stop, #{}, S4).
+
+blocked_join_timeout_test_() ->
+    {timeout, 10, fun() ->
+        ?assertEqual({error, timeout}, zev_channels:join(?MODULE, {self(), alice}, ~"slow", #{})),
+        Pid = receive {websocket_join_blocked, P} -> P after 1000 -> error(no_join) end,
+        Ref = monitor(process, Pid),
+        receive
+            {'DOWN', Ref, process, Pid, Reason} when Reason =:= killed; Reason =:= noproc -> ok
+        after 1000 -> error(leaked_join)
+        end
+    end}.
+
+%% EUnit can reuse the caller for other modules, including trace tests.
+%% Real Cowboy sockets own their process. Contain the flag in this fixture.
+init_socket(S) ->
+    Before = process_flag(sensitive, false),
+    try
+        {[], S} = zev_websocket:websocket_init(S),
+        ?assertEqual(true, process_flag(sensitive, false))
+    after process_flag(sensitive, Before) end.
+
+private_socket_test() ->
+    Before = process_flag(sensitive, false),
+    try
+        _ = socket(),
+        ?assertEqual(false, process_flag(sensitive, true)),
+        _ = socket(),
+        ?assertEqual(true, process_flag(sensitive, false))
+    after process_flag(sensitive, Before) end.

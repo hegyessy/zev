@@ -1,6 +1,14 @@
 -module(zev_router_tests).
 -include_lib("eunit/include/eunit.hrl").
 
+declaration_errors_test() ->
+    ?assertError({invalid_route, {~"GET", ~"/"}}, zev_router:compile([{~"GET", ~"/"}])),
+    ?assertError({invalid_route, {get, ~"/", home}}, zev_router:compile([{get, ~"/", home}])),
+    ?assertException(error, _, zev_router:compile(invalid)),
+    Router = zev_router:compile([{~"GET", ~"/", home}]),
+    ?assertEqual({method_not_allowed, [~"GET", ~"HEAD"]},
+                 zev_router:match(Router, ~"get", ~"/")).
+
 static_and_parameter_test() ->
     R = zev_router:compile([{<<"GET">>, <<"/users/:id">>, user},
                             {<<"GET">>, <<"/users/me">>, me}]),

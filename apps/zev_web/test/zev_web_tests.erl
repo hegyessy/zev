@@ -107,3 +107,14 @@ error_boundary_test_() ->
         Handler <- [fun(_) -> error(secret) end, fun(_) -> throw(secret) end,
             fun(_) -> exit(secret) end,
             fun(_) -> #{status => 200, body => <<>>, headers => #{<<"x">> => <<"\r\n">>}} end]].
+
+api_errors_test() ->
+    App = zev_web:compile([{get, ~"/", fun(_) -> error(private) end}],
+        [], #{error_handler => fun zev_api:framework_error/1}),
+    #{status := 500, headers := #{~"x-zev-error-id" := Id}, body := Body} =
+        zev_web:handle(App, zev_web:request(get, ~"/")),
+    ?assertEqual(#{~"error" => ~"internal_error", ~"error_id" => Id},
+        json:decode(iolist_to_binary(Body))),
+    #{status := 405, headers := #{~"allow" := ~"GET, HEAD, OPTIONS"}, body := Denied} =
+        zev_web:handle(App, zev_web:request(post, ~"/")),
+    ?assertEqual(#{~"error" => ~"method_not_allowed"}, json:decode(iolist_to_binary(Denied))).

@@ -1,0 +1,17 @@
+async function moveCard(base, token, command) {
+  const response = await fetch(new URL('/api/moves', base), {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer ' + token,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(command),
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.headers.get('content-type')?.startsWith('application/json')) {
+    throw Error('Unexpected HTTP response ' + response.status);
+  }
+  const reply = await response.json();
+  if (!response.ok) throw Error(reply.error);
+  return reply;
+}

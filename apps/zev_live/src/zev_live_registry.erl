@@ -60,7 +60,8 @@ handle_call({lookup, Id, Binding}, _, #{connections := Connections} = State) ->
             case is_process_alive(Pid) of true -> {ok, Pid}; false -> {error, gone} end;
         _ -> {error, gone}
     end,
-    {reply, Reply, State}.
+    {reply, Reply, State};
+handle_call(_, _, State) -> {reply, {error, unavailable}, State}.
 
 handle_cast(_, State) -> {noreply, State}.
 handle_info({{down, Id}, Ref, process, Pid, _}, #{connections := Connections} = State) ->

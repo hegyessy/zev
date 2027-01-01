@@ -111,33 +111,43 @@ run(Name, Options, Fun) ->
     end.
 
 checkout(Name, Options) when Options =:= #{}; Options =:= #{wait => 0} ->
-    request(Name, {borrow, now_ms() + 1000});
+    checkout_offer(Name, borrow, now_ms() + 1000);
 checkout(Name, #{wait := Wait} = Options)
         when map_size(Options) =:= 1, is_integer(Wait), Wait > 0, Wait =< 16#ffffffff ->
-    Until = now_ms() + Wait,
-    case before(Name, {wait, Until}, Until) of
+    checkout_offer(Name, wait, now_ms() + Wait);
+checkout(_, _) -> {error, invalid_run_options}.
+
+%% Even a non-queueing checkout must accept its offer before the lease
+%% starts. Otherwise a late reply reserves a worker for an absent borrower.
+checkout_offer(Name, Mode, Until) ->
+    Timeout = case Mode of borrow -> unavailable; wait -> busy end,
+    case before(Name, {Mode, Until}, Until, Timeout) of
         {ok, {{Pid, Ref}, _, none}} = Offer ->
-            Accepted = before(Name, {accept, Pid, Ref}, Until),
+            Accepted = before(Name, {accept, Pid, Ref}, Until, Timeout),
             case {now_ms() < Until, Accepted} of
                 {true, ok} -> Offer;
                 {true, Error} -> decline(Name, Pid, Ref, Error);
-                {false, _} -> decline(Name, Pid, Ref, {error, busy})
+                {false, _} -> decline(Name, Pid, Ref, {error, Timeout})
+            end;
+        {error, busy} when Mode =:= borrow ->
+            case now_ms() < Until of
+                true -> {error, busy};
+                false -> {error, unavailable}
             end;
         Error -> Error
-    end;
-checkout(_, _) -> {error, invalid_run_options}.
+    end.
 
 now_ms() -> erlang:monotonic_time(millisecond).
 
-before(Name, Message, Until) ->
+before(Name, Message, Until, Timeout) ->
     case Until - now_ms() of
         Left when Left > 0 ->
             try gen_server:call(Name, Message, Left)
             catch
-                exit:{timeout, _} -> {error, busy};
+                exit:{timeout, _} -> {error, Timeout};
                 exit:_ -> {error, unavailable}
             end;
-        _ -> {error, busy}
+        _ -> {error, Timeout}
     end.
 
 %% Acceptance may have crossed the caller's deadline. No user code has run.
@@ -219,18 +229,9 @@ handle_call(Request, From, #pool{slots = Slots, failure = Reason} = S) ->
         {_, 0, _} -> {reply, {error, Reason}, S};
         {status, _, _} ->
             {reply, {ok, #{idle => length(Idle), borrowed => Active - length(Idle)}}, S};
-        {{wait, Until}, _, _} when is_integer(Until) -> wait_for_store(From, Until, Idle, S);
         {{borrow, Until}, _, []} when is_integer(Until) -> {reply, {error, busy}, S};
-        {{borrow, Until}, _, [Pid | _]} when is_integer(Until) ->
-            case now_ms() < Until of
-                false -> {reply, {error, unavailable}, S};
-                true ->
-                    Ref = monitor(process, element(1, From)),
-                    gen_server:cast(Pid, {borrow, From, Ref}),
-                    {noreply, lease(Pid, Ref, S)}
-            end;
-        %% Anything else is a caller's mistake. Refuse it and keep serving:
-        %% a crash here would take every connection with it.
+        {{Mode, Until}, _, _} when (Mode =:= wait orelse Mode =:= borrow), is_integer(Until) ->
+            wait_for_store(From, Until, Idle, S);
         _ -> {reply, {error, invalid_request}, S}
     end.
 
@@ -243,7 +244,8 @@ lease(Pid, Ref, #pool{slots = Slots, timeout = Timeout} = S) ->
 
 %% The small fixed bound also limits the cost of removal on timeout or DOWN.
 wait_for_store(From, Until, Idle, #pool{waiting = Waiting} = S) ->
-    case now_ms() < Until andalso length(Waiting) < ?MAX_WAITERS of
+    Left = Until - now_ms(),
+    case Left > 0 andalso Left =< 16#ffffffff andalso length(Waiting) < ?MAX_WAITERS of
         false -> {reply, {error, busy}, S};
         true ->
             Ref = monitor(process, element(1, From)),

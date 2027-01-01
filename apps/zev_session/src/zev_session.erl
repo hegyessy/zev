@@ -73,9 +73,9 @@ save keeps its own response; its touch is skipped because that save already
 extended the session. A stream in that position still gets 409: its guard is
 bound to the version it read, so it could not stay open.
 
-A clear is the one commit that a missing session satisfies. The second of
-two overlapping logouts keeps its own response and removes the cookie, as it
-would have had it arrived after the first.
+If the key disappears while signing out, the store cannot tell a second
+logout from a concurrent sign-in. Return 409 without changing the cookie.
+A request that starts without a live session can still clear its cookie.
 """.
 -spec middleware(options()) -> zev_http:middleware().
 middleware(Options) ->
@@ -166,8 +166,8 @@ renew(Data, Response) when is_map(Data) -> queue({renew, Data}, Response).
 -doc """
 Queues revocation and cookie removal, e.g. logout. Later saves/touches cannot
 restore the old session; business work already performed is not undone.
-Clearing a session that an overlapping request already cleared or renewed, or
-that expired meanwhile, succeeds: the response is kept and the cookie removed.
+If a concurrent request retires the loaded key, the response becomes 409
+without a cookie change. Reload before offering sign-out again.
 A subsequent put/delete/renew raises `session_change_after_clear` at commit;
 repeated clear/ensure preserve pending revocation.
 """.
@@ -329,10 +329,8 @@ persist(clear, _, #{fresh := true}) -> {ok, clear};
 persist(clear, _, #{config := Config, key := Key}) ->
     case store(Config, {revoke, Key}) of
         ok -> {ok, clear};
-        %% A revoke conflicts only because the key is no longer live: another
-        %% request cleared or renewed it, or it expired. A clear asks for no
-        %% more than that, exactly as when this cookie arrives after the fact.
-        {error, conflict} -> {ok, clear};
+        %% A missing key can mean a concurrent renewal. Only confirm a
+        %% loaded session's logout if this request actually revoked it.
         Error -> Error
     end;
 persist(read, _, #{fresh := true}) -> {ok, none};

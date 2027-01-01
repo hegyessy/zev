@@ -1,0 +1,3 @@
+ZEV_TAILWIND_SKIP=1 rebar3 compile
+(cd tools/browser && deno task browsers)
+examples/board/verify

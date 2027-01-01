@@ -5,6 +5,8 @@
 socket_test() ->
     {ok, Started} = application:ensure_all_started(zev_websocket),
     try
+        #{~"zev-socket.js" := Module} = zev_websocket:assets(),
+        ok = file:write_file("zev-socket.mjs", Module),
         ets:new(counter, [named_table, public]),
         true = ets:insert(counter, {~"visits", 0}),
         Dispatch = cowboy_router:compile([{'_', [

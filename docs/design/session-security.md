@@ -168,9 +168,10 @@ must not reissue an old session cookie after a concurrent renewal. A request
 that only read keeps its response when a concurrent save moved the version: its
 touch changes nothing, because that save already extended the live session. It
 still conflicts once the ID is missing, expired, revoked or renewed. A logout
-is the exception among commits: it asks only that the ID it loaded be gone, so
-clearing an ID that is already missing succeeds and removes the cookie, as a
-second logout sent after the first does. Responses
+that loaded a live ID needs a confirmed revocation. If that ID disappeared
+during the request, a renewal may have created a new session. Return 409
+without changing the cookie. A logout that starts with no live session can
+still remove the stale cookie. Responses
 already sent can arrive out of order at the browser; overlapping transitions
 may still require a fresh login/bootstrap. The guarantee concerns server-side
 state and conditional commits, not control over network delivery order.

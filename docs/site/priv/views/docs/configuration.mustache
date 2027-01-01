@@ -10,6 +10,7 @@
 <tr><td><code>request_log</code></td><td><code>true</code></td><td>Boolean or <code>#{level =&gt; Level}</code>; logs request summaries.</td></tr>
 <tr><td><code>startup_log</code></td><td><code>true</code></td><td>Boolean; announces the actual URL after successful startup.</td></tr>
 <tr><td><code>middleware</code></td><td><code>[]</code></td><td>List of two-argument <a href="/docs/glossary#middleware">middleware</a> functions, in execution order.</td></tr>
+<tr><td><code>early_errors</code></td><td><code>text</code></td><td>Choose <code>json</code> for 408 and 413 during body reads. Pair with <code>fun zev_api:framework_error/1</code> for routing errors and exceptions.</td></tr>
 <tr><td><code>error_handler</code></td><td><code>false</code></td><td>A one-argument handler can render routing errors and recovered exceptions. A map such as <code>#{404 =&gt; ~"404"}</code> selects templates by HTTP status. Other errors keep their default responses. See <a href="/docs/development#error-pages">application error pages</a>.</td></tr>
 <tr><td><code>cors</code></td><td><code>false</code></td><td>Disabled or a <a href="/docs/glossary#cors">CORS</a> policy map; requires <code>zev_cors</code>.</td></tr>
 <tr><td><code>sessions</code></td><td><code>false</code></td><td>Disabled or a <a href="#sessions">session settings map</a>.</td></tr>

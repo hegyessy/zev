@@ -1,6 +1,13 @@
 -module(zev_tailwind_tests).
 -include_lib("eunit/include/eunit.hrl").
 
+binary_version_test() -> with_compiler(fun(Root, _) ->
+    Config = zev_tailwind:config(Root),
+    write_config(Root, Config#{version => ~"4.3.3"}),
+    ok = file:write_file(filename:join(Root, "assets/tailwind.css"), ~"compiled"),
+    ?assertEqual(ok, zev_tailwind:build(Root))
+end).
+
 build_publication_and_errors_test() -> with_compiler(fun(Root, Exe) ->
     Input = filename:join(Root, "assets/tailwind.css"),
     Output = filename:join(Root, "priv/static/built/tailwind.css"),
@@ -27,10 +34,20 @@ cancel_compiler_test() -> with_compiler(fun(Root, _) ->
     ok = file:write_file(filename:join(Root, "assets/tailwind.css"), <<"wait">>),
     #{port := Port, stage := Stage} = Build = zev_tailwind:start(Root),
     ?assertMatch({os_pid, _}, erlang:port_info(Port, os_pid)),
+    await_started(filename:join(Root, "started"), 100),
     ok = zev_tailwind:cancel(Build),
+    timer:sleep(1100),
+    ?assertNot(filelib:is_file(filename:join(Root, "orphan"))),
     ?assertEqual(undefined, erlang:port_info(Port)),
     ?assertNot(filelib:is_file(Stage))
 end).
+
+await_started(_, 0) -> error(no_compiler);
+await_started(Path, Left) ->
+    case filelib:is_regular(Path) of
+        true -> ok;
+        false -> timer:sleep(20), await_started(Path, Left - 1)
+    end.
 
 bounded_download_test() -> with_compiler(fun(_, Exe) ->
     {ok, Previous} = file:read_file(Exe),
@@ -92,7 +109,8 @@ config_boundaries_test() -> with_compiler(fun(Root, _) ->
         ?assertThrow({tailwind_error, _}, zev_tailwind:config(Root))
     end || {Key, Value} <- [{input, "assets/../priv/secret.css"},
         {input, "/tmp/input.css"}, {output, "priv/static/site.css"},
-        {output, "priv/static/built/../../escape.css"}, {version, "latest"}]],
+        {output, "priv/static/built/../../escape.css"}, {version, "latest"},
+        {version, 4}, {version, "4.3.3\n"}, {version, [invalid]}]],
     ok = file:delete(filename:join(Root, "tailwind.config")),
     ?assertEqual(none, zev_tailwind:start(Root))
 end).
@@ -101,7 +119,7 @@ with_compiler(Fun) ->
     Root = filename:join(os:getenv("TMPDIR", "/tmp"),
         "zev tailwind " ++ integer_to_list(erlang:unique_integer([positive]))),
     Exe = filename:join([Root, "_build", "tailwind", "4.3.3", zev_tailwind:platform()]),
-    Script = <<"#!/bin/sh\ncase $(cat \"$2\") in fail) exit 7;; wait) exec sleep 20;; esac\ncat \"$2\" > \"$4\"\n">>,
+    Script = <<"#!/bin/sh\ncase $(cat \"$2\") in fail) exit 7;; noisy) printf '\\377';; wait) trap '' TERM; touch started; sleep 1; touch orphan;; esac\ncat \"$2\" > \"$4\"\n">>,
     ok = filelib:ensure_dir(Exe),
     ok = filelib:ensure_dir(filename:join(Root, "assets/tailwind.css")),
     ok = file:write_file(Exe, Script), ok = file:change_mode(Exe, 8#755),
@@ -116,3 +134,9 @@ wait(Port) -> receive
     {Port, {exit_status, 0}} -> ok
     after 2000 -> error(compiler_timeout)
 end.
+
+invalid_output_test() -> with_compiler(fun(Root, _) ->
+    ok = file:write_file(filename:join(Root, "assets/tailwind.css"), ~"noisy"),
+    ?assertEqual(ok, zev_tailwind:build(Root)),
+    ?assertEqual({ok, ~"noisy"}, file:read_file(filename:join(Root, "priv/static/built/tailwind.css")))
+end).
