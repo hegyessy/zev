@@ -114,7 +114,7 @@ sessions(Root, App, Plan) ->
                     require(length(Keys) =:= length(lists:usort(Keys)), "Duplicate config/0 settings require manual optional setup."),
                     case lists:member(sessions, Keys) of
                         true -> Source;
-                        false -> insert(Source, offset(Source, Anno) + 2,
+                        false -> insert(Source, inside(Source, Anno),
                             [Setting, case Fields of [] -> ""; _ -> ", " end])
                     end;
                 _ -> fail("Cannot safely add sessions. config/0 must end in a literal map; retain custom configuration and add sessions manually.")
@@ -142,13 +142,13 @@ live(Root, App, Plan, Template) ->
             require(is_tuple(Session) andalso element(1, Session) =:= map,
                 "Sessions are disabled or computed. Configure sessions manually for live components and use --manual-setup for generation."),
             case [V || {map_field_assoc, _, {atom, _, static}, V} <- Fields] of
-                [] -> insert(Source, offset(Source, MapAnno) + 2,
+                [] -> insert(Source, inside(Source, MapAnno),
                     ["static => #{include => [fun zev_live:assets/0]}, "]);
                 [{map, StaticAnno, StaticFields}] ->
                     StaticKeys = [map_key(F, Path) || F <- StaticFields],
                     require(length(StaticKeys) =:= length(lists:usort(StaticKeys)), "Duplicate static settings require manual live setup."),
                     case [V || {map_field_assoc, _, {atom, _, include}, V} <- StaticFields] of
-                        [] -> insert(Source, offset(Source, StaticAnno) + 2,
+                        [] -> insert(Source, inside(Source, StaticAnno),
                             ["include => [fun zev_live:assets/0]", case StaticFields of [] -> ""; _ -> ", " end]);
                         [Include] ->
                             Entries = list_nodes(Include, "static.include"),
@@ -280,6 +280,13 @@ offset(Source, Anno) ->
     Previous = lists:sublist(Lines, Line - 1),
     Prefix = unicode:characters_to_binary(lists:sublist(unicode:characters_to_list(lists:nth(Line, Lines)), Column - 1)),
     lists:sum([byte_size(L) + 1 || L <- Previous]) + byte_size(Prefix).
+%% Where a map's first entry goes: just after its opening brace. Erlang allows
+%% white space and comments between # and {, so the brace is found, not assumed.
+inside(Source, Anno) ->
+    {ok, Tokens, _} = erl_scan:string(unicode:characters_to_list(Source), {1, 1}),
+    Map = erl_anno:location(Anno),
+    [_, {'{', Brace} | _] = lists:dropwhile(fun(Token) -> erl_anno:location(element(2, Token)) =/= Map end, Tokens),
+    offset(Source, Brace) + 1.
 insert(Source, Offset, Text) ->
     <<Before:Offset/binary, After/binary>> = Source,
     iolist_to_binary([Before, Text, After]).
@@ -335,13 +342,13 @@ collection(Root, App, Alias, Settings, Plan) ->
                     require(length(Keys) =:= length(lists:usort(Keys)), "Duplicate config settings require manual content setup."),
                     content_alias(Fields, Alias, Path),
                     case [V || {map_field_assoc, _, {atom, _, content}, V} <- Fields] of
-                        [] -> insert(Source, offset(Source, Anno) + 2,
+                        [] -> insert(Source, inside(Source, Anno),
                             [Setting, case Fields of [] -> ""; _ -> ", " end]);
                         [{map, ContentAnno, Collections}] ->
                             Names = [map_key(F, Path) || F <- Collections],
                             require(not lists:member(Alias, Names), "This content collection already exists. Choose another NAME."),
                             require(length(Names) =:= length(lists:usort(Names)), "Duplicate content collections require manual setup."),
-                            insert(Source, offset(Source, ContentAnno) + 2,
+                            insert(Source, inside(Source, ContentAnno),
                                 [atom_to_list(Alias), " => ", format(Settings), case Collections of [] -> ""; _ -> ", " end]);
                         _ -> fail("Cannot safely extend computed content configuration. Use a literal content map; no files were changed.")
                     end;
