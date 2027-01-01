@@ -1,6 +1,6 @@
 {application, zev, [
     {description, "Convenient defaults and supervised startup for the Ze'ev framework"},
-    {vsn, "0.11.1"}, {modules, []}, {registered, [zev_sup, zev_registry]},
+    {vsn, "0.12.0"}, {modules, []}, {registered, [zev_sup, zev_registry]},
     {applications, [kernel, stdlib, crypto, zev_files, zev_http, zev_web, zev_view, zev_mustache]},
     {mod, {zev_runtime, []}}
 ]}.

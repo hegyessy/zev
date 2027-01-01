@@ -49,12 +49,12 @@ try {
   await change(0);
   const stalled = await take('A', 'seq');
   await server.command('hold');
-  // One legal move plus 127 competing writes with the same revision.
+  // One legal move plus seven competing writes with the same revision.
   // The next ID must be rejected before dispatch, even with credit held.
   const move = { op: 'move', card: 2, rev: board.state.cards[1].rev, to: 'doing' };
   try {
-    for (let id = 3; id <= 131; id++) send('A', { ...move, id });
-    const busy = await take('A', 'id', 131);
+    for (let id = 3; id <= 11; id++) send('A', { ...move, id });
+    const busy = await take('A', 'id', 11);
     check(busy.ok === false && busy.error === 'unavailable');
     await play(2, 1);
     check(!inbox.some((m) => m.slot === 'A'));
@@ -62,7 +62,7 @@ try {
     await server.command('resume');
   }
   check((await take('A', 'id', 3)).ok === true);
-  for (let id = 4; id <= 130; id++) {
+  for (let id = 4; id <= 10; id++) {
     const stale = await take('A', 'id', id);
     check(stale.ok === false && stale.error === 'conflict');
   }
@@ -84,7 +84,7 @@ try {
     await pause();
   }
   console.log(
-    'PASS one socket, withheld board credit, 128 pending replies, one overload rejection, board restart, seven World moves and cleanup',
+    'PASS one socket, withheld board credit, eight pending replies, one overload rejection, board restart, seven World moves and cleanup',
   );
 } finally {
   clearTimeout(timeout);

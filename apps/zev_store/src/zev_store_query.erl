@@ -158,14 +158,26 @@ page(#{fields := Fields} = Spec, Schemas, Query, Position) ->
     end.
 
 %% Reserve enough parameters for every page before issuing the first.
-%% The bundled SQLite allows 32766. A non-null key uses two comparisons,
-%% then one parameter each for the unique ID and the limit.
+%% Each non-null sort key needs two bound values and a null comparison.
+%% The ID needs one comparison and the limit needs only a parameter.
 fits_page(Where, Order) ->
     {Keys, _} = lists:splitwith(fun({K, _}) -> K =/= id end, Order),
-    fits(Where, 2 * length(Keys) + 2).
+    fits(Where, 2 * length(Keys) + 2, 3 * length(Keys) + 1).
 
-fits(Where, Extra) ->
-    lists:sum([parameters(P) || P <- Where]) + Extra =< 32766.
+%% The parameter count alone cannot bound the depth of a chain of ANDs.
+%% Count comparisons across the entire query, including scopes and searches.
+fits(Where, Extra) -> fits(Where, Extra, 0).
+fits(Where, Extra, Reserved) ->
+    remaining(Where, 128 - Reserved) >= 0 andalso
+        lists:sum([parameters(P) || P <- Where]) + Extra =< 32766.
+
+remaining(_, Left) when Left < 0 -> -1;
+remaining([], Left) -> Left;
+remaining([{related, _, _, _, _, Inner} | Rest], Left) ->
+    remaining(Rest, remaining(Inner, Left - 1));
+remaining([{search, Keys, _} | Rest], Left) when is_list(Keys) ->
+    remaining(Rest, Left - length(Keys));
+remaining([_ | Rest], Left) -> remaining(Rest, Left - 1).
 
 parameters({related, _, _, _, _, Inner}) -> lists:sum([parameters(P) || P <- Inner]);
 parameters({search, Keys, _}) when is_list(Keys) -> length(Keys);

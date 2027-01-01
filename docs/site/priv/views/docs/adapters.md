@@ -10,7 +10,7 @@ Erlang calls a required set of functions a **behaviour**. An adapter declares on
 
 <div class="table-scroll" tabindex="0" role="region" aria-label="Adapter behaviours"><table><thead><tr><th>Job</th><th>Behaviour</th><th>Supplied modules</th></tr></thead><tbody>
 <tr><td>Rendering</td><td><code>zev_renderer</code></td><td><code>zev_mustache</code>, <code>zev_markdown</code>, <code>zev_content</code></td></tr>
-<tr><td>Sessions</td><td><code>zev_session_store</code></td><td><code>zev_session_memory</code>, <code>zev_session_mnesia</code></td></tr>
+<tr><td>Sessions</td><td><code>zev_session_store</code></td><td><code>zev_session_memory</code>, <code>zev_session_mnesia</code>, <a href="/docs/sessions#redis"><code>zev_session_redis</code></a> (source preview)</td></tr>
 <tr><td>Records</td><td><code>zev_store_adapter</code></td><td><code>zev_sqlite</code>, <code>zev_postgres</code></td></tr>
 </tbody></table></div>
 

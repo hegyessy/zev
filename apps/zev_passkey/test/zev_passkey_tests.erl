@@ -23,7 +23,7 @@ with_site(Origin, Test) ->
 %% Shows a page with a new ceremony; returns its challenge as the device sees it.
 show(Request, Cookie, UserId) ->
     {#{body := Challenge}, Next} = Request(Cookie, fun(_) ->
-        Ceremony = zev_passkey:start(UserId),
+        Ceremony = case UserId of sign_in -> zev_passkey:start(); _ -> zev_passkey:start(UserId) end,
         #{challenge := Challenge} = Ceremony,
         zev_passkey:keep(Ceremony, zev_http:text(Challenge))
     end),
@@ -41,20 +41,33 @@ journey_test() -> with_site(?ORIGIN, fun(Request) ->
     {Registered, C2} = ask(Request, C1, fun(Ctx) -> zev_passkey:register(Created, Ctx) end),
     ?assertMatch({ok, #{id := _, public_key := _, sign_count := 0}, ~"user-1"}, Registered),
     {ok, Passkey, _} = Registered,
+    {{error, expired}, _} = ask(Request, C2, fun(Ctx) -> zev_passkey:register(Created, Ctx) end),
 
-    {Get, C3} = show(Request, C2, ~"ignored"),
+    {Get, C3} = show(Request, C2, sign_in),
     Signed = zev_webauthn_test:get(Device, Get, #{count => 1}),
     ?assertEqual({ok, maps:get(id, Passkey)}, zev_passkey:credential_id(Signed)),
     {Result, C4} = ask(Request, C3, fun(Ctx) -> zev_passkey:authenticate(Signed, Passkey, Ctx) end),
     ?assertEqual({ok, 1}, Result),
+    {{error, expired}, _} = ask(Request, C4, fun(Ctx) -> zev_passkey:authenticate(Signed, Passkey, Ctx) end),
 
     %% An answer made for an earlier page's challenge is refused.
-    {_, C5} = show(Request, C4, ~"ignored"),
+    {_, C5} = show(Request, C4, sign_in),
     {Stale, _} = ask(Request, C5, fun(Ctx) -> zev_passkey:authenticate(Signed, Passkey, Ctx) end),
     ?assertEqual({error, challenge}, Stale),
     %% So is one from another browser session, which has no ceremony at all.
     {Elsewhere, _} = ask(Request, none, fun(Ctx) -> zev_passkey:authenticate(Signed, Passkey, Ctx) end),
     ?assertEqual({error, expired}, Elsewhere)
+end).
+
+purpose_and_failed_attempt_test() -> with_site(?ORIGIN, fun(Request) ->
+    Device = zev_webauthn_test:new(es256),
+    {Get, Cookie} = show(Request, none, sign_in),
+    Created = zev_webauthn_test:create(Device, Get, #{}),
+    {{error, expired}, _} = ask(Request, Cookie, fun(Ctx) -> zev_passkey:register(Created, Ctx) end),
+    {Create, Next} = show(Request, Cookie, ~"user"),
+    Valid = zev_webauthn_test:create(Device, Create, #{}),
+    {{error, invalid}, _} = ask(Request, Next, fun(Ctx) -> zev_passkey:register(~"bad", Ctx) end),
+    {{error, expired}, _} = ask(Request, Next, fun(Ctx) -> zev_passkey:register(Valid, Ctx) end)
 end).
 
 expiry_test() -> with_site(?ORIGIN, fun(Request) ->
@@ -75,7 +88,7 @@ markup_test() -> with_site(?ORIGIN, fun(Request) ->
         {zev_html:render(zev_passkey:create(Ceremony, Ctx,
             #{site => ~"Example", name => ~"A \"quoted\" <name>", exclude => [~"abc"],
               attributes => #{id => ~"new"}}, Form)),
-         zev_html:render(zev_passkey:get(Ceremony, Ctx, Form))}
+         zev_html:render(zev_passkey:get(zev_passkey:start(), Ctx, Form))}
     end),
     CreateHtml = iolist_to_binary(Create),
     ?assertMatch(<<"<pass-key id=\"new\" mode=\"create\" options=\"", _/binary>>, CreateHtml),
@@ -108,7 +121,7 @@ availability_test() ->
     with_site(~"http://127.0.0.1:4000", fun(Request) ->
         {Refused, _} = ask(Request, none, fun(Ctx) ->
             {zev_passkey:register(~"{}", Ctx),
-             catch zev_passkey:get(zev_passkey:start(~"u"), Ctx, [])}
+             catch zev_passkey:get(zev_passkey:start(), Ctx, [])}
         end),
         ?assertMatch({{error, unavailable}, {'EXIT', {{passkeys_unavailable, ~"http://127.0.0.1:4000"}, _}}}, Refused)
     end),

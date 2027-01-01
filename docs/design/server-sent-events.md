@@ -84,7 +84,7 @@ multi-node drain protocol in this slice.
 ## Session and HTML boundaries
 
 Session middleware commits before any bytes leave. Streams may read a session or
-use `ensure` (as `zev:browser()` does on GET), but cannot queue session mutations.
+explicitly use `zev_session:ensure/1` to bind a new session, but cannot queue session mutations.
 Writes remain ordinary CSRF-protected form submissions. Every snapshot rechecks an
 existing session's hashed key and version without touching its idle deadline.
 Logout, expiry, renewal, any session-data revision change, or a backend failure

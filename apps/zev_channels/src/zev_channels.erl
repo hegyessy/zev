@@ -3,7 +3,9 @@
 Authorized requests and current-state broadcasts for one local topic per worker.
 
 Start `zev_channels` with your application. Call `join/4` from the process
-that will own the membership. Pass an identity you already authenticated.
+that will own the membership. Pass a stable authenticated identity shared across that user's
+connections. Each membership with `topics` uses one `zev_events` subscriber
+slot, subject to node, channel and identity limits.
 The worker checks access, runs your `init/3`, subscribes to the selected
 `zev_events` topics, then reads the initial view. Monitor the returned pid.
 Leaving, owner exit, a monitored source going down, or loss of the notifier
@@ -140,7 +142,7 @@ subscribe(State, Opts, S) ->
     Flag = case Opts of
         #{topics := Topics} ->
             monitor(process, zev_events_pg),
-            {ok, Signal, Hub} = zev_events:subscribe(Topics),
+            {ok, Signal, Hub} = zev_events:subscribe_channel(Topics, maps:get(identity, S)),
             monitor(process, Hub),
             Signal;
         _ -> none

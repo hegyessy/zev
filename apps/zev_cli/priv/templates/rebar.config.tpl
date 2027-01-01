@@ -1,9 +1,9 @@
 {erl_opts, [debug_info, warnings_as_errors]}.
 {minimum_otp_vsn, "28"}.
 {deps, [
-    {zev, "~> 0.11.1"},
-    {zev_cli, "~> 0.11.1"},
-    {zev_dev, "~> 0.11.1"}
+    {zev, "~> 0.12.0"},
+    {zev_cli, "~> 0.12.0"},
+    {zev_dev, "~> 0.12.0"}
 ]}.
 {shell, [{apps, [@@APP@@]}]}.
 {eunit_opts, [verbose]}.

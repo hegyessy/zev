@@ -42,7 +42,9 @@ Start the address at the beginning of the text, after whitespace or after an ope
 
 Use Markdown for developer-owned files. Visitor-written Markdown is unsupported. Embedded HTML is escaped by default. Enabling `trusted_html` lets HTML through without sanitizing it. Links may be relative, anchors, `http`, `https` or `mailto`.
 
-Headings receive generated IDs. Use `## Heading {#my-id}` to keep an anchor stable when its wording changes. Default loading limits are 1 MiB per file, 16 MiB in total and five seconds per file.
+Headings receive generated IDs. Use `## Heading {#my-id}` to keep an anchor stable when its wording changes. Loading allows 1 MiB per file, 16 MiB in total and five seconds per file. Link-heavy pages can reach the time or memory limit before the size limit. Break up very long lines and split large pages.
+
+For a single UTF-8 document, `zev_markdown:compile/2` applies the same 1 MiB and five-second limits. Custom front matter parsers run in the worker and must return at most 1 MiB of UTF-8 body text. Pass required state explicitly.
 
 Loading a file does not create a route. Declare each page's address yourself, or use a [content collection](/docs/content-collections) to publish a folder. To use another rendering library, write an [adapter](/docs/adapters#write).
 

@@ -52,6 +52,89 @@ attribute_entities_test() ->
     contains(Html, ~B'title="&quot; onmouseover=&quot;bad"'),
     contains(Html, ~B'alt="&lt;image&gt;"').
 
+named_reference_coverage_test() ->
+    %% Test-only use of the pinned parser's table. A dependency upgrade
+    %% that changes this representation must update the coverage too.
+    Entities = mork@internal@entities:new(),
+    ?assert(map_size(Entities) > 2000),
+    Names = lists:sort(maps:keys(Entities)),
+    Source = iolist_to_binary(lists:join(~"|", [[~"&", N, ~";"] || N <- Names])),
+    Expected = iolist_to_binary(lists:join(~"|", [escaped(maps:get(N, Entities)) || N <- Names])),
+    #{html := Html} = compile(Source),
+    ?assertEqual(<<"<p>", Expected/binary, "</p>\n">>, Html),
+    %% Every reference that can produce a delimiter also needs
+    %% attribute coverage. Literal code is covered separately.
+    [begin
+        #{html := Link} = compile(<<"[read](guide \"&", Name/binary, ";\")">>),
+        contains(Link, <<"title=\"", (escaped(Value))/binary, "\"">>)
+    end || Name := Value <- Entities, escaped(Value) =/= Value].
+
+escaped(Value) ->
+    lists:foldl(fun({Raw, Safe}, Acc) -> binary:replace(Acc, Raw, Safe, [global]) end,
+        Value, [{~"&", ~"&amp;"}, {~"<", ~"&lt;"}, {~">", ~"&gt;"}, {<<34>>, ~"&quot;"}]).
+
+quoted_references_test() ->
+    %% Compare the parser's literal spelling in text, heading and attribute
+    %% positions. It handles backslash pairs before rendering each text node.
+    lists:foreach(fun(N) ->
+        Prefix = binary:copy(<<92>>, N),
+        Text = iolist_to_binary(lists:join(~" ", [[Prefix, Ref] || Ref <- [~"&LT;", ~"&nvlt;", ~"&amp;"]])),
+        Src = <<"# ", Text/binary, "\n\n[read](guide \"", Text/binary, "\")\n\n", Text/binary>>,
+        #{html := Html, metadata := #{title := Title}} = compile(Src),
+        Normal = re:replace(Html, ~B'<h1 id="[^"]*">', ~"<h1>", [{return, binary}]),
+        ?assertEqual(mork:to_html(mork:parse(Src)), Normal),
+        ?assertEqual(iolist_to_binary([binary:copy(<<92>>, (N-1) div 2), ~"&LT; ",
+            binary:copy(<<92>>, (N-1) div 2), ~"&nvlt; ",
+            binary:copy(<<92>>, (N-1) div 2), ~"&amp;"]), Title),
+        contains(Html, ~"&amp;LT;"),
+        contains(Html, ~"&amp;nvlt;"),
+        contains(Html, ~"&amp;amp;")
+    end, [1, 2, 3, 4]).
+
+quoted_reference_positions_test() ->
+    %% Exercise each serializer separately from the ordinary text policy.
+    %% The number of literal tag and attribute delimiters must also match
+    %% the same document with a simple word in every position.
+    Control = mork:to_html(mork:parse(positions(~"word"))),
+    lists:foreach(fun(N) ->
+        lists:foreach(fun(Entity) ->
+            Text = <<(binary:copy(<<92>>, N))/binary, Entity/binary>>,
+            Src = positions(Text),
+            #{html := Html} = compile(Src),
+            ?assertEqual(mork:to_html(mork:parse(Src)), Html),
+            [?assertEqual(length(binary:matches(Control, Char)), length(binary:matches(Html, Char)))
+                || Char <- [~"<", ~">", <<34>>]]
+        end, [~"&LT;", ~"&GT;", ~"&QUOT;", ~"&AMP;", ~"&amp;", ~"&nvlt;", ~"&nvgt;"])
+    end, [1, 2, 3, 4]).
+
+positions(Text) ->
+    <<"[read](/guide/", Text/binary, ") ![", Text/binary, "](/image/", Text/binary,
+        ") <https://example.org/", Text/binary, ">\n\n```", Text/binary, "\ncontent\n```\n">>.
+
+single_decoding_test() ->
+    #{metadata := #{title := Title}} = compile(~B'# \&amp; &amp;lt; &lt; &unknown; &#97; \"'),
+    ?assertEqual(~B'&amp; &lt; < &unknown; a "', Title).
+
+combining_reference_test() ->
+    #{html := Html, metadata := Meta} = compile(~"""
+        # &nvlt; &nvgt;
+
+        [read](guide "&nvlt; &nvgt;") and `&nvlt;` and \&nvgt;
+        """),
+    ?assertEqual(<<"<", 16#20D2/utf8, " >", 16#20D2/utf8>>, maps:get(title, Meta)),
+    contains(Html, <<"title=\"&lt;", 16#20D2/utf8, " &gt;", 16#20D2/utf8, "\"">>),
+    contains(Html, ~"<code>&amp;nvlt;</code> and &amp;nvgt;").
+
+many_links_test() ->
+    with_directory(fun(Dir) ->
+        File = filename:join(Dir, "links.md"),
+        Line = ~"[guide](/read?a=1&amp;b=2)\n",
+        ok = file:write_file(File, binary:copy(Line, 4000)),
+        Prepared = zev_markdown:prepare(Dir, #{}),
+        Html = zev_markdown:render(~"links", #{}, Prepared),
+        ?assertEqual(4000, length(binary:matches(Html, ~B'<a href="/read?a=1&amp;b=2">')))
+    end).
+
 heading_ids_test() ->
     Html = maps:get(html, compile(~"""
         # A *title*
@@ -92,6 +175,31 @@ features_test() ->
         <<"<strong>Strong</strong>">>, <<"<em>emphasis</em>">>]],
     ?assertEqual(nomatch, binary:match(Html, <<"class=\"footnotes\"">>)),
     ?assertEqual(#{}, maps:get(metadata, compile(<<"> # Nested heading\n\n## Subheading\n">>))).
+
+bounded_compile_test() ->
+    Large = binary:copy(~"x", 1024 * 1024 + 1),
+    ?assertError(markdown_size_limit, compile(Large)),
+    ?assertError(markdown_size_limit, zev_markdown:compile(~"ok",
+        #{frontmatter => fun(_) -> {#{}, Large} end})),
+    ?assertError(invalid_markdown_utf8, zev_markdown:compile(~"ok",
+        #{frontmatter => fun(_) -> {#{}, <<255>>} end})),
+    with_directory(fun(Dir) ->
+        File = filename:join(Dir, "draft.md"),
+        lists:foreach(fun(Bad) ->
+            ?assertError(invalid_markdown_utf8, compile(Bad)),
+            ok = file:write_file(File, Bad),
+            ?assertError({markdown_load_failed, ~"draft", File, invalid_markdown_utf8},
+                zev_markdown:prepare(Dir, #{}))
+        end, [<<255, "private tail">>, <<226, 130>>])
+    end).
+
+worker_deadline_test_() -> {timeout, 10, fun() ->
+    Parent = self(),
+    Pause = fun(_) -> Parent ! {started, self()}, receive resume -> {#{}, ~"late"} end end,
+    ?assertError(markdown_parse_timeout, zev_markdown:compile(~"page", #{frontmatter => Pause})),
+    receive {started, Pid} -> ?assertNot(is_process_alive(Pid))
+    after 100 -> error(no_worker) end
+end}.
 
 loaded_files_and_limits_test() ->
     with_directory(fun(Dir) ->

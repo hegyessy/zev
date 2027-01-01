@@ -9,14 +9,14 @@ after verified login or privilege changes.
 
 `get/2,3` reads the request snapshot. Return mutation helpers' updated response
 or render result: effects commit after normal return/successful rendering, before
-transmission. Exceptions discard effects. Commits cannot undo business writes or
+transmission. Exceptions discard queued effects. `take/2` commits immediately. Commits cannot undo business writes or
 cancel handlers. Completed responses carry `Cache-Control: no-store`.
 
 Storage operations are not replayed. A timeout/503 may follow committed session
 or business writes; it does not prove failure.
 """.
 -compile(warn_missing_doc).
--export([middleware/1, get/2, get/3, put/3, delete/2, renew/2, clear/1,
+-export([middleware/1, get/2, get/3, take/2, put/3, delete/2, renew/2, clear/1,
          token/1, ensure/1, guard/1]).
 
 -export_type([options/0, result/0, effect/0]).
@@ -29,6 +29,8 @@ Alternatives: `same_site => strict | none`, `errors => json`.
 Normal operation requires HTTPS: Secure, HttpOnly, Path=/ cookie named
 `__Host-zev_<namespace>`. `development_http => true` permits only loopback HTTP,
 names it `zev_dev_<namespace>`, omits Secure, and forbids `same_site => none`.
+Only the configured cookie value is validated. Duplicate or malformed session
+IDs, control bytes (except horizontal tab) and headers over 8192 bytes are refused.
 Ports do not isolate cookies; apps sharing a hostname need distinct namespaces.
 Unknown/invalid settings raise `{invalid_option, sessions, Key, Reason}`.
 """.
@@ -65,8 +67,16 @@ middleware(Options) ->
         case maps:is_key(zev_session, Ctx) of true -> error(nested_session_middleware); false -> ok end,
         case load(Ctx, Config) of
             {ok, Session} ->
-                Response = zev_http:validate(Next(Ctx#{zev_session => Session})),
-                stream_guard(Session, Response, finish(Session, Response));
+                %% A synchronous take can advance the version before Next returns.
+                %% Scope that updated snapshot to this invocation, including exceptions.
+                Ref = make_ref(),
+                Initial = Session#{request_ref => Ref},
+                erlang:put(Ref, active),
+                try
+                    Response = zev_http:validate(Next(Ctx#{zev_session => Initial})),
+                    Current = current(Initial),
+                    stream_guard(Current, Response, finish(Current, Response))
+                after erlang:erase(Ref) end;
             {error, invalid_cookie} -> failure(400, invalid_session_cookie, Config);
             {error, _} -> failure(503, session_unavailable, Config)
         end
@@ -81,8 +91,41 @@ get(Key, Ctx) -> get(Key, Ctx, undefined).
 Reads a snapshot key with explicit default; missing session context raises `session_middleware_required`.
 """.
 -spec get(term(), zev_http:context(), term()) -> term().
-get(Key, #{zev_session := #{snapshot := #{data := Data}}}, Default) -> maps:get(Key, Data, Default);
+get(Key, #{zev_session := Session}, Default) ->
+    #{snapshot := #{data := Data}} = current(Session),
+    maps:get(Key, Data, Default);
 get(_, _, _) -> error(session_middleware_required).
+-doc """
+Removes a stored value before returning it. Call in the handler process
+after checking the request origin and CSRF token. Concurrent callers with
+the same snapshot cannot both succeed. A failed save returns no value.
+This write survives exceptions and rejected responses. Queued edits still
+apply later and are invisible to this call.
+""".
+-spec take(term(), zev_http:context()) -> {ok, term()} | not_found | {error, unavailable}.
+take(Key, #{zev_session := #{request_ref := Ref} = Initial}) ->
+    #{snapshot := #{data := Data}} = Session = current(Initial),
+    case erlang:get(Ref) of
+        undefined -> {error, unavailable};
+        _ -> take_value(maps:take(Key, Data), Session)
+    end;
+take(_, _) -> error(session_middleware_required).
+
+take_value(error, _) -> not_found;
+take_value({Value, Rest}, #{snapshot := #{version := V}, request_ref := Ref,
+                            key := Id, config := Config} = Session) ->
+    case store(Config, {save, Id, V, Rest}) of
+        {ok, Snapshot} ->
+            erlang:put(Ref, Session#{snapshot => Snapshot}),
+            {ok, Value};
+        {error, conflict} -> not_found;
+        _ -> {error, unavailable}
+    end.
+
+current(#{request_ref := Ref} = Initial) ->
+    case erlang:get(Ref) of #{} = Session -> Session; _ -> Initial end;
+current(Session) -> Session.
+
 -doc """
 Queues a key/value change on the returned response/render result. Commit compares the captured version; concurrent changes may return 409.
 """.
@@ -134,7 +177,7 @@ Fresh sessions pass only after ensure/write. Verifies no application permissions
 and cannot cancel running work.
 """.
 -spec guard(zev_http:context()) -> fun(() -> boolean()).
-guard(#{zev_session := Session}) -> session_guard(Session);
+guard(#{zev_session := Session}) -> session_guard(current(Session));
 guard(_) -> error(session_middleware_required).
 
 session_guard(#{config := Config, key := Key, snapshot := #{version := Version}}) ->
@@ -285,30 +328,36 @@ message(invalid_session_cookie) -> <<"Invalid session cookie. Clear this site's 
 message(session_unavailable) -> <<"Session storage is unavailable. Please try again shortly.">>;
 message(session_data_too_large) -> <<"Session data could not be saved.">>.
 
-%% Strict cookie parser, independent of Cowboy. Reject duplicate selected
-%% cookies, quoted IDs and non-canonical IDs; don't create atoms from input.
-cookie(<<>>, _) -> absent;
+%% Parse bytes, not Unicode. A widget's cookie value has no bearing on the
+%% session. Keep header framing and the selected name and ID strict.
 cookie(Header, Name) when is_binary(Header), byte_size(Header) =< 8192 ->
-    try
-        true = re:run(Header, ~B/^[\x20-\x7E\t]*\z/, [{capture, none}]) =:= match,
-        Pairs = [cookie_pair(string:trim(P, both, " \t")) || P <- binary:split(Header, <<";">>, [global])],
-        case [V || {N, V} <- Pairs, N =:= Name] of
-            [] -> absent;
-            [Id] -> case re:run(Id, ~B/^[0-9A-F]{64}\z/, [{capture, none}]) of
-                match -> {ok, Id}; _ -> invalid end;
-            _ -> invalid
-        end
-    catch _:_ -> invalid
+    case re:run(Header, ~B/[\x00-\x08\x0A-\x1F\x7F]/, [{capture, none}]) of
+        nomatch -> select_cookie(binary:split(Header, ~";", [global]), Name, absent);
+        _ -> invalid
     end;
 cookie(_, _) -> invalid.
-cookie_pair(Pair) ->
-    [Name, Value] = binary:split(Pair, <<"=">>),
-    true = re:run(Name, ~B/^[!#$%&'*+.^_`|~0-9A-Za-z-]+\z/, [{capture, none}]) =:= match,
-    Octets = case Value of
-        <<$", Tail/binary>> when byte_size(Tail) > 0 ->
-            Size = byte_size(Tail) - 1,
-            <<Inner:Size/binary, $">> = Tail, Inner;
-        _ -> Value
-    end,
-    true = re:run(Octets, ~B/^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]*\z/, [{capture, none}]) =:= match,
-    {Name, Value}.
+
+select_cookie([], _, Found) -> Found;
+select_cookie([Pair | Rest], Name, Found) ->
+    case binary:split(trim_cookie(Pair), ~"=") of
+        [Name, Id] when Found =:= absent ->
+            case re:run(Id, ~B/^[0-9A-F]{64}\z/, [{capture, none}]) of
+                match -> select_cookie(Rest, Name, {ok, Id});
+                _ -> invalid
+            end;
+        [Key | _] ->
+            case trim_cookie(Key) of
+                Name -> invalid;
+                _ -> select_cookie(Rest, Name, Found)
+            end
+    end.
+
+trim_cookie(<<C, Rest/binary>>) when C =:= 32; C =:= 9 -> trim_cookie(Rest);
+trim_cookie(<<>>) -> <<>>;
+trim_cookie(Bytes) -> trim_end(Bytes, byte_size(Bytes)).
+
+trim_end(Bytes, N) ->
+    case binary:at(Bytes, N - 1) of
+        C when C =:= 32; C =:= 9 -> trim_end(Bytes, N - 1);
+        _ -> binary:part(Bytes, 0, N)
+    end.

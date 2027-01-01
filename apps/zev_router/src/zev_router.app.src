@@ -1,6 +1,6 @@
 {application, zev_router, [
     {description, "Pure, independent HTTP routing"},
-    {vsn, "0.11.1"},
+    {vsn, "0.12.0"},
     {modules, []},
     {registered, []},
     {applications, [kernel, stdlib]}
