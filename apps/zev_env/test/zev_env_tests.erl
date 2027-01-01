@@ -82,6 +82,25 @@ file_sources_test() -> with_env(false, fun(Name) -> with_file(fun(Path) ->
     ?assertError({invalid_env_file, expected_utf8}, zev_env:from_file(Path))
 end) end).
 
+%% Some Windows editors save UTF-8 with a leading byte-order mark.
+leading_byte_order_mark_is_ignored_test() -> with_file(fun(Path) ->
+    Mark = <<16#EF, 16#BB, 16#BF>>,
+    ok = file:write_file(Path, <<Mark/binary, "FIRST=one\r\nSECOND='two'\r\n">>),
+    ?assertEqual(#{~"FIRST" => ~"one", ~"SECOND" => ~"two"}, zev_env:from_file(Path)),
+    ok = file:write_file(Path, <<Mark/binary, "# Local only\nFIRST=one\n">>),
+    ?assertEqual(#{~"FIRST" => ~"one"}, zev_env:from_file(Path)),
+    ok = file:write_file(Path, Mark),
+    ?assertEqual(#{}, zev_env:from_file(Path)),
+    %% Line numbers still count from the first line, and a mark anywhere else
+    %% is part of a name, which makes that line malformed.
+    ok = file:write_file(Path, <<Mark/binary, "FIRST=one\nnot a pair\n">>),
+    ?assertError({invalid_env_file, {line, 2}}, zev_env:from_file(Path)),
+    ok = file:write_file(Path, <<"FIRST=one\n", Mark/binary, "SECOND=two\n">>),
+    ?assertError({invalid_env_file, {line, 2}}, zev_env:from_file(Path)),
+    ok = file:write_file(Path, <<Mark/binary, Mark/binary, "FIRST=one\n">>),
+    ?assertError({invalid_env_file, {line, 1}}, zev_env:from_file(Path))
+end).
+
 secret_files_and_limits_test() -> with_env(false, fun(Name) -> with_file(fun(Path) ->
     os:putenv(Name, Path),
     %% Secret files preserve exact bytes, including newlines and non-text keys.

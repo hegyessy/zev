@@ -163,7 +163,9 @@ names/values; host variables still win at lookup.
 
 Syntax: unique `NAME=VALUE` lines; trim surrounding whitespace and remove one
 matching single/double-quote pair. Ignore blank lines and trimmed lines starting
-with `#`. No shell evaluation, substitution, escapes or multiline values.
+with `#`. No shell evaluation, substitution, escapes or multiline values. A
+UTF-8 byte-order mark at the start of the file, as some Windows editors write,
+is ignored.
 
 File/encoding failures raise `{invalid_env_file, Reason}`; malformed/duplicate
 lines raise `{invalid_env_file, {line, LineNumber}}`.
@@ -172,11 +174,15 @@ from_file(Path) ->
     case bounded_file(Path) of
         {ok, Bytes} ->
             case unicode:characters_to_binary(Bytes) of
-                Bytes -> lines(binary:split(Bytes, <<"\n">>, [global]), 1, #{});
+                Bytes -> lines(binary:split(without_mark(Bytes), <<"\n">>, [global]), 1, #{});
                 _ -> error({invalid_env_file, expected_utf8}, [])
             end;
         {error, Reason} -> error({invalid_env_file, Reason}, [])
     end.
+%% Some Windows editors begin a UTF-8 file with a byte-order mark, which would
+%% otherwise become part of the first name.
+without_mark(<<16#EF, 16#BB, 16#BF, Rest/binary>>) -> Rest;
+without_mark(Bytes) -> Bytes.
 lines([], _, Acc) -> Acc;
 lines([Line | Rest], N, Acc) ->
     Next = case string:trim(Line) of
