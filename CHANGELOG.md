@@ -113,6 +113,15 @@
 - **Tests that start your app pass under `rebar3 eunit --cover`.** They used to
   fail with `{cannot_locate_priv_directory, App}`.
 
+- **Generators work in an app module that uses macros or `-ifdef`.** A
+  `?MODULE`, `-define`, `?LOG_INFO(...)` or `-ifdef(TEST)` block anywhere in
+  `src/APP.erl` stopped `zev g page`, the other route generators,
+  `zev add sessions` and `zev add live` with a message blaming the route list.
+  Generators now read only the functions they edit. A macro inside `routes/0`
+  or `config/0`, or either function defined under conditional compilation, is
+  still refused, with a message naming the macro or block and its line. No app
+  that worked before is newly refused.
+
 - **`zev registry` refuses an existing `hex` entry without a network call.**
   The refusal is immediate and is no longer reported as a network failure when
   offline. The unit tests no longer contact the published registry.
