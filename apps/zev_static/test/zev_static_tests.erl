@@ -83,6 +83,54 @@ invalid_output_and_failed_rebuild_test() ->
         ?assertEqual(<<"Keep me">>, read(Directory, "keep.txt"))
     end).
 
+%% `mkdir public` followed by an export is a natural first attempt.
+empty_directory_test() ->
+    with_directory(fun(Directory) ->
+        ok = file:make_dir(Directory),
+        #{pages := [_, _, _]} = zev_static:export(Directory, entries(), fun render/1),
+        ?assertEqual(ok, zev_static:validate(Directory)),
+        ?assertEqual([], filelib:wildcard(filename:join(filename:dirname(Directory), ".zev-static-*")))
+    end),
+    %% Emptiness is settled when the directory is replaced: a file that arrives
+    %% while pages render is not the exporter's to delete.
+    with_directory(fun(Directory) ->
+        ok = file:make_dir(Directory),
+        ?assertError({cannot_replace_export, {error, _}},
+            zev_static:export(Directory, [{page, ~"/"}], fun(_) ->
+                ok = file:write_file(filename:join(Directory, "notes.txt"), ~"Mine"),
+                ~"<p>Home</p>"
+            end)),
+        ?assertEqual({ok, ["notes.txt"]}, file:list_dir(Directory)),
+        ?assertEqual(~"Mine", read(Directory, "notes.txt"))
+    end).
+
+%% The exporter replaces only what it wrote: anything else is refused by name,
+%% and a manifest from another tool is never quoted in the error.
+foreign_directory_test() ->
+    Foreign = [{"keep.txt", ~"Keep me"},
+        {"zev-static.json", ~"{\"name\":\"another tool\",\"token\":\"hunter2\"}"},
+        {"zev-static.json", ~"not JSON"},
+        {"zev-static.json", ~"{\"format\":\"zev-static-v2\",\"prefix\":\"/\",\"pages\":[],\"assets\":[]}"},
+        {"nested/keep.txt", ~"Keep me"}],
+    lists:foreach(fun({File, Body}) ->
+        with_directory(fun(Directory) ->
+            Path = filename:join(Directory, File),
+            ok = filelib:ensure_dir(Path),
+            ok = file:write_file(Path, Body),
+            Absolute = filename:absname(Directory),
+            ?assertError({not_a_previous_export, Absolute},
+                zev_static:export(Directory, entries(), fun render/1)),
+            ?assertEqual(Body, read(Directory, File)),
+            ?assertNot(filelib:is_regular(filename:join(Directory, "index.html")))
+        end)
+    end, Foreign),
+    with_directory(fun(Directory) ->
+        ok = file:write_file(Directory, ~"A file, not a directory"),
+        ?assertError({not_an_export_directory, _},
+            zev_static:export(Directory, entries(), fun render/1)),
+        ok = file:delete(Directory)
+    end).
+
 validate_artifact_test() ->
     with_directory(fun(Directory) ->
         _ = zev_static:export(Directory, entries(), fun render/1),

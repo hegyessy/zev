@@ -74,10 +74,16 @@ inline script, or tag too large to scan (about 10 MB) raises
 `{export_scan_limit, Source, Reason}`, where `Reason` is the `re:run/3` error,
 instead of leaving the links after it unchecked.
 
-Existing output must be a directory with a readable manifest of the expected
-format. Sibling staging preserves previous output on rendering/validation failure.
-Publication moves it aside, then replaces it; replacement failure attempts
-restoration and reports the backup path. Requires a trusted writable filesystem.
+The output directory may be absent, empty, or a previous export: a directory
+with a readable manifest of the expected format. Replacing an export deletes
+every file in it, so any other directory raises
+`{not_a_previous_export, AbsolutePath}` and is left untouched; the error never
+quotes another tool's manifest. Sibling staging preserves previous output on
+rendering/validation failure. Publication moves a previous export aside, then
+replaces it. An empty directory is removed only while it is still empty: a file
+that arrives during rendering raises `{cannot_replace_export, {error, eexist}}`
+and stays. Replacement failure attempts restoration and reports the backup path.
+Requires a trusted writable filesystem.
 
 Errors: `{invalid_export_entry, Position, Expected}`,
 `{invalid_export_path, Path}`, `{reserved_export_path, Path}`,
@@ -86,8 +92,9 @@ Errors: `{invalid_export_entry, Position, Expected}`,
 `{unsupported_export_link, Source, Link}`, `{export_scan_limit, Source, Reason}`,
 `{unsupported_export_element, Source, Tag}`,
 `{unsupported_export_attribute, Source, Name}`, `{duplicate_html_id, Source, Id}`,
-`{not_an_export_directory, AbsolutePath}`,
-`{cannot_replace_export, RenameResult}`,
+`{not_an_export_directory, AbsolutePath}` for an output path that is not a
+directory, `{not_a_previous_export, AbsolutePath}`,
+`{cannot_replace_export, FileResult}`,
 `{cannot_publish_export, RenameResult, BackupPath}`. File failures can raise
 `{badmatch, {error, FileReason}}`; renderer errors propagate. Unknown option
 keys raise `{badmatch, Keys}`. See `validate/1` for link errors.
@@ -101,12 +108,7 @@ export(Directory, Entries, Render, Options) ->
 
 build(Directory, Manifest, Render) ->
     Output = filename:absname(unicode:characters_to_list(Directory)),
-    case file:read_link_info(Output) of
-        {error, enoent} -> ok;
-        {ok, #file_info{type = directory}} ->
-            #{format := <<"zev-static-v1">>} = manifest(Output);
-        _ -> error({not_an_export_directory, Output})
-    end,
+    Existing = existing(Output),
     Stage = filename:join(filename:dirname(Output),
         ".zev-static-" ++ integer_to_list(erlang:system_time(nanosecond))),
     ok = filelib:ensure_dir(filename:join(Stage, "site/index.html")),
@@ -116,13 +118,37 @@ build(Directory, Manifest, Render) ->
     try
         ok = render(Site, Manifest, Render),
         ok = validate(Site, Manifest),
-        ok = publish(Site, Output, Backup),
+        ok = publish(Existing, Site, Output, Backup),
         Manifest
     after file:del_dir_r(Stage)
     end.
 
-publish(Site, Output, Backup) ->
-    case file:rename(Output, Backup) of
+%% Replacing an export deletes its files, so only a directory this exporter
+%% wrote qualifies. Its manifest is the proof; another tool's is never quoted.
+existing(Output) ->
+    case file:read_link_info(Output) of
+        {error, enoent} -> absent;
+        {ok, #file_info{type = directory}} ->
+            case file:list_dir_all(Output) of
+                {ok, []} -> empty;
+                _ ->
+                    try manifest(Output) of
+                        #{format := <<"zev-static-v1">>} -> export;
+                        _ -> error({not_a_previous_export, Output})
+                    catch error:_ -> error({not_a_previous_export, Output})
+                    end
+            end;
+        _ -> error({not_an_export_directory, Output})
+    end.
+
+publish(Existing, Site, Output, Backup) ->
+    %% An empty directory is removed, not moved aside: removal fails once it
+    %% holds a file, so nothing the exporter did not write is ever deleted.
+    Cleared = case Existing of
+        empty -> file:del_dir(Output);
+        _ -> file:rename(Output, Backup)
+    end,
+    case Cleared of
         ok -> ok;
         {error, enoent} -> ok;
         Error -> error({cannot_replace_export, Error})
@@ -130,7 +156,10 @@ publish(Site, Output, Backup) ->
     case file:rename(Site, Output) of
         ok -> _ = file:del_dir_r(Backup), ok;
         Error2 ->
-            _ = file:rename(Backup, Output),
+            _ = case Existing of
+                empty -> file:make_dir(Output);
+                _ -> file:rename(Backup, Output)
+            end,
             error({cannot_publish_export, Error2, Backup})
     end.
 
