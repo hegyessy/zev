@@ -12,7 +12,7 @@
 
 run(Bundle) ->
     {ok, Cwd} = file:get_cwd(),
-    Rows = inspect(filename:absname(Bundle), project(Cwd)),
+    Rows = inspect(filename:absname(Bundle), zev_cli_files:project_root(Cwd)),
     lists:foreach(fun({State, Label, Detail}) ->
         io:format("~s ~-24ts ~ts~n", [mark(State), Label, Detail])
     end, Rows),
@@ -215,12 +215,6 @@ storage_rows({plain, _, Settings}) ->
             end
     end;
 storage_rows(_) -> [].
-
-project(Dir) ->
-    case filelib:is_file(filename:join(Dir, ".zev")) of
-        true -> Dir;
-        false -> case filename:dirname(Dir) of Dir -> none; Parent -> project(Parent) end
-    end.
 
 project_cli(Root) ->
     Checkout = filename:join(Root, "apps/zev_cli"),

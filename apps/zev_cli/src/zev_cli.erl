@@ -613,19 +613,10 @@ project() ->
 
 %% Resolve from an explicit directory so discovery can be tested without changing
 %% the VM's working directory. Generation and building have separate roots.
-project(Directory) -> find_project(normalize_path(Directory)).
-
-find_project(Dir) ->
-    File = filename:join(Dir, ".zev"),
-    case file:read_file(File) of
-        {ok, Data} ->
-            project_config(Dir, Data);
-        {error, enoent} ->
-            case filename:dirname(Dir) of
-                Dir -> fail("No .zev project found. Create one with zev new NAME.");
-                Parent -> find_project(Parent)
-            end;
-        {error, Reason} -> fail(io_lib:format("Cannot read ~s: ~p", [File, Reason]))
+project(Directory) ->
+    case zev_cli_files:project_root(normalize_path(Directory)) of
+        none -> fail("No .zev project found. Create one with zev new NAME.");
+        Dir -> project_config(Dir, zev_cli_files:read(filename:join(Dir, ".zev")))
     end.
 
 project_config(Dir, Data) ->

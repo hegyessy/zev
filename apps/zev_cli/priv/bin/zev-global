@@ -8,6 +8,8 @@ if [ "${1-}" = server ]; then
 fi
 
 # Headless delegation stays in shell processes so TERM reaches the project VM.
+# This shell cannot call zev_cli_files:project_root/1 without starting a VM, so
+# it repeats that definition: the marker is a regular file (-f) named .zev.
 project=$(pwd -P)
 if "$headless"; then
     while [ ! -f "$project/.zev" ] && [ "$project" != / ]; do

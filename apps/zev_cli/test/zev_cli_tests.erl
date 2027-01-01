@@ -376,6 +376,47 @@ project_discovery_test() ->
         ?assertEqual(Expected, zev_cli:project(filename:join(Root, "src/..")))
     end).
 
+%% Only a regular file named .zev marks a project. A folder by that name is
+%% stepped over, whether it lies above the app or between it and where the
+%% command runs.
+marker_folder_is_not_a_project_test() -> with_dir(fun(Dir) ->
+    ok = file:make_dir(filename:join(Dir, ".zev")),
+    {Root, Plan} = zev_cli_scaffold:new(bundle(), Dir, "cli_example"),
+    ok = zev_cli_files:apply(Root, Plan, new, false),
+    Inner = filename:join(Root, "src/pages"),
+    ok = filelib:ensure_dir(filename:join(Inner, ".zev/placeholder")),
+    ?assertEqual(#{root => Root, app => "cli_example", build_root => Root}, zev_cli:project(Inner)),
+    ?assertEqual(Root, zev_cli_files:project_root(Inner)),
+    Beside = filename:join(Dir, "notes"), ok = file:make_dir(Beside),
+    ?assertNotEqual(Dir, zev_cli_files:project_root(Beside)),
+    %% A link to the marker file is still a marker, as it always was.
+    ok = file:make_symlink(filename:join(Root, ".zev"), filename:join(Beside, ".zev")),
+    ?assertEqual(Beside, zev_cli_files:project_root(Beside))
+end).
+
+%% The installed command finds the project before it loads the rest of the CLI.
+%% Below a stray .zev folder it must still answer for itself.
+installed_launcher_steps_over_marker_folder_test_() -> {timeout, 60, fun() -> with_dir(fun(Dir) ->
+    Install = filename:join(Dir, "install"), Launcher = filename:join(Install, "bin/zev.escript"),
+    ok = filelib:ensure_dir(Launcher),
+    {ok, _} = file:copy(filename:join(bundle(), "priv/bin/zev-global.escript"), Launcher),
+    [ok = file:make_symlink(filename:join(bundle(), Part), filename:join(Install, Part)) || Part <- ["src", "priv"]],
+    Below = filename:join(Dir, "stray/work"),
+    ok = filelib:ensure_dir(filename:join(Dir, "stray/.zev/placeholder")), ok = filelib:ensure_dir(filename:join(Below, "placeholder")),
+    Run = fun(Cwd) ->
+        Port = open_port({spawn_executable, os:find_executable("escript")}, [binary, exit_status, stderr_to_stdout,
+            {args, [Launcher, "--version"]}, {cd, Cwd}]),
+        (fun Collect(Acc) -> receive
+            {Port, {data, Data}} -> Collect([Data | Acc]);
+            {Port, {exit_status, Status}} -> {Status, iolist_to_binary(lists:reverse(Acc))}
+        end end)([])
+    end,
+    ?assertEqual({0, iolist_to_binary(["zev ", zev_cli:version(), "\n"])}, Run(Below)),
+    %% A marker file still hands the command to that app's own launcher.
+    ok = file:write_file(filename:join(Below, ".zev"), ~"some_app\n"),
+    ?assertMatch({1, <<"zev: This app is missing bin/zev.", _/binary>>}, Run(Below))
+end) end}.
+
 shared_build_project_test() ->
     with_dir(fun(BuildRoot) ->
         Root = filename:join(BuildRoot, "docs/site"),

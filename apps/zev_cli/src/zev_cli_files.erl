@@ -3,7 +3,7 @@
 -moduledoc false.
 -compile(warn_missing_doc).
 -include_lib("kernel/include/file.hrl").
--export([apply/4, read/1]).
+-export([apply/4, read/1, project_root/1]).
 
 apply(Root, Plan, Kind, DryRun) ->
     preflight(Root, Plan, Kind),
@@ -145,6 +145,21 @@ read(Path) ->
         {ok, Data} -> Data;
         {error, Reason} -> fail(io_lib:format("Cannot read ~s: ~p", [Path, Reason]))
     end.
+
+%% The one definition of a project, for every command and both launchers: the
+%% nearest folder, at or above Directory, holding a regular file named .zev.
+%% Anything else by that name, such as a folder above the app, is not the
+%% marker and does not end the search.
+project_root(Directory) ->
+    case filelib:is_regular(filename:join(Directory, ".zev")) of
+        true -> Directory;
+        false ->
+            case filename:dirname(Directory) of
+                Directory -> none;
+                Parent -> project_root(Parent)
+            end
+    end.
+
 check(ok, _) -> ok;
 check({error, Reason}, Path) -> fail(io_lib:format("Cannot write ~s: ~p", [Path, Reason])).
 report(Prefix, {Action, Path, _, _}) -> io:format("  ~s~s ~s~n", [Prefix, Action, Path]).
