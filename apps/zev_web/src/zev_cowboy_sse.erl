@@ -77,13 +77,16 @@ snapshot(#{snapshot := Snapshot, authorize := Authorize, max_event_bytes := Limi
             case Authorize() of
                 false -> unauthorized(State);
                 true ->
-                    Event = Snapshot(),
-                    case Authorize() of
-                        false -> unauthorized(State);
-                        true -> case Event of
-                            close -> close;
-                            _ -> {frame, zev_sse:encode(Event, Limit)}
-                        end
+                    Result = case Snapshot() of
+                        close -> close;
+                        Event -> try {frame, zev_sse:encode(Event, Limit)} catch _:_ -> close end
+                    end,
+                    %% The second check keeps back a frame read while access was
+                    %% ending. A frame the client already holds is not sent again,
+                    %% so an unchanged stream authorizes once for each refresh.
+                    case Result =:= {frame, maps:get(last, State, none)} orelse Authorize() of
+                        true -> Result;
+                        false -> unauthorized(State)
                     end
             end
         catch _:_ -> close end

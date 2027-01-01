@@ -252,6 +252,9 @@ random() -> binary:encode_hex(crypto:strong_rand_bytes(32)).
 key(Id, #{namespace := Namespace}) -> {Namespace, crypto:hash(sha256, Id)}.
 store(#{store := {Module, Ref}}, Op) -> zev_session_store:call(Module, Ref, Op).
 
+%% The session check of every stream of an existing or ensured session, and
+%% the only one a Live stream has. A handler that also passed
+%% `zev_session:guard/1` as `authorize` would load the session twice per check.
 stream_guard(#{fresh := Fresh} = Session, Original, #{stream := Stream} = Response) ->
     Existing = maps:get(authorize, Stream),
     Current = session_guard(Session),

@@ -183,7 +183,9 @@ notice; it does not trigger a reconnect loop.
 One same-origin stream carries updates. Events use separate POST requests.
 Ze’ev checks the session and each component’s permissions before and after
 callbacks and once a second while idle. Revocation clears the affected
-components. Ending the session clears all of them. Checks depend on the
+components. Ending the session clears all of them. An idle stream costs one
+session-store load a second, plus one for each component; see
+[what the idle checks cost](/docs/live-components#limits). Checks depend on the
 server and network making progress. Already delivered HTML cannot be
 recalled. An offline browser learns about access loss on reconnect.
 

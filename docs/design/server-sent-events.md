@@ -94,7 +94,9 @@ be recalled; this is not instantaneous revocation.
 Session validity does not establish record permissions. Private applications must
 authorize the routed record initially and pass an `authorize => fun() -> Boolean`
 option that checks current application permissions. That callback is composed with
-the session guard, before and after rendering. Keep callbacks read-only and avoid
+the session guard. Both run before rendering and again before a changed frame is
+sent; a snapshot equal to the last frame sent is not sent again and gets no second
+check. Keep callbacks read-only and avoid
 capturing entire requests or template snapshots. The working example intentionally
 uses the original directory's public records; it does not implement authentication.
 
