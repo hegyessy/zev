@@ -9,6 +9,9 @@ restart application workers while preserving VM/dependencies; supported
 template/asset changes refresh site resources without worker restarts.
 
 Compile failures retain running code; resource failures retain working snapshots.
+A watched file that cannot be read for a moment (an editor replacing it, a
+half-saved `tailwind.config`) is reported and read again on the next poll; a build
+finishing at that moment is not applied but repeated once the files read again.
 Restart failure may leave the application stopped: inspect `status/1`/logs.
 Build settings/`.app.src` changes require a full development-server restart.
 Not a production deployment or hot-upgrade mechanism.
@@ -79,7 +82,11 @@ init({App, Root, Options}) ->
     Source = path(maps:get(source_dir, Options, DefaultSource)),
     true = filelib:is_dir(filename:join(Source, "src")),
     Ebin = filename:join(code:lib_dir(App), "ebin"),
-    Initial = snapshot(Root, Source, App),
+    %% Starting must not depend on every file being readable at this instant;
+    %% without a snapshot, the first poll that reads the files sets the baseline.
+    Initial = try snapshot(Root, Source, App) catch Class:Reason ->
+        notice("could not inspect files (~p:~tp); retrying.", [Class, Reason]), undefined
+    end,
     Modules = [M || {M, _, _} <- beams(Ebin)],
     %% Keep the last working app callable while its build artifacts are rebuilt.
     ok = code:ensure_modules_loaded(Modules),
@@ -110,8 +117,11 @@ handle_info({Port, {data, Data}}, #{build := #{port := Port}} = State) ->
 handle_info({Port, {exit_status, Status}},
         #{build := #{kind := tailwind, port := Port, snapshot := Snap} = Build} = State) ->
     Next = State#{build => undefined, seen => Snap},
-    case Status =:= 0 andalso snapshot(maps:get(root, State), maps:get(source, State), maps:get(app, State)) =:= Snap of
+    case Status =:= 0 andalso unchanged(Snap, State) of
         true -> {noreply, compile_or_refresh(Snap, Next, Build)};
+        unreadable ->
+            zev_tailwind:discard(Build),
+            {noreply, retry(Next)};
         false ->
             zev_tailwind:discard(Build),
             notice("Tailwind failed or inputs changed during compilation; keeping the last working page and styles. Fix and save to retry.", []),
@@ -122,8 +132,11 @@ handle_info({Port, {exit_status, Status}},
     Next = State#{build => undefined, seen => Snap},
     case Status of
         0 ->
-            case snapshot(maps:get(root, State), maps:get(source, State), maps:get(app, State)) =:= Snap of
+            case unchanged(Snap, State) of
                 true -> {noreply, finish_build(Tailwind, Next, true)};
+                unreadable ->
+                    discard_tailwind(Tailwind),
+                    {noreply, retry(Next)};
                 false ->
                     discard_tailwind(Tailwind),
                     notice("files changed during compilation; waiting for the next stable save.", []),
@@ -155,6 +168,10 @@ timer() -> erlang:send_after(500, self(), poll).
 notice(Format, Args) -> logger:notice("Ze'ev dev: " ++ Format, Args).
 
 poll(#{build := Build} = State) when Build =/= undefined -> State;
+%% No snapshot could be taken at startup, so there is nothing to compare with yet.
+poll(#{root := Root, source := Source, app := App, initial := undefined} = State) ->
+    Snap = snapshot(Root, Source, App),
+    State#{initial => Snap, applied => Snap, seen => Snap};
 poll(#{root := Root, source := Source, app := App, seen := Seen, pending := Pending} = State) ->
     Snap = snapshot(Root, Source, App),
     case Snap of
@@ -162,6 +179,20 @@ poll(#{root := Root, source := Source, app := App, seen := Seen, pending := Pend
         Pending -> changed(Snap, State#{pending => undefined});
         _ -> State#{pending => Snap}
     end.
+
+%% A finished build is applied only to the files it was started from. When they
+%% cannot be read at that moment, nothing is known and nothing is applied.
+unchanged(Snap, #{root := Root, source := Source, app := App}) ->
+    try snapshot(Root, Source, App) =:= Snap
+    catch Class:Reason ->
+        notice("could not inspect files as the build finished (~p:~tp); the running app is unchanged. The build is repeated once the files can be read.", [Class, Reason]),
+        unreadable
+    end.
+
+%% Forget what was seen. The next readable snapshot then counts as a change even
+%% when it holds exactly the files this build was started from, and the build is
+%% repeated; keeping `seen` would make that save look already handled.
+retry(State) -> State#{seen => undefined, result => compile_error}.
 
 changed(Snap, #{initial := Initial} = State) ->
     Next = State#{seen => Snap},
