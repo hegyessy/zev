@@ -59,7 +59,7 @@ For HTML, use [`zev:render(Ctx, Template, Data)`](/docs/views#handlers) or [`zev
 
 @snippet query "src/fieldnotes_members_page.erl · get/1"
 
-Values arrive as binaries, with a plus sign already turned into a space. Repeated keys are rejected unless you ask for them with `zev_http:query(Ctx, #{duplicates => list})`.
+Values arrive as binaries, with a plus sign already turned into a space. A stray `&`, as in `/members?q=Ada&`, is ignored. Repeated keys are rejected unless you ask for them with `zev_http:query(Ctx, #{duplicates => list})`.
 
 ### Path helpers for links {#paths}
 

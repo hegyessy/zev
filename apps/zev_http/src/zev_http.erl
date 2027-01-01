@@ -125,7 +125,8 @@ Returns `{ok, Fields}` with binary keys and values, or `{error, Status}`:
   are not valid UTF-8. The media type is case-insensitive and may have
   surrounding spaces/tabs; parameters such as `charset` are accepted after it.
 
-Empty body returns `{ok, #{}}`. Live components use separate payload and upload decoding.
+Empty body returns `{ok, #{}}`. An empty pair, as in `name=Ada&`, is skipped.
+Live components use separate payload and upload decoding.
 """.
 -spec form(context()) -> {ok, #{binary() => binary()}} | {error, 400 | 413 | 415}.
 form(#{request := #{body := Body}}) when byte_size(Body) > 65536 -> {error, 413};
@@ -203,7 +204,8 @@ json_body_limit(_) -> error(invalid_json_body_options).
 query(Ctx) -> query(Ctx, #{}).
 -doc """
 Parses the raw query into `{ok, Fields}` with binary keys/values. Bare flags
-have empty values; absent/empty queries return `{ok, #{}}`.
+have empty values; absent/empty queries return `{ok, #{}}`. An empty pair, as
+in `q=Ada&` or `q=Ada&&page=2`, is skipped.
 
 Options: `max_bytes` (8192), `max_fields` (128), and `duplicates` (`reject` or
 `list`, default `reject`). Limits are nonnegative integers. With `list`, every

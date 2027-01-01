@@ -5,6 +5,7 @@ Pure bounded URL query parsing without atoms from request input.
 
 Pass binary bytes without leading `?`. Keys/values remain binaries; percent
 escapes decode once, `+` becomes space, bare flags become empty values.
+Empty pairs, as in `a=1&` or `a=1&&b=2`, are skipped.
 HTML character references such as `&#77;` remain literal text.
 `parse/2` selects duplicate policy and limits. Requires no server.
 """.
@@ -25,6 +26,11 @@ Parses binary query bytes with only these options: `max_bytes` (8192),
 `max_fields` (128), both nonnegative integers; `duplicates => reject | list`
 (default `reject`). Limits apply to encoded bytes/ampersand-separated fields
 before decoding; empty input returns `{ok, #{}}` within its byte limit.
+
+An empty pair, from a leading, trailing or doubled `&`, adds no key:
+`a=1&`, `&a=1` and `a=1&&b=2` parse as the pairs that are there, and a bare `&`
+as `{ok, #{}}`. It still counts towards `max_fields`. `=` alone is a real
+pair with an empty key.
 
 `reject` returns binary values and rejects repeated decoded keys. `list` returns
 lists for every key in occurrence order. Brackets are ordinary key characters,
@@ -80,7 +86,9 @@ hex(C) -> (C >= $0 andalso C =< $9) orelse (C >= $a andalso C =< $f)
 dissect(Query, Mode) ->
     %% dissect_query/1 also interprets HTML numeric character references,
     %% which changes literal UTF-8 field text after percent decoding.
-    try [field(Field) || Field <- binary:split(Query, <<"&">>, [global])] of
+    %% An empty pair (`a=1&`, `&&`) carries no field; the field limit has
+    %% already counted it.
+    try [field(Field) || Field <- binary:split(Query, <<"&">>, [global]), Field =/= <<>>] of
         Pairs -> collect(Pairs, Mode, #{})
     catch _:_ -> {error, malformed}
     end.
