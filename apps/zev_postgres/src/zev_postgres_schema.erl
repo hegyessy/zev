@@ -27,8 +27,11 @@ drift(C, Schemas) ->
         Compare = fun(T, {_, Last}) ->
             case maps:get(name(T), Catalog, missing) of
                 missing -> [missing_table];
-                {_, Last, _} -> [];
-                {_, Current, _} -> zev_drift:postgres(Last, Current)
+                {_, Current, _} ->
+                    case zev_drift:unchanged(Last, Current) of
+                        true -> [];
+                        false -> zev_drift:postgres(Last, Current)
+                    end
             end
         end,
         zev_drift:report(Schemas, Known, Compare)
@@ -73,8 +76,11 @@ changes(C, Schemas) ->
         case {maps:get(name(T), Known, missing), maps:get(name(T), Catalog, missing)} of
             {missing, missing} -> [{create, T}];
             {missing, _} -> refuse({unmanaged_table, T});
-            {{Decl, Actual}, {[~"id", ~"revision" | Keys], Actual, _}} ->
-                additions(T, maps:get(T, Tables), Keys, Decl);
+            {{Decl, Last}, {[~"id", ~"revision" | Keys], Current, _}} ->
+                case zev_drift:unchanged(Last, Current) of
+                    true -> additions(T, maps:get(T, Tables), Keys, Decl);
+                    false -> refuse({schema_drift, T})
+                end;
             _ -> refuse({schema_drift, T})
         end
     end, Names),
@@ -140,7 +146,11 @@ journal(C, #{~"_zev_schema" :=
         FROM _zev_schema ORDER BY table_name, version DESC
         """, [])},
     case maps:take(~"_zev_schema", Tables) of
-        {{?JOURNAL, Shape}, Rest} -> Rest;
+        {{?JOURNAL, Last}, Rest} ->
+            case zev_drift:unchanged(Last, Shape) of
+                true -> Rest;
+                false -> refuse({schema_drift, '_zev_schema'})
+            end;
         _ -> refuse({schema_drift, '_zev_schema'})
     end;
 journal(_, #{~"_zev_schema" := _}) -> refuse({schema_drift, '_zev_schema'});

@@ -7,6 +7,38 @@ drift_test_() ->
     [fun() -> database(A, Test) end
         || A <- Backends, Test <- [fun changed/2, fun pending/2, fun malformed/2, fun unrecognized/2]].
 
+%% The journal snapshot of a table migrated on PostgreSQL 17, and the catalog of
+%% the same untouched table after the server moved to 18, which lists each
+%% NOT NULL column as a constraint. Both texts were read from real servers.
+postgres_server_upgrade_test() ->
+    Recorded = snapshot(true, [~"PRIMARY KEY (id)"]),
+    Upgraded = snapshot(true, [~"NOT NULL id", ~"NOT NULL name", ~"NOT NULL revision", ~"PRIMARY KEY (id)"]),
+    ?assertNotEqual(Recorded, Upgraded),
+    ?assert(zev_drift:unchanged(Recorded, Recorded)),
+    ?assert(zev_drift:unchanged(Recorded, Upgraded)),
+    ?assert(zev_drift:unchanged(Upgraded, Recorded)),
+    %% A column that lost NOT NULL differs through the column itself.
+    Nullable = snapshot(false, [~"NOT NULL id", ~"NOT NULL revision", ~"PRIMARY KEY (id)"]),
+    ?assertNot(zev_drift:unchanged(Recorded, Nullable)),
+    ?assertNot(zev_drift:unchanged(Upgraded, Nullable)),
+    ?assertEqual([{changed_column, ~"name"}], zev_drift:postgres(Upgraded, Nullable)),
+    %% Every other constraint still counts.
+    Checked = snapshot(true, [~"CHECK ((name <> ''::text))", ~"NOT NULL id", ~"PRIMARY KEY (id)"]),
+    ?assertNot(zev_drift:unchanged(Recorded, Checked)),
+    ?assertEqual([constraints], zev_drift:postgres(Recorded, Checked)),
+    %% Text that is not a snapshot never counts as unchanged.
+    ?assertNot(zev_drift:unchanged(Recorded, ~"[]")),
+    ?assertNot(zev_drift:unchanged(~"not json", Recorded)).
+
+snapshot(NameRequired, Rules) ->
+    iolist_to_binary(json:encode([~"r", ~"p", false,
+        [#{~"f1" => ~"id", ~"f2" => ~"bigint", ~"f3" => true, ~"f4" => ~"a", ~"f5" => ~"", ~"f6" => null, ~"f7" => null},
+         #{~"f1" => ~"revision", ~"f2" => ~"text", ~"f3" => true, ~"f4" => ~"", ~"f5" => ~"", ~"f6" => ~"C", ~"f7" => null},
+         #{~"f1" => ~"name", ~"f2" => ~"text", ~"f3" => NameRequired, ~"f4" => ~"", ~"f5" => ~"", ~"f6" => ~"C", ~"f7" => null}],
+        Rules,
+        [~"CREATE UNIQUE INDEX members_pkey ON app.members USING btree (id)"],
+        false, []])).
+
 database(zev_sqlite, Test) ->
     File = filename:join(os:getenv("TMPDIR", "/tmp"), binary:encode_hex(crypto:strong_rand_bytes(12))),
     try run(zev_sqlite, File, Test) after file:delete(File) end;

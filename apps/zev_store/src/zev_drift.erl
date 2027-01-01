@@ -1,7 +1,7 @@
 -module(zev_drift).
 -moduledoc false.
 -compile(warn_missing_doc).
--export([report/3, postgres/2, sqlite/3, incompatible/4]).
+-export([report/3, postgres/2, unchanged/2, sqlite/3, incompatible/4]).
 
 %% Compare the last installation with the live table, even if the model
 %% has since changed. Model declarations only supply readable index labels.
@@ -32,8 +32,26 @@ postgres(Last, Current) ->
     catch error:_ -> [table_definition]
     end.
 
+%% Whether a journal snapshot still describes the live table. The text differs
+%% after a server upgrade from PostgreSQL 17 to 18 although nothing changed, so
+%% compare what the text says.
+-doc false.
+unchanged(Same, Same) -> true;
+unchanged(Last, Current) ->
+    try snapshot(Last) =:= snapshot(Current) catch error:_ -> false end.
+
+%% PostgreSQL 18 lists each NOT NULL column as a constraint; earlier versions
+%% list none. Leave those entries out: every column carries its own
+%% nullability, so a column that gained or lost NOT NULL still differs.
+snapshot(Text) ->
+    [Kind, Life, Security, Fields, Rules, Keys, Disabled, Triggers] = json:decode(Text),
+    [Kind, Life, Security, Fields, [R || R <- Rules, not not_null(R)], Keys, Disabled, Triggers].
+
+not_null(<<"NOT NULL ", _/binary>>) -> true;
+not_null(_) -> false.
+
 catalog(Snapshot) ->
-    [Kind, Life, Security, Fields, Rules, Keys, Disabled, Triggers] = json:decode(Snapshot),
+    [Kind, Life, Security, Fields, Rules, Keys, Disabled, Triggers] = snapshot(Snapshot),
     Columns = [{Name, C} || #{~"f1" := Name} = C <:- Fields, is_binary(Name)],
     true = length(Columns) =:= length(Fields),
     {Columns, Keys, #{constraints => Rules, triggers => {Disabled, Triggers},
