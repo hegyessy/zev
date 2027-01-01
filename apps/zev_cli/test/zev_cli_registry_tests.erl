@@ -109,7 +109,45 @@ check_large(Public, Response) ->
 
 crlf() -> <<13, 10>>.
 
+registry_command_test() ->
+    {Private, Public} = key(),
+    Body = signed(Private, ~"zev", [~"0.11.0", {retired, ~"0.11.2"}]),
+    ?assertEqual([~"0.11.0"], zev_cli_registry:decode(Body, Public, ~"zev")),
+    Response = [~"200 OK", crlf(), ~"Content-Length: ", integer_to_binary(byte_size(Body)), crlf(), crlf(), Body],
+    {ok, Cwd} = file:get_cwd(),
+    Root = filename:join(os:getenv("TMPDIR", "/tmp"), "zev-registry-" ++ integer_to_list(erlang:unique_integer([positive]))),
+    Bundle = code:lib_dir(zev_cli),
+    ok = file:make_dir(Root),
+    try
+        ok = file:set_cwd(Root),
+        ok = file:write_file(".zev", ~"test_app\n"),
+        [with_registry(Public, Response, fun([Hex]) ->
+            Original = iolist_to_binary(["{deps,[{zev,{git_subdir,\"mirror\",{tag,\"v0.10.0\"},\"apps/zev\"}}]}.\n",
+                io_lib:format("~p.~n", [Hex])]),
+            ok = file:write_file("rebar.config", Original),
+            Rebar = fun(_, ["upgrade", "zev"], []) -> Status; (_, ["eunit"], []) -> 0 end,
+            Project = #{root => Root, build_root => Root},
+            case Mode of
+                dry -> ?assertEqual(0, zev_cli:run(["registry", "--dry-run"], Bundle));
+                retired -> ?assertEqual(1, zev_cli:run(["registry", "0.11.2", "--dry-run"], Bundle));
+                _ -> ?assertEqual(Status, zev_cli_move:run(Project, Bundle, #{}, Rebar))
+            end,
+            case Mode of
+                apply ->
+                    ?assertMatch({ok, #{deps := [#{url := registry, tag := "v0.11.0"}]}},
+                        zev_cli_deps:inspect(Root));
+                _ -> ?assertEqual({ok, Original}, file:read_file("rebar.config"))
+            end
+        end) || {Mode, Status} <- [{dry, 0}, {retired, 1}, {apply, 0}, {rollback, 1}]]
+    after
+        ok = file:set_cwd(Cwd),
+        ok = file:del_dir_r(Root)
+    end.
+
 registry(Public, Response) ->
+    with_registry(Public, Response, fun(Config) -> zev_cli_registry:tags(Config, zev) end).
+
+with_registry(Public, Response, Fun) ->
     {ok, Listen} = gen_tcp:listen(0, [binary, {ip, {127,0,0,1}}, {active, false}]),
     {ok, Port} = inet:port(Listen),
     Server = spawn_link(fun() ->
@@ -129,7 +167,7 @@ registry(Public, Response) ->
     end),
     Url = iolist_to_binary([~"http://127.0.0.1:", integer_to_binary(Port)]),
     Repo = #{name => ~"zev", repo_url => Url, repo_public_key => Public},
-    try zev_cli_registry:tags([{hex, [{repos, [Repo]}]}], zev)
+    try Fun([{hex, [{repos, [Repo]}]}])
     after unlink(Server), exit(Server, kill), gen_tcp:close(Listen) end.
 
 missing_repository_test() ->
@@ -142,8 +180,11 @@ key() ->
     {Private, public_key:pem_encode([Entry])}.
 
 signed(Private, Name, Versions) ->
-    Payload = iolist_to_binary([[bytes(1, bytes(1, V)) || V <- Versions], bytes(2, Name), bytes(3, ~"zev")]),
+    Payload = iolist_to_binary([[bytes(1, release(V)) || V <- Versions], bytes(2, Name), bytes(3, ~"zev")]),
     zlib:gzip([bytes(1, Payload), bytes(2, public_key:sign(Payload, sha512, Private))]).
+
+release({retired, V}) -> [bytes(1, V), bytes(4, [8, 1])];
+release(V) -> bytes(1, V).
 
 bytes(Number, Data) ->
     Value = iolist_to_binary(Data),

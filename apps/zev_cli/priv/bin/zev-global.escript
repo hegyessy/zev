@@ -59,7 +59,7 @@ bundled(Args) ->
 %% This also avoids tying the installed command to one Erlang compiler version.
 load(Module) ->
     Source = filename:join([bundle(), "src", atom_to_list(Module) ++ ".erl"]),
-    case compile:file(Source, [binary, report_errors, report_warnings, warnings_as_errors]) of
+    case compile:file(Source, [binary, report_errors, report_warnings]) of
         {ok, Module, Beam} -> {module, Module} = code:load_binary(Module, Source, Beam);
         _ -> halt(1)
     end.

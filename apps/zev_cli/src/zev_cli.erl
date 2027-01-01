@@ -546,7 +546,7 @@ load_cli_module(Bundle, Module) ->
     case code:is_loaded(Module) of
         false ->
             Source = filename:join(Bundle, "src/" ++ atom_to_list(Module) ++ ".erl"),
-            case compile:file(Source, [binary, report_errors, report_warnings, warnings_as_errors]) of
+            case compile:file(Source, [binary, report_errors, report_warnings]) of
                 {ok, Module, Beam} ->
                     {module, Module} = code:load_binary(Module, Source, Beam), ok;
                 _ -> fail("Cannot compile the CLI command helper.")

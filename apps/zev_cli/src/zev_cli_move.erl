@@ -20,7 +20,7 @@ run(#{root := Root, build_root := BuildRoot}, Bundle, Options, Rebar) ->
                 Addition = addition(Config, Entry),
                 _ = launchers(Root),
                 Repository = repository(Config, Entry),
-                Target = zev_cli_upgrade:select(published(Repository, Deps),
+                Target = zev_cli_upgrade:select(zev_cli_registry:published(Repository, Deps),
                     [Tag || #{revision := {tag, Tag}} <- Deps], maps:get(target, Options, undefined)),
                 {Original, Planned} = plan(Root, Bundle, Deps, Target, Addition),
                 show(Deps, Target, Original, Planned),
@@ -39,20 +39,6 @@ addition(Config, Entry) ->
         {true, _} -> [];
         {false, false} -> ["\n", Entry];
         {false, true} -> fail(["rebar.config already has a hex entry. Add this repository to its repos list, then retry:\n", Entry])
-    end.
-
-%% A version works only when every package the app uses was published with it.
-published(Repository, Deps) ->
-    Found = [{Name, zev_cli_registry:tags(Repository, Name)} || #{name := Name} <- Deps],
-    case [atom_to_list(Name) || {Name, []} <- Found] of
-        [] -> ok;
-        Missing -> fail(["These packages are not in the registry: ", lists:join(", ", Missing),
-            ". They may be renamed or unreleased. Update or remove them in rebar.config, then retry."])
-    end,
-    [{_, First} | Rest] = Found,
-    case [Tag || Tag <- First, lists:all(fun({_, Tags}) -> lists:member(Tag, Tags) end, Rest)] of
-        [] -> fail("No single release contains every Ze'ev package this app uses. Check the release notes for renamed packages.");
-        Tags -> Tags
     end.
 
 -doc false.

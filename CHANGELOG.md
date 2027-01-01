@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The CLI skips retired versions across direct registry dependencies, leaves unrelated `zev_` packages alone and flags framework pins in profiles before rewriting files. Launcher compilation reports warnings without halting.
+
 - Tailwind rejects unknown configuration keys and consistently returns flat error messages.
 
 - Content listings support offsets and tag membership and reject unknown fields. Collections validate renderer metadata, reserve URL fields for bound routes and reject whitespace in slugs. Adjacent assets now support ETag revalidation.

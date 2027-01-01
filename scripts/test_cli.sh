@@ -6,7 +6,25 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/zev-cli-smoke.XXXXXX")
 trap 'rm -rf "$WORK"' 0
 trap 'exit 1' HUP INT TERM
 
+# A new package must be included in coordinated upgrades.
+cd "$ROOT"
+erl -noshell -eval '
+    {ok, zev_cli_deps, Beam} = compile:file("apps/zev_cli/src/zev_cli_deps.erl", [binary]),
+    {module, zev_cli_deps} = code:load_binary(zev_cli_deps, "zev_cli_deps.erl", Beam),
+    [_ | _] = Files = filelib:wildcard("apps/*/src/*.app.src"),
+    [begin
+        Name = list_to_atom(filename:basename(File, ".app.src")),
+        zev_cli_deps:is_zev(Name) orelse error({missing_framework_package, Name})
+    end || File <- Files],
+    halt().'
 cd "$WORK"
+# A warning introduced by a newer compiler must not disable a working launcher.
+mkdir -p warning/bin warning/apps/zev_cli/src
+cp "$ROOT/bin/zev.escript" warning/bin/
+cp "$ROOT"/apps/zev_cli/src/*.erl warning/apps/zev_cli/src/
+printf '\nunused_fixture() -> ok.\n' >> warning/apps/zev_cli/src/zev_cli.erl
+escript warning/bin/zev.escript help > warning/help.txt
+grep -q 'zev new' warning/help.txt
 "$ROOT/bin/zev" new cli_smoke --dry-run
 test ! -e cli_smoke
 "$ROOT/bin/zev" new cli_smoke
