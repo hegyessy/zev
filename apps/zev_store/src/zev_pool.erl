@@ -22,10 +22,11 @@ supervisor never receives them.
 """.
 -compile(warn_missing_doc).
 -behaviour(gen_server).
--export([child_spec/2, start_link/2, status/1, run/2, run/3]).
+-export([child_spec/2, start_link/2, status/1, retirements/1, run/2, run/3]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
--record(pool, {open, timeout, slots = #{}, failure = unavailable, waiting = []}).
+-record(pool, {open, timeout, slots = #{}, failure = unavailable, waiting = [],
+    retired = #{startup => 0, lease_timeout => 0, borrower_exit => 0, worker_exit => 0}}).
 -record(waiter, {from, until, ref, timer, offered = false}).
 
 -define(MAX_WAITERS, 128).
@@ -70,6 +71,17 @@ error if no connection is ready. A busy pool can still be healthy.
 """.
 -spec status(atom()) -> {ok, #{idle := non_neg_integer(), borrowed := non_neg_integer()}} | {error, term()}.
 status(Name) -> request(Name, status).
+
+-doc """
+Count connections removed since this pool started. Available even while
+reconnecting. `startup` counts failures and timeouts before readiness.
+After readiness the first signal the pool observes determines the counter
+(`worker_exit`, `borrower_exit` or `lease_timeout`). These counts contain no
+driver reasons or connection settings and say nothing about commit outcome.
+""".
+-spec retirements(atom()) -> {ok, #{startup := non_neg_integer(), lease_timeout := non_neg_integer(),
+    borrower_exit := non_neg_integer(), worker_exit := non_neg_integer()}} | {error, unavailable}.
+retirements(Name) -> request(Name, retirements).
 
 -doc """
 Borrow a store for one operation in this process. The handle expires on
@@ -210,6 +222,7 @@ model_list([M | Rest]) when is_atom(M) -> model_list(Rest);
 model_list(_) -> false.
 
 -doc false.
+handle_call(retirements, _, #pool{retired = Counts} = S) -> {reply, {ok, Counts}, S};
 handle_call({accept, Pid, Ref}, {Caller, _}, #pool{slots = Slots} = S) ->
     case Slots of
         #{Pid := #waiter{ref = Ref, from = {Caller, _}, offered = true,
@@ -334,24 +347,24 @@ handle_info({released, Pid, Ref, From}, #pool{slots = Slots} = S) ->
     end;
 handle_info({'DOWN', Ref, process, _, _}, #pool{slots = Slots} = S) ->
     case [P || P := {R, _} <- Slots, R =:= Ref] of
-        [Pid] -> retire(Pid, S);
+        [Pid] -> retire(Pid, borrower_exit, S);
         [] -> {noreply, remove_waiter(Ref, S)}
     end;
 handle_info({timeout, _, {wait, Ref}}, S) ->
     {noreply, remove_waiter(Ref, S)};
 handle_info({timeout, Timer, Pid}, #pool{slots = Slots} = S) ->
     case Slots of
-        #{Pid := {opening, Timer, _}} -> retire(Pid, S);
-        #{Pid := {_, Timer}} -> retire(Pid, S);
+        #{Pid := {opening, Timer, _}} -> retire(Pid, startup, S);
+        #{Pid := {_, Timer}} -> retire(Pid, lease_timeout, S);
         _ -> {noreply, S}
     end;
 handle_info({'EXIT', Pid, _}, S) ->
-    retire(Pid, S);
+    retire(Pid, worker_exit, S);
 handle_info(_, S) -> {noreply, S}.
 
 %% Remove first so a late release cannot lend a dying session to another
 %% caller. The eventual EXIT of an already retired worker is harmless.
-retire(Pid, #pool{slots = Slots} = S) ->
+retire(Pid, Signal, #pool{slots = Slots, retired = Counts} = S) ->
     case maps:take(Pid, Slots) of
         {Slot, Remaining} ->
             case Slot of
@@ -362,7 +375,9 @@ retire(Pid, #pool{slots = Slots} = S) ->
             exit(Pid, kill),
             Delay = case Slot of {opening, _, Ms} -> Ms; _ -> 250 end,
             erlang:send_after(Delay, self(), {connect, min(5000, Delay * 2)}),
-            {noreply, after_loss(S#pool{slots = Remaining})};
+            Cause = case Slot of {opening, _, _} -> startup; _ -> Signal end,
+            Retired = Counts#{Cause := maps:get(Cause, Counts) + 1},
+            {noreply, after_loss(S#pool{slots = Remaining, retired = Retired})};
         error -> {noreply, S}
     end.
 

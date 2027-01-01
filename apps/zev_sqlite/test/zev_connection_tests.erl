@@ -179,3 +179,16 @@ supervised_driver_test() ->
     end),
     ?assertEqual({error, {driver_unavailable, zev_absent_driver}}, Result),
     ?assertNot(lists:any(fun exposed/1, Events)).
+
+direct_owner_lifetime_test() ->
+    Parent = self(),
+    {Owner, Ref} = spawn_monitor(fun() ->
+        {ok, Db} = zev_store:open(~":memory:", library:models()),
+        Parent ! {self(), Db}
+    end),
+    Store = receive {Owner, Handle} -> Handle after 1000 -> error(open_timeout) end,
+    receive {'DOWN', Ref, process, Owner, normal} -> ok after 1000 -> error(owner_timeout) end,
+    {Connection, _, _} = Store,
+    Monitor = monitor(process, Connection),
+    receive {'DOWN', Monitor, process, Connection, _} -> ok after 1000 -> error(connection_survived) end,
+    ?assertEqual({error, unavailable}, zev_store:plan(Store)).
