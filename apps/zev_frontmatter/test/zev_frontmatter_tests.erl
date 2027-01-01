@@ -63,3 +63,128 @@ metadata_names_and_depth_test() ->
         zev_frontmatter:parse(<<"---\n", Nested/binary, "\n---\n">>)),
     ?assertError({frontmatter_decode_failed, {error, {duplicate_frontmatter_key, <<"name">>, 2}}},
         zev_frontmatter:parse(<<"---\nauthor: {name: Ada, name: Bob}\n---\n">>)).
+
+%% yamerl 0.10.0 loads each of these shapes as different data, so they are
+%% rejected with the source line; the opening delimiter is line 1.
+-define(assertUnsupported(Feature, Line, Source),
+    ?assertError({frontmatter_decode_failed, {error, {unsupported_frontmatter_yaml, Feature, Line}}},
+        zev_frontmatter:parse(Source))).
+
+anchors_and_aliases_are_rejected_test() ->
+    ?assertUnsupported(anchor, 2, <<"---\ntags: &t [erlang, design]\nrelated: *t\n---\nBody\n">>),
+    ?assertUnsupported(anchor, 3, <<"---\ntitle: One\nm: &m {x: 1}\nn: *m\n---\n">>),
+    ?assertUnsupported(anchor, 3, <<"---\ntitle: One\nbase: &base\n  x: 1\ncopy: *base\n---\n">>),
+    ?assertUnsupported(anchor, 3, <<"---\nlist:\n  - &first one\n  - *first\n---\n">>),
+    %% Nothing follows the anchor for yamerl to attach it to.
+    ?assertUnsupported(anchor, 3, <<"---\ntitle: One\nlast: &name\n---\n">>),
+    ?assertUnsupported(alias, 3, <<"---\ntitle: One\nrelated: *missing\n---\n">>),
+    ?assertUnsupported(alias, 2, <<"---\nnote: *not* an alias\n---\n">>),
+    %% Reported in document order, ahead of a later syntax error.
+    ?assertUnsupported(anchor, 2, <<"---\ntags: &t [a]\nbroken: [unfinished\n---\n">>).
+
+merge_keys_are_rejected_test() ->
+    ?assertUnsupported(merge_key, 3, <<"---\nchild:\n  <<: {x: 1}\n  y: 2\n---\n">>),
+    ?assertUnsupported(merge_key, 2, <<"---\nchild: {<<: {x: 1}, y: 2}\n---\n">>),
+    ?assertUnsupported(merge_key, 3, <<"---\ntitle: One\n<<: *base\n---\n">>),
+    %% The anchor that a merge key refers to comes first.
+    ?assertUnsupported(anchor, 2,
+        <<"---\nbase: &base\n  x: 1\nchild:\n  <<: *base\n  y: 2\n---\n">>).
+
+tab_indentation_is_rejected_test() ->
+    ?assertUnsupported(tab_indentation, 3, <<"---\na:\n\tb: 1\n---\n">>),
+    ?assertUnsupported(tab_indentation, 3, <<"---\r\na:\r\n\tb: 1\r\n---\r\n">>),
+    ?assertUnsupported(tab_indentation, 4, <<"---\na:\n  b: 1\n\tc: 2\n---\n">>),
+    ?assertUnsupported(tab_indentation, 4, <<"---\na:\n  b: 1\n  \tc: 2\n---\n">>),
+    ?assertUnsupported(tab_indentation, 3, <<"---\ntags:\n\t- erlang\n\t- design\n---\n">>),
+    ?assertUnsupported(tab_indentation, 3, <<"---\ntags: [\n\terlang,\n\tdesign\n]\n---\n">>),
+    ?assertUnsupported(tab_indentation, 2, <<"---\n\ttitle: One\n---\n">>),
+    %% yamerl would read this comment and the next line as one key.
+    ?assertUnsupported(tab_indentation, 3, <<"---\na:\n\t# note\n  b: 1\n---\n">>),
+    ?assertUnsupported(tab_indentation, 3, <<"---\na:\n\t\n  b: 1\n---\n">>),
+    ?assertUnsupported(tab_indentation, 4, <<"---\nsummary: |\n  text\n\tmore\n---\n">>).
+
+text_resembling_unsupported_yaml_loads_test() ->
+    {Meta, <<>>} = zev_frontmatter:parse(~"""
+        ---
+        # A comment with &anchor, *alias and <<: merge
+        title: Tom & Jerry
+        note: five * six and R&D
+        url: https://example.com/?a=1&b=2
+        quoted: "&anchor *alias <<"
+        single: '*emphasis*'
+        arrows: <<
+        list: [<<, "&a", '*b']
+        "<<": quoted key
+        summary: |
+          &anchor *alias
+          <<: merge
+        folded: >
+          *starred* text
+        last: 1 # trailing &anchor *alias
+        ---
+        """),
+    ?assertEqual(#{
+        <<"title">> => <<"Tom & Jerry">>,
+        <<"note">> => <<"five * six and R&D">>,
+        <<"url">> => <<"https://example.com/?a=1&b=2">>,
+        <<"quoted">> => <<"&anchor *alias <<">>,
+        <<"single">> => <<"*emphasis*">>,
+        <<"arrows">> => <<"<<">>,
+        <<"list">> => [<<"<<">>, <<"&a">>, <<"*b">>],
+        <<"<<">> => <<"quoted key">>,
+        <<"summary">> => <<"&anchor *alias\n<<: merge\n">>,
+        <<"folded">> => <<"*starred* text\n">>,
+        <<"last">> => 1}, Meta),
+    ?assertEqual({#{<<"<<">> => 1}, <<>>}, zev_frontmatter:parse(<<"---\n'<<': 1\n---\n">>)).
+
+tabs_in_text_load_test() ->
+    Load = fun(Yaml) ->
+        {Meta, <<>>} = zev_frontmatter:parse(<<"---\n", Yaml/binary, "---\n">>),
+        Meta
+    end,
+    ?assertEqual(#{<<"a">> => <<"tab\tinside">>, <<"b">> => <<"plain\ttab">>, <<"c">> => 1, <<"d">> => 2},
+        Load(<<"a: \"tab\tinside\"\nb: plain\ttab\nc:\t1\nd: 2\t# comment\n">>)),
+    ?assertEqual(#{<<"code">> => <<"if x:\n\treturn\n">>, <<"next">> => 1},
+        Load(<<"code: |\n  if x:\n  \treturn\nnext: 1\n">>)),
+    ?assertEqual(#{<<"folded">> => <<"one\n\n\ttwo\n">>}, Load(<<"folded: >\n  one\n\n  \ttwo\n">>)),
+    ?assertEqual(#{<<"quoted">> => <<"first second">>, <<"single">> => <<"third fourth">>},
+        Load(<<"quoted: \"first\n\tsecond\"\nsingle: 'third\n\tfourth'\n">>)),
+    ?assertEqual(#{<<"a">> => #{<<"b">> => <<"text more text">>}},
+        Load(<<"a:\n  b: text\n  \tmore text\n">>)),
+    %% Whitespace-only lines.
+    ?assertEqual(#{<<"a">> => 1, <<"b">> => 2}, Load(<<"a: 1\n\t\nb: 2\n">>)),
+    ?assertEqual(#{}, Load(<<"\t\n">>)).
+
+block_style_nesting_loads_test() ->
+    {Meta, <<"body">>} = zev_frontmatter:parse(~"""
+        ---
+        title: Nested
+        author:
+          name: Ada
+          links:
+            - https://example.com
+            - label: Code
+              tags: [erlang, otp]
+        tags:
+        - erlang
+        - design
+        matrix:
+          - - 1
+            - 2
+          - {x: 1, y: [2, 3]}
+        ---
+        body
+        """),
+    ?assertEqual(#{
+        <<"title">> => <<"Nested">>,
+        <<"author">> => #{<<"name">> => <<"Ada">>, <<"links">> => [<<"https://example.com">>,
+            #{<<"label">> => <<"Code">>, <<"tags">> => [<<"erlang">>, <<"otp">>]}]},
+        <<"tags">> => [<<"erlang">>, <<"design">>],
+        <<"matrix">> => [[1, 2], #{<<"x">> => 1, <<"y">> => [2, 3]}]}, Meta).
+
+%% Other syntax errors keep their report, including beside a tab in text.
+syntax_errors_keep_their_report_test() ->
+    ?assertError({frontmatter_decode_failed, {error, {invalid_yaml, 3, _, _}}},
+        zev_frontmatter:parse(<<"---\ntitle: One\ntags: [unfinished\n---\n">>)),
+    ?assertError({frontmatter_decode_failed, {error, {invalid_yaml, 5, 1, _}}},
+        zev_frontmatter:parse(<<"---\ntext: \"unfinished\n\ttab inside\nmore\n---\n">>)).
