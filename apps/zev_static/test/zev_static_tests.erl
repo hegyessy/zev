@@ -117,6 +117,70 @@ script_text_test() ->
     ?assertEqual(binary:replace(Html, <<"src='/app.js'">>, <<"src='/project/app.js'">>),
         zev_static_html:map_links(Html, fun(Value) -> <<"/project", Value/binary>> end)).
 
+html_asset_test() ->
+    with_directory(fun(Directory) ->
+        Entries = [{page, ~"/"}, {asset, ~"/404.html"}, {asset, ~"/legacy/Old.HTM"},
+            {asset, ~"/notes.txt"}],
+        Render = fun(Broken) -> fun
+            (~"/") -> ~"<h1 id='top'>Home</h1><a href='/legacy/Old.HTM#old'>Old</a>";
+            (~"/404.html") -> <<"<p>Not found</p><a href='/#top'>Home</a>", Broken/binary>>;
+            (~"/legacy/Old.HTM") -> ~"<h1 id='old'>Old</h1><a href='../404.html'>Lost</a>";
+            (~"/notes.txt") -> ~"<a href='/missing'>Plain text, not a link</a>"
+        end end,
+        Options = #{prefix => ~"/project"},
+        _ = zev_static:export(Directory, Entries, Render(<<>>), Options),
+        contains(read(Directory, "404.html"), ~"<a href='/project/#top'>Home</a>"),
+        contains(read(Directory, "legacy/Old.HTM"), ~"<a href='/project/404.html'>Lost</a>"),
+        ?assertEqual(~"<a href='/missing'>Plain text, not a link</a>", read(Directory, "notes.txt")),
+        ?assertEqual(ok, zev_static:validate(Directory)),
+        Before = read(Directory, "404.html"),
+        ?assertError({unexported_link, ~"/404.html", ~"/missing"},
+            zev_static:export(Directory, Entries, Render(~"<a href=\"/missing\">Broken</a>"), Options)),
+        ?assertEqual(Before, read(Directory, "404.html")),
+        lists:foreach(fun({Html, Error}) ->
+            ok = file:write_file(filename:join(Directory, "404.html"), Html),
+            ?assertError({Error, ~"/project/404.html", _}, zev_static:validate(Directory))
+        end, [{~"<a href='/missing'>Unprefixed</a>", missing_export_destination},
+              {~"<a href='/project/legacy/Old.HTM#new'>Anchor</a>", missing_export_anchor}])
+    end).
+
+letter_case_collision_test() ->
+    with_directory(fun(Directory) ->
+        Render = fun(Path) -> <<"<p>", Path/binary, "</p>">> end,
+        lists:foreach(fun([{_, First}, {_, Second}] = Entries) ->
+            ?assertError({export_path_case_collision, First, Second},
+                zev_static:export(Directory, [{page, ~"/"} | Entries], Render))
+        end, [[{page, ~"/About"}, {page, ~"/about"}],
+              [{page, ~"/docs/API/"}, {page, ~"/docs/api"}],
+              [{asset, ~"/Logo.PNG"}, {asset, ~"/logo.png"}],
+              [{page, ~"/docs"}, {asset, ~"/Docs"}],
+              [{page, ~"/one"}, {asset, ~"/ONE/index.html"}]]),
+        ?assertNot(filelib:is_dir(Directory)),
+        #{pages := [_, _]} = zev_static:export(Directory,
+            [{page, ~"/About"}, {page, ~"/about-us"}], Render),
+        ?assertEqual(ok, zev_static:validate(Directory))
+    end).
+
+%% One comment or inline script beyond what the regular-expression engine scans, about 10 MB.
+oversized_markup_test_() ->
+    {timeout, 60, fun() ->
+        with_directory(fun(Directory) ->
+            Comment = iolist_to_binary([~"<!--", binary:copy(~"x", 11_000_000),
+                ~"--><a href=\"/missing\">Broken</a>"]),
+            Script = binary:replace(binary:replace(Comment, ~"<!--", ~"<script>"), ~"-->", ~"</script>"),
+            lists:foreach(fun(Html) ->
+                ?assertError({export_scan_limit, ~"/big", match_limit},
+                    zev_static:export(Directory, [{page, ~"/big"}], fun(_) -> Html end))
+            end, [Comment, Script]),
+            ?assertNot(filelib:is_dir(Directory)),
+            _ = zev_static:export(Directory, [{page, ~"/big"}], fun(_) -> ~"<p>Small</p>" end,
+                #{prefix => ~"/project"}),
+            ok = file:write_file(filename:join(Directory, "big/index.html"), Comment),
+            ?assertError({export_scan_limit, ~"/project/big/", match_limit},
+                zev_static:validate(Directory))
+        end)
+    end}.
+
 entries() -> [{page, <<"/">>}, {page, <<"/articles/first">>}, {page, <<"/articles/second">>},
     {asset, <<"/assets/site.css">>}, {asset, <<"/assets/images/photo.png">>}].
 

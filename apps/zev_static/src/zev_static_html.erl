@@ -62,10 +62,12 @@ attributes(Tag) ->
             binary:part(Tag, At, Size), At, Size}
     end || [_, {NameAt, NameSize} | Values] <- matches(Tag, Pattern)].
 
+%% Without report_errors, a scan that gives up looks like one that found nothing.
 matches(Text, Pattern) ->
-    case re:run(Text, Pattern, [global, dotall, {capture, all, index}]) of
+    case re:run(Text, Pattern, [global, dotall, report_errors, {capture, all, index}]) of
         nomatch -> [];
-        {match, Found} -> Found
+        {match, Found} -> Found;
+        {error, Reason} -> error({export_scan_limit, Reason})
     end.
 
 replace(Text, Changes) -> replace(Text, Changes, 0, []).
