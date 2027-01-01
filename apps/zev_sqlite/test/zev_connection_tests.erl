@@ -104,6 +104,9 @@ pool_adapter_test() ->
     ?assertEqual({error, {adapter_unavailable, zev_postgrse}}, Result),
     ?assertEqual([], [E || E <- Events, exposed(E)]).
 
+init(typo) ->
+    Options = (pool(zev_postgrse, typo))(),
+    {ok, {#{}, [zev_pool:child_spec(?MODULE, Options)]}};
 init(Setup) ->
     {ok, {#{}, [#{id => ?MODULE, start => {zev_pool, start_link, [?MODULE, Setup]}}]}}.
 
@@ -146,3 +149,17 @@ pool_driver_test_() ->
             {error, {adapter_failed, zev_no_driver}, false},
             %% A crash after connecting is logged, without the settings.
             {plan, unavailable, true}]].
+
+%% OTP includes the child's start arguments in a raw start_error event.
+%% Exercise the public child spec, including any variables its fun captures.
+child_spec_adapter_test() ->
+    Previous = process_flag(trap_exit, true),
+    try
+        {Result, Events} = capture(fun() -> supervisor:start_link(?MODULE, typo) end),
+        ?assertMatch({error, {shutdown, {failed_to_start_child, ?MODULE,
+                                         {adapter_unavailable, zev_postgrse}}}}, Result),
+        ?assertNot(exposed(Result)),
+        ?assert(lists:any(fun(#{msg := {report, #{label := {supervisor, start_error}}}}) -> true;
+                             (_) -> false end, Events)),
+        ?assertNot(lists:any(fun exposed/1, Events))
+    after process_flag(trap_exit, Previous) end.

@@ -40,7 +40,15 @@ includes the `database` options.
 -doc "A permanent worker for an OTP supervisor.".
 -spec child_spec(atom(), options()) -> supervisor:child_spec().
 child_spec(Name, Options) ->
-    #{id => Name, start => {?MODULE, start_link, [Name, fun() -> Options end]}}.
+    %% OTP includes the start arguments in a supervisor's start_error event.
+    %% Even a fun's captured variables survive in the raw event. When the
+    %% adapter is absent, retain only the diagnostic in the child spec.
+    Adapter = case Options of #{adapter := A} -> A; _ -> zev_sqlite end,
+    Setup = case zev_connection:adapter(Adapter) of
+        ok -> fun() -> Options end;
+        {error, _} = Failure -> fun() -> Failure end
+    end,
+    #{id => Name, start => {?MODULE, start_link, [Name, Setup]}}.
 
 -doc "Start a named pool. The setup function runs when the pool starts.".
 -spec start_link(atom(), fun(() -> options())) -> gen_server:start_ret().
@@ -151,6 +159,8 @@ init(Setup) ->
     %% match, a function_clause stack frame or a supervisor start error.
     case try Setup() catch _:_ -> failed end of
         failed -> {error, pool_setup_failed};
+        {error, {adapter_unavailable, A}} = Error when is_atom(A) -> Error;
+        {error, invalid_adapter} -> {error, invalid_pool_options};
         Options -> configure(Options)
     end.
 
