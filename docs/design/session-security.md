@@ -164,7 +164,10 @@ A loaded session carries a version. Updates must target that existing version;
 no upsert when an ID is missing, expired, or revoked. Renewal atomically retires
 the old ID and creates the new one. A late response must not resurrect a logged
 out session, extend a retired ID, or overwrite newer session data. Ordinary reads
-must not reissue an old session cookie after a concurrent renewal. Responses
+must not reissue an old session cookie after a concurrent renewal. A request
+that only read keeps its response when a concurrent save moved the version: its
+touch changes nothing, because that save already extended the live session. It
+still conflicts once the ID is missing, expired, revoked or renewed. Responses
 already sent can arrive out of order at the browser; overlapping transitions
 may still require a fresh login/bootstrap. The guarantee concerns server-side
 state and conditional commits, not control over network delivery order.
@@ -229,6 +232,7 @@ remain distinct integrations; if OAuth is added, follow its current
 | Login renewal; old cookie and token replay | Old credentials rejected |
 | Logout while another request saves/touches/renews | No resurrection or old-cookie overwrite |
 | Two writes from the same session version | Defined conflict behavior; no lost update or automatic handler replay |
+| Read overlapped by a save from the same session version | Reader's own response; the save is neither overwritten nor extended |
 | Idle/absolute expiry at read and commit boundaries | No deadline extension or stale write after expiry |
 | Store crash, timeout, capacity or oversized data | Bounded failure; no new authenticated session or false success |
 | Missing/spoofed/null Origin, Referer, forwarded headers | Follow configured trust policy; never derive trust from client input |

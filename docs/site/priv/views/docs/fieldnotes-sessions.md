@@ -37,7 +37,7 @@ The default memory session expires after 30 minutes idle or eight hours total. T
 Keep the session response's `Cache-Control: no-store` header through any proxy. If the request fails, check the status in the console.
 
 - **403** means the session, origin or token was rejected. Reload the page at the exact address above to get a fresh form.
-- **409** means another request changed the session. Review the current value before resubmitting.
+- **409** means another request changed the session before this save finished. Review the current value before resubmitting. See [overlapping requests](/docs/sessions#overlaps).
 - **503** means storage is unavailable. The write may have happened, so read the current state before retrying.
 
 A session lets the app recognize a returning browser. Anyone using that browser profile can change the name. The display name grants no permission over the public member and book records.

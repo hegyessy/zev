@@ -69,8 +69,26 @@ Production defaults use a Secure, HttpOnly, SameSite=Lax cookie with a `__Host-`
 | Failure | What to do |
 | --- | --- |
 | 403: missing or rejected session, origin or token | Load a fresh page or bootstrap the API again; obtain a new token after login or logout. |
-| 409: another request changed the session | Show the current state and let the visitor choose what to resubmit. |
+| 409: the session changed while this request was running | See [overlapping requests](/docs/sessions#overlaps). Show the current state and let the visitor choose what to resubmit. |
 | 503: the store is unavailable | Check the saved state before retrying; a write may already have happened. |
+
+### Overlapping requests {#overlaps}
+
+A page can send several requests at once, and a visitor can have two tabs open. Each request works with the session as it was when the request arrived. If the session changes before the request finishes, the result depends on what the request did and what changed.
+
+| This request | Meanwhile | Result |
+| --- | --- | --- |
+| Only reads values | Another request saves a value | This request's own response. |
+| Saves a value, or renews the session | Another request saves a value | 409. The other request's value is kept. |
+| Reads or saves | Another request clears or renews the session, as sign-out and sign-in do | 409. |
+| Reads or saves | The session expires | 409. |
+| Opens an event stream | Another request saves a value | 409. A stream stays open only while the session it read is unchanged. |
+
+Two requests that only read never conflict. Reading means `zev_session:get/3`, `zev_session:token/1` or `zev_session:ensure/1`. Saving means `zev_session:put/3` or `zev_session:delete/2`.
+
+A 409 replaces the handler's response with `Your session changed in another request. Reload the page before trying again.`, or `{"error":"session_conflict"}` with `errors => json`. The handler has already run, and Ze'ev does not run it again. Anything it saved outside the session, such as a database row, stays saved.
+
+After a 409, load the current state and let the visitor decide whether to submit again. Do not resend the request automatically. After a sign-in or sign-out, fetch a new CSRF token first. To avoid conflicts from your own page, send requests that save session values one after another. Requests that only read can run alongside them.
 
 A session recognizes the browser. To identify the person and decide what they may change, see [Sign in](/docs/auth).
 

@@ -55,10 +55,18 @@ allocate storage. Existing successful reads touch idle expiry. Bare responses
 with status >=400 neither allocate nor touch; explicit effects commit on any
 normal return status.
 
-Errors: malformed/duplicate selected cookie 400, stale version 409, oversized
+Errors: malformed/duplicate selected cookie 400, session conflict 409, oversized
 data 500, storage failure/capacity 503, in the configured format. Nesting raises
 `nested_session_middleware`. Streams permit only `ensure`; other effects raise
 `stream_session_mutation`.
+
+409 replaces the handler's response when the session it loaded can no longer
+take this request's commit: a put, delete or renew after another request saved
+the session, or any commit, including a read's touch, after the session was
+cleared, renewed or expired. A request that only reads and is overlapped by a
+save keeps its own response; its touch is skipped because that save already
+extended the session. A stream in that position still gets 409: its guard is
+bound to the version it read, so it could not stay open.
 """.
 -spec middleware(options()) -> zev_http:middleware().
 middleware(Options) ->
@@ -283,6 +291,10 @@ commit(#{config := Config, snapshot := Snapshot} = Session, Ops, Response) ->
     {Action, Data} = lists:foldl(fun operation/2, {read, maps:get(data, Snapshot)}, Ops),
     case persist(Action, Data, Session) of
         {ok, none} -> private(Response);
+        %% A read overlapped by a save keeps its response. A stream cannot: its
+        %% guard is bound to the version it read and would end it at once.
+        {ok, overlapped} when is_map_key(stream, Response) -> failure(409, session_conflict, Config);
+        {ok, overlapped} -> private(Response);
         {ok, {cookie, Id}} -> private(set_cookie(Id, Config, Response));
         {ok, clear} -> private(zev_http:cookie(maps:get(cookie, Config), <<>>,
             (maps:get(cookie_options, Config))#{max_age => 0}, Response));
@@ -312,7 +324,12 @@ persist(_, Data, #{fresh := true, config := Config, key := Key, id := Id, snapsh
 persist(write, Data, #{config := Config, key := Key, snapshot := #{version := V}}) ->
     result(store(Config, {save, Key, V, Data}), none);
 persist(_, _, #{config := Config, key := Key, snapshot := #{version := V}}) ->
-    result(store(Config, {touch, Key, V}), none).
+    case store(Config, {touch, Key, V}) of
+        {ok, #{version := V}} -> {ok, none};
+        %% Another request saved this live session first; the store changed nothing.
+        {ok, _} -> {ok, overlapped};
+        Error -> Error
+    end.
 result({ok, _}, Cookie) -> {ok, Cookie};
 result(Error, _) -> Error.
 

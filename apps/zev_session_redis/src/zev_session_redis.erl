@@ -168,7 +168,11 @@ script() ->
         local saved = string.sub(row, start + 64)
         if tonumber(deadline) <= now or #token ~= 64 then return 'invalid' end
         if op == 'load' then return {v, token, saved} end
-        if v ~= expected then return 'conflict' end
+        if v ~= expected then
+            -- The save that moved the version already extended this live row.
+            if op == 'touch' then return {v, token, saved} end
+            return 'conflict'
+        end
         if op == 'renew' then
             if live(target) then return 'conflict' end
         else

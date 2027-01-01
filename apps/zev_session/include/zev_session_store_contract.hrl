@@ -5,6 +5,12 @@ tests(Start) -> [
     fixture(Start, #{}, fun revoke_wins/1),
     fixture(Start, #{}, fun renewal_wins/1),
     fixture(Start, #{}, fun concurrent_writers/1),
+    fixture(Start, #{}, fun stale_touch/1),
+    fixture(Start, #{idle_timeout_ms => 200}, fun stale_touch_keeps_expiry/1),
+    fixture(Start, #{}, fun(S) -> overlap(S, read, write, 200) end),
+    fixture(Start, #{}, fun(S) -> overlap(S, write, write, 409) end),
+    fixture(Start, #{}, fun(S) -> overlap(S, read, clear, 409) end),
+    fixture(Start, #{}, fun(S) -> overlap(S, read, renew, 409) end),
     fixture(Start, #{max_sessions => 1}, fun capacity/1),
     fixture(Start, #{max_data_bytes => 64}, fun size_limit/1),
     fixture(Start, #{idle_timeout_ms => 30}, fun idle_expiry/1),
@@ -63,6 +69,64 @@ concurrent_writers(S) ->
     Results = [receive {Tag, Result} -> Result after 2000 -> error(timeout) end || _ <- lists:seq(1, 20)],
     ?assertEqual(1, length([ok || {ok, _} <- Results])),
     ?assertEqual(19, length([ok || {error, conflict} <- Results])).
+
+%% A reader's touch that lost to a save reports the saved session unchanged.
+%% It fails only when the key itself is gone; a stale save always fails.
+stale_touch(S) ->
+    {ok, _} = create(S, 1),
+    {ok, Saved} = call(S, {save, key(1), 1, #{preference => red}}),
+    ?assertMatch(#{version := 2}, Saved),
+    ?assertEqual({ok, Saved}, call(S, {touch, key(1), 1})),
+    ?assertEqual({ok, Saved}, call(S, {load, key(1)})),
+    ?assertEqual({error, conflict}, call(S, {save, key(1), 1, #{preference => green}})),
+    ?assertEqual({error, conflict}, call(S, {renew, key(1), 1, key(2), #{}, token()})),
+    ?assertEqual({ok, Saved}, call(S, {load, key(1)})),
+    ok = call(S, {revoke, key(1)}),
+    ?assertEqual({error, conflict}, call(S, {touch, key(1), 1})),
+    ?assertEqual({error, conflict}, call(S, {touch, key(1), 2})).
+stale_touch_keeps_expiry(S) ->
+    {ok, _} = create(S, 1),
+    {ok, _} = call(S, {save, key(1), 1, #{}}), timer:sleep(120),
+    %% Delay can only expire the session sooner, so the result is not asserted.
+    _ = call(S, {touch, key(1), 1}), timer:sleep(120),
+    ?assertEqual(not_found, call(S, {load, key(1)})).
+
+%% Two requests load the same session version. Early commits while Late is
+%% still in its handler, then Late commits. Messages fix that order.
+overlap(S, Late, Early, Status) ->
+    Cookie = cookie(request(S, <<>>, effect(write, ~"first"))),
+    Parent = self(),
+    Slow = spawn_link(fun() -> Parent ! {self(), request(S, Cookie, fun(Ctx) ->
+        Parent ! {self(), loaded},
+        receive finish -> ok end,
+        (effect(Late, ~"late"))(Ctx)
+    end)} end),
+    receive {Slow, loaded} -> ok after 5000 -> error(timeout) end,
+    Won = request(S, Cookie, effect(Early, ~"early")),
+    ?assertMatch(#{status := 200, body := ~"early"}, Won),
+    Slow ! finish,
+    Response = receive {Slow, #{status := _} = Reply} -> Reply after 5000 -> error(timeout) end,
+    ?assertEqual(Status, maps:get(status, Response)),
+    ?assertEqual(Status =:= 200, maps:get(body, Response) =:= ~"late"),
+    ?assertNot(maps:is_key(cookies, Response)),
+    %% Whatever Late returned, only Early's change is stored.
+    Current = case Early of renew -> cookie(Won); _ -> Cookie end,
+    Expected = case Early of clear -> undefined; _ -> ~"early" end,
+    request(S, Current, fun(Ctx) ->
+        ?assertEqual(Expected, zev_session:get(by, Ctx)),
+        zev_http:text(~"checked")
+    end).
+
+effect(read, Body) -> fun(_) -> zev_http:text(Body) end;
+effect(write, Body) -> fun(_) -> zev_session:put(by, Body, zev_http:text(Body)) end;
+effect(clear, Body) -> fun(_) -> zev_session:clear(zev_http:text(Body)) end;
+effect(renew, Body) -> fun(_) -> zev_session:renew(#{by => Body}, zev_http:text(Body)) end.
+request({Module, Ref, _}, Cookie, Handler) ->
+    Middleware = zev_session:middleware(#{store => {Module, Ref}, namespace => ~"app",
+        origin => ~"https://app.test"}),
+    Middleware(#{request => #{method => ~"GET", headers => #{~"cookie" => Cookie}},
+        state => #{}}, Handler).
+cookie(#{cookies := #{~"__Host-zev_app" := {Id, _}}}) -> <<"__Host-zev_app=", Id/binary>>.
 
 capacity(S) ->
     {ok, _} = create(S, 1),

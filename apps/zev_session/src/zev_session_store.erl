@@ -6,8 +6,8 @@ Session-store behaviour and exception boundary.
 Supervise stores independently of requests. `request/2` must atomically check
 mutations, versions and expiry; stale touches/saves must never restore expired,
 revoked or renewed credentials. Durability is adapter-specific. The shared
-`apps/zev_session/include/zev_session_store_contract.hrl` tests this without the
-web framework.
+`apps/zev_session/include/zev_session_store_contract.hrl` tests this, and how
+`zev_session:middleware/1` answers overlapping requests, without a web server.
 
 `call/3` converts backend exceptions to unavailability, hides potentially secret
 exception arguments, and never retries.
@@ -30,7 +30,10 @@ Atomic operation:
 - `load`: live snapshot or `not_found`, without extending expiry.
 - `create`: version 1 with supplied data/token; existing key conflicts.
 - `save`: compare version, replace data, increment version, extend idle expiry.
-- `touch`: compare version, extend idle expiry, retain version.
+- `touch`: extend idle expiry of a live key whose version matches, retaining
+  the version. A live key with another version is left unchanged and its
+  current snapshot returned: the save that moved the version already extended
+  it, so a request that only read is not failed by a parallel save.
 - `renew`: compare old version, atomically replace old key with new data/token
   and fresh lifetimes.
 - `revoke`: remove a live key without version comparison; missing/expired conflicts.
@@ -47,8 +50,9 @@ configured external-term-size limit and 64-byte binary tokens for create/renew.
 -doc """
 Handles `operation/0` using the store reference from `{Module, Reference}`.
 Return `{ok, Snapshot}` for load/create/save/touch/renew, `ok` for revoke,
-`not_found` for absent/expired loads; mutations on missing/expired or mismatched
-versions conflict. Other failures: `full`, `too_large`, `unavailable`, `invalid`.
+`not_found` for absent/expired loads. Mutations on missing/expired keys conflict,
+as do saves and renewals with a mismatched version; only a touch tolerates one.
+Other failures: `full`, `too_large`, `unavailable`, `invalid`.
 No partial renewal or stale resurrection. Unavailability may follow commit;
 retry is not necessarily safe.
 """.
