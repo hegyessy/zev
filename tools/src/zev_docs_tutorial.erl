@@ -47,12 +47,12 @@ prepare(Root, "components", App) ->
     end || {Name, Snippet} <- [{"focused", "team_focused_render"}, {"bare", "team_no_layout_render"}]],
     ok;
 prepare(Root, "minimal", App) ->
-    [_, After] = binary:split(read(filename:join(Root, "README.md")), <<"## A minimal app\n">>, [global]),
-    [Section, _] = binary:split(After, <<"## Configuration and lifecycle">>, [global]),
-    {match, [[Source], [Test]]} = re:run(Section, <<"```erlang\n(.*?)```">>,
-        [global, dotall, {capture, [1], binary}]),
-    write(filename:join(App, "src/hello_app.erl"), Source),
-    write(filename:join(App, "test/hello_app_home_page_tests.erl"), Test);
+    [Section, _] = binary:split(read(filename:join(Root, "README.md")), ~"\n## Try it\n", [global]),
+    {match, [[~"erlang", Source], [~"mustache", Home], [~"mustache", Hello]]} =
+        re:run(Section, ~B"```([^\n]+)\n(.*?)```", [global, dotall, {capture, [1, 2], binary}]),
+    write(filename:join(App, "src/garden.erl"), Source),
+    write(filename:join(App, "priv/views/home.mustache"), Home),
+    write(filename:join(App, "priv/views/hello.mustache"), Hello);
 prepare(_, Step, _) -> error({unknown_tutorial_step, Step}).
 
 sample(Root, Name) -> read(filename:join(Root, "docs/site/priv/docs/snippets/" ++ Name ++ ".txt")).
