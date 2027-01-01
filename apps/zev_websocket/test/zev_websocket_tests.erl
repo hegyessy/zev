@@ -554,3 +554,27 @@ private_socket_test() ->
         _ = socket(),
         ?assertEqual(true, process_flag(sensitive, false))
     after process_flag(sensitive, Before) end.
+
+active_slot_revocation_test() ->
+    {Worker, S} = join(~"active", socket()),
+    Ref = monitor(process, Worker),
+    try
+        ?assertEqual({[ping], S}, zev_websocket:websocket_info(heartbeat, S)),
+        ?assertMatch({[{close, 1008, _}], S},
+            zev_websocket:websocket_info({zev_channel, Worker, revoked}, S))
+    after zev_websocket:terminate(normal, #{}, S) end,
+    receive {'DOWN', Ref, process, Worker, _} -> ok
+    after 1000 -> error(worker_survived_termination) end.
+
+credit_timeout_test_() -> {timeout, 22, fun() ->
+    {Worker, Joined} = join(~"active", socket()),
+    Worker ! change,
+    {#{~"seq" := _}, Waiting} = next(Joined),
+    try
+        Old = {timeout, make_ref(), {credit, ~"active"}},
+        ?assertEqual({[], Waiting}, zev_websocket:websocket_info(Old, Waiting)),
+        receive {timeout, _, {credit, ~"active"}} = Timer ->
+            ?assertMatch({[{close, 1008, _}], Waiting}, zev_websocket:websocket_info(Timer, Waiting))
+        after 18000 -> error(no_credit_deadline) end
+    after zev_websocket:terminate(normal, #{}, Waiting) end
+end}.
