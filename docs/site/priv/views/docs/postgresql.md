@@ -24,7 +24,7 @@ Stop other users of this example database. From the directory with `rebar.config
 
 @snippet postgres_start "Erlang prompt"
 
-Opening connections takes place in the background. Repeat `zev_pool:status(members).` until it shows four idle connections. If it keeps returning an error, check the database name, login, certificate and schema permissions. In an application, put `zev_pool:child_spec(members, Options)` under your supervisor and keep schema changes in a separate offline step.
+Opening connections takes place in the background. Repeat `zev_pool:status(members).` until it shows four idle connections. If it keeps returning `{error, unavailable}`, check the database name, login, certificate and schema permissions. `{error, {driver_unavailable, epgsql}}` means the driver is missing from the build: check the dependency in `rebar.config` and compile again. In an application, put `zev_pool:child_spec(members, Options)` under your supervisor and keep schema changes in a separate offline step.
 
 ## 3. Save and query members {#operations}
 

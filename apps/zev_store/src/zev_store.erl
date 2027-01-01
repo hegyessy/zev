@@ -65,7 +65,15 @@ Relationship filters may nest up to 16 levels. Deeper queries return
 -spec open(unicode:chardata(), [module()]) -> {ok, store()} | failure().
 open(File, Models) -> open(zev_sqlite, File, Models).
 
--doc "Open a connection using an explicit adapter. Invalid model definitions raise an error.".
+-doc """
+Open a connection using an explicit adapter. Invalid model definitions raise an error.
+
+A misspelled adapter, or one missing from the build, returns
+`{error, {adapter_unavailable, Adapter}}`. If the adapter is present but the
+driver it calls is not, the result is `{error, {driver_unavailable, Module}}`.
+Any other exception while opening returns `{error, {adapter_failed, Adapter}}`.
+These errors name modules only. They never include the connection options.
+""".
 -spec open(module(), term(), [module()]) -> {ok, store()} | failure().
 open(Adapter, Options, Models) ->
     zev_connection:open(Adapter, Options, zev_model:schemas(Models)).
@@ -148,7 +156,10 @@ all work in the callback. Closing the store aborts outstanding work.
 temporary(Backend, Models, Fun) ->
     {ok, Store} = case Backend of
         zev_sqlite -> open(":memory:", Models);
-        {zev_postgres, Connection} -> open(zev_postgres, {temporary, Connection}, Models)
+        {zev_postgres, Connection} -> open(zev_postgres, {temporary, Connection}, Models);
+        %% A misspelled backend still holds the credentials. Keep them
+        %% out of the exception.
+        _ -> {error, invalid_backend}
     end,
     try
         ok = migrate(Store),

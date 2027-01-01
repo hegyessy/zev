@@ -29,7 +29,7 @@ Expect `{create,members}`, then `Schema is up to date.` The default file is `dat
 
 ## Limits {#limits}
 
-Connections open in the background. At the Erlang prompt, `zev_pool:status(your_app_db).` should eventually show `{ok, #{idle => 1, borrowed => 0}}` between requests. If it reports `{error, {migration_required, Steps}}`, stop the app with `q().`, review the plan and run the offline setup above. Startup checks the schema without changing it. For a release, set `ZEV_DATABASE` to the same absolute filename for setup and startup.
+Connections open in the background. At the Erlang prompt, `zev_pool:status(your_app_db).` should eventually show `{ok, #{idle => 1, borrowed => 0}}` between requests. If it reports `{error, {migration_required, Steps}}`, stop the app with `q().`, review the plan and run the offline setup above. Startup checks the schema without changing it. A misspelled `adapter` stops the app from starting with `{adapter_unavailable, Name}`. `{error, {driver_unavailable, Module}}` means the adapter's database driver is missing from the build. Neither error shows the connection options. For a release, set `ZEV_DATABASE` to the same absolute filename for setup and startup.
 
 `zev_pool:run/2` returns `{error, busy}` immediately when every connection is borrowed. By default the pool has one connection. The middleware above turns a pool error into HTTP 503. Keep the work short and use the handle only in the calling process. The lease ends when the callback returns. After five seconds by default, the pool retires an overdue connection even if the caller is still running.
 

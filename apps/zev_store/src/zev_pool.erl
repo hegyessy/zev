@@ -27,6 +27,12 @@ a dedicated schema for PostgreSQL. A private in-memory database cannot
 be shared or recovered. Size defaults to one. `timeout` limits a lease in
 milliseconds, default 5000. Connection setup gets five seconds per attempt.
 Retries start at 250 ms and back off to one attempt per slot every 5 seconds.
+
+An `adapter` that is misspelled or missing from the build stops the pool
+from starting, with `{adapter_unavailable, Adapter}` as the reason. A driver
+missing underneath a present adapter is found on connecting. The pool keeps
+retrying and reports `{error, {driver_unavailable, Module}}`. Neither error
+includes the `database` options.
 """.
 -type options() :: #{models := [module()], database := term(), adapter => module(),
                      size => pos_integer(), timeout => pos_integer()}.
@@ -155,12 +161,15 @@ configure(#{models := [_ | _] = Models, database := Database} = Options) ->
         true ?= is_integer(Timeout) andalso Timeout > 0 andalso Timeout =< 16#ffffffff,
         true ?= is_atom(Adapter) andalso model_list(Models),
         true ?= maps:without([adapter, models, database, size, timeout], Options) =:= #{},
+        %% A packaging mistake does not heal. Refuse to start instead of retrying.
+        ok ?= zev_connection:adapter(Adapter),
         Schemas = zev_model:schemas(Models),
         Open = fun() -> zev_connection:worker(Adapter, Database, Schemas) end,
         [self() ! {connect, 250} || _ <- lists:seq(1, Size)],
         {ok, #pool{open = Open, timeout = Timeout}}
     else
-        false -> {error, invalid_pool_options}
+        false -> {error, invalid_pool_options};
+        {error, _} = Unavailable -> Unavailable
     end;
 configure(_) -> {error, invalid_pool_options}.
 

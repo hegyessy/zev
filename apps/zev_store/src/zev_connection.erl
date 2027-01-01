@@ -2,7 +2,7 @@
 -moduledoc false.
 -compile(warn_missing_doc).
 -behaviour(gen_server).
--export([open/3, worker/3, call/2, scope/3, discard/1]).
+-export([open/3, worker/3, adapter/1, call/2, scope/3, discard/1]).
 -export([init/1, handle_continue/2, handle_call/3, handle_info/2, handle_cast/2, terminate/2]).
 
 -record(state, {adapter, db, schemas, ready = false, owner = none, pool = none, borrower = none}).
@@ -16,8 +16,37 @@ open(Adapter, Options, Schemas) ->
 
 -doc false.
 worker(Adapter, Database, Schemas) ->
-    Open = fun() -> Adapter:open(Database) end,
+    Open = fun() -> connect(Adapter, Database) end,
     gen_server:start_link(?MODULE, {pool, self(), Adapter, Open, Schemas}, []).
+
+%% A release can omit an adapter, or a configuration can misspell it.
+-doc false.
+adapter(Adapter) when is_atom(Adapter) ->
+    case code:ensure_loaded(Adapter) =:= {module, Adapter}
+         andalso erlang:function_exported(Adapter, open, 1) of
+        true -> ok;
+        false -> {error, {adapter_unavailable, Adapter}}
+    end;
+adapter(_) -> {error, invalid_adapter}.
+
+%% The settings can hold credentials, and the stack frame of an undefined
+%% or mismatched call carries its arguments. Name the missing module and
+%% drop the exception. Never return, log or re-raise it.
+connect(Adapter, Options) ->
+    maybe
+        ok ?= adapter(Adapter),
+        try Adapter:open(Options) of
+            {ok, _} = Opened -> Opened;
+            {error, _} = Error -> Error;
+            _ -> {error, {adapter_failed, Adapter}}
+        catch
+            error:undef:Stack -> {error, missing(Adapter, Stack)};
+            _:_ -> {error, {adapter_failed, Adapter}}
+        end
+    end.
+
+missing(_, [{Module, _, _, _} | _]) when is_atom(Module) -> {driver_unavailable, Module};
+missing(Adapter, _) -> {adapter_failed, Adapter}.
 
 -doc false.
 call({Pid, _, Lease} = Store, Operation) ->
@@ -77,23 +106,25 @@ init({pool, Pool, A, Open, Schemas}) ->
 init({A, Options, Schemas}) ->
     %% A linked driver can exit on a lost connection, including during COMMIT.
     process_flag(trap_exit, true),
-    case A:open(Options) of
+    case connect(A, Options) of
         {ok, Db} -> {ok, #state{adapter = A, db = Db, schemas = Schemas}};
         {error, _} = Error -> Error
     end.
 
+%% The closure holds the connection settings and cannot raise. Check the
+%% plan in a second step, so a crash report never names it as the last message.
 -doc false.
-handle_continue(Connect, #state{pool = Pool, adapter = A, schemas = Models} = S) ->
+handle_continue(plan, #state{pool = Pool, adapter = A, db = Db, schemas = Models} = S) ->
+    case A:plan(Db, Models) of
+        {ok, []} ->
+            Pool ! {ready, self()},
+            {noreply, S#state{ready = true}};
+        {ok, Steps} -> failed({migration_required, Steps}, S);
+        {error, Reason} -> failed(Reason, S)
+    end;
+handle_continue(Connect, S) ->
     case Connect() of
-        {ok, Db} ->
-            Open = S#state{db = Db},
-            case A:plan(Db, Models) of
-                {ok, []} ->
-                    Pool ! {ready, self()},
-                    {noreply, Open#state{ready = true}};
-                {ok, Steps} -> failed({migration_required, Steps}, Open);
-                {error, Reason} -> failed(Reason, Open)
-            end;
+        {ok, Db} -> {noreply, S#state{db = Db}, {continue, plan}};
         {error, Reason} -> failed(Reason, S)
     end.
 
