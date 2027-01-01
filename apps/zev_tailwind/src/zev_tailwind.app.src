@@ -3,5 +3,5 @@
     {vsn, "0.14.0"},
     {modules, []},
     {registered, []},
-    {applications, [kernel, stdlib, crypto]}
+    {applications, [kernel, stdlib, crypto, public_key, ssl]}
 ]}.

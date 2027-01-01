@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tailwind rejects unknown configuration keys and consistently returns flat error messages.
+
 - Content listings support offsets and tag membership and reject unknown fields. Collections validate renderer metadata, reserve URL fields for bound routes and reject whitespace in slugs. Adjacent assets now support ETag revalidation.
 
 - Markdown option errors in `compile/2` and `prepare/2` now use `{invalid_option, markdown, Key, Reason}` for unknown settings, invalid flags and invalid front matter decoders.
