@@ -141,6 +141,45 @@ late_response(Action, Transition) -> with_store(fun(Pid) ->
     after 1000 -> error(timeout) end
 end).
 
+%% A logout asks only that the session it loaded be gone. When another request
+%% removed that session first, or it expired, the logout keeps its response and
+%% removes the cookie: a double-clicked logout must not end on a conflict page.
+late_clear_test_() ->
+    [?_test(late_clear(Transition)) || Transition <- [clear, renew, expire]].
+late_clear(Transition) ->
+    {ok, Pid} = zev_session_memory:start_link(#{idle_timeout_ms => 200}),
+    try
+        Cookie = cookie(run(Pid, <<>>, set())),
+        Response = run(Pid, Cookie, fun(Ctx) ->
+            ?assertEqual(blue, zev_session:get(color, Ctx)),
+            case Transition of
+                clear -> run(Pid, Cookie, fun(_) -> zev_session:clear(zev_http:text(~"first")) end);
+                renew -> run(Pid, Cookie, fun(_) -> zev_session:renew(#{}, zev_http:text(~"renewed")) end);
+                expire -> timer:sleep(250)
+            end,
+            zev_session:clear(zev_http:redirect(~"/signed-out"))
+        end),
+        ?assertMatch(#{status := 303, headers := #{~"location" := ~"/signed-out",
+            ~"cache-control" := ~"no-store"},
+            cookies := #{~"__Host-zev_test" := {<<>>, #{max_age := 0}}}}, Response),
+        run(Pid, Cookie, fun(Ctx) ->
+            ?assertEqual(undefined, zev_session:get(color, Ctx)), zev_http:text(<<>>)
+        end)
+    after gen_server:stop(Pid) end.
+
+%% Only a missing session counts as cleared. A store that cannot answer has
+%% not confirmed the logout, so the cookie stays and the response says so.
+failed_clear_does_not_report_success_test() ->
+    {ok, Pid} = zev_session_memory:start_link(#{}),
+    Cookie = cookie(run(Pid, <<>>, set())),
+    Response = run(Pid, Cookie, fun(_) ->
+        gen_server:stop(Pid),
+        zev_session:clear(zev_http:text(~"Signed out"))
+    end),
+    ?assertMatch(#{status := 503, headers := #{~"cache-control" := ~"no-store"}}, Response),
+    ?assertNot(maps:is_key(cookies, Response)),
+    ?assertEqual(nomatch, binary:match(maps:get(body, Response), ~"Signed out")).
+
 %% A save overlaps a request that only reads. An ordinary response survives;
 %% a stream does not, because its guard is bound to the version it read.
 read_overlapped_by_save_test_() ->

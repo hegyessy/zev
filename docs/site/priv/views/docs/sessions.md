@@ -82,6 +82,7 @@ A page can send several requests at once, and a visitor can have two tabs open. 
 | Saves a value, or renews the session | Another request saves a value | 409. The other request's value is kept. |
 | Reads or saves | Another request clears or renews the session, as sign-out and sign-in do | 409. |
 | Reads or saves | The session expires | 409. |
+| Clears the session, as sign-out does | Another request clears or renews it, or it expires | This request's own response, with the cookie removed. A double-clicked sign-out still reaches its redirect. |
 | Opens an event stream | Another request saves a value | 409. A stream stays open only while the session it read is unchanged. |
 
 Two requests that only read never conflict. Reading means `zev_session:get/3`, `zev_session:token/1` or `zev_session:ensure/1`. Saving means `zev_session:put/3` or `zev_session:delete/2`.

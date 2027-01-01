@@ -167,7 +167,10 @@ out session, extend a retired ID, or overwrite newer session data. Ordinary read
 must not reissue an old session cookie after a concurrent renewal. A request
 that only read keeps its response when a concurrent save moved the version: its
 touch changes nothing, because that save already extended the live session. It
-still conflicts once the ID is missing, expired, revoked or renewed. Responses
+still conflicts once the ID is missing, expired, revoked or renewed. A logout
+is the exception among commits: it asks only that the ID it loaded be gone, so
+clearing an ID that is already missing succeeds and removes the cookie, as a
+second logout sent after the first does. Responses
 already sent can arrive out of order at the browser; overlapping transitions
 may still require a fresh login/bootstrap. The guarantee concerns server-side
 state and conditional commits, not control over network delivery order.
