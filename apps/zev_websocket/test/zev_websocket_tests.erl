@@ -312,11 +312,10 @@ channel_join_exception_test() ->
         {[], Joining} = send(Join, S),
         next(Joining)
     end),
-    ?assertMatch({#{~"ok" := false, ~"error" := ~"unavailable"}, _}, Result),
+    ?assertMatch({#{~"id" := 1, ~"ok" := false, ~"error" := ~"unavailable"}, _}, Result),
     Reports = [Event || #{msg := {report, #{event := zev_channels_callback_failed,
         callback := {?MODULE, authorize, 3}}}} = Event <- Events],
-    ?assertMatch([_], Reports),
-    assert_private(Reports).
+    assert_callback_report(zev_channels_callback_failed, authorize, 3, Reports).
 
 authorize_failure_is_logged_test() ->
     Join = #{id => 1, op => join, topic => board, token => ?TOKEN},
@@ -337,9 +336,12 @@ authorize_failure_is_logged_test() ->
 
 %% Exactly one event, naming the callback and carrying nothing from the request.
 assert_callback_report(Function, Arity, Events) ->
+    assert_callback_report(zev_websocket_callback_failed, Function, Arity, Events).
+
+assert_callback_report(Kind, Function, Arity, Events) ->
     ?assertMatch([_], Events),
     [#{level := error, msg := {report, Report}, meta := #{report_cb := Format}} = Event] = Events,
-    ?assertEqual(#{event => zev_websocket_callback_failed,
+    ?assertEqual(#{event => Kind,
         callback => {?MODULE, Function, Arity}, class => error}, Report),
     {Text, Args} = Format(Report),
     Line = unicode:characters_to_binary(io_lib:format(Text, Args)),

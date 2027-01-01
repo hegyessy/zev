@@ -137,6 +137,11 @@ unread_values_render_test_() ->
         ?_assertEqual(~"Welcome, reader.",
             render_state(~"Welcome, {{state.visitor}}.", State#{visitor => ~"reader"}))
     ]} || Label := State <- Unread] ++ [
+        ?_assertEqual(~"", render_state(~"{{state.clock.now}}", #{clock => Clock})),
+        ?_assertError({template_lambdas_not_supported, [state, clock]},
+            zev_mustache:render(~"test", #{state => #{clock => Clock},
+                zev_live => #{example => fun(_) -> error(unused) end}},
+                templates(~"{{state.clock}}"))),
         %% Naming `clock` under data does not read the one in state, and a tag
         %% inside a section that is not shown reads nothing.
         ?_assertEqual(~"noon|", zev_mustache:render(~"test",

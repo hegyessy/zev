@@ -12,9 +12,9 @@ rendered content and live components only in body positions. Partials retain
 Mustache section context. The built-in `asset` section resolves a literal
 `Ctx.assets.urls` alias and escapes its URL.
 
-Rendering reads only the bindings a template names, so the rest may hold any
-term at no cost. Application lambdas are rejected: a tag that reaches a
-function raises an error naming the path to it. See `render/3`.
+Rendering skips map entries whose keys appear nowhere in the template or its
+partials. A tag that selects a function as its value raises an error naming
+the path to it. See `render/3`.
 """.
 -compile(warn_missing_doc).
 -behaviour(zev_renderer).
@@ -80,9 +80,9 @@ Renders a loaded template to HTML byte iodata using the map from `load/2`, `disc
 or `prepare/2`. Tagged `content`/`head` slots insert rendered HTML. Built-in `asset`
 trims its literal body and looks up the alias in `Ctx.assets.urls`.
 
-Only map entries whose key appears as a name in the template or its partials
-are read. Other entries may hold any term, and render time does not grow with
-them. A name matches a key that is a binary, a string, an atom, or an integer
+The renderer collects names across the template and all its partials. It
+walks lists under matching keys even when the name occurs on another path.
+A name matches a key that is a binary, a string, an atom, or an integer
 written in decimal, so `{{state.cart.1}}` reads key `1`. When several keys
 share a name the binary wins, then the string, the atom, and the integer. Keys
 of other types, such as tuples, cannot be named. Input text never creates atoms.
@@ -94,11 +94,13 @@ live script once in the document. Template data cannot register callbacks.
 
 Errors: `{unknown_template, Name}`, `expected_rendered_content` for invalid
 content/head slots, `{unknown_asset, Alias}`. A variable, section, or inverted
-section that reaches a function raises `{template_lambdas_not_supported, Path}`;
-one that reaches an improper list raises `{unsupported_template_value, Path}`.
+section selecting a function raises `{template_lambdas_not_supported, Path}`.
+Selecting an improper list raises `{unsupported_template_value, Path}`.
+A lookup through a function for a nested field treats that field as missing.
+Inserting a whole map as text raises `unsupported_term`.
 `Path` lists the keys and 1-based list positions leading to the value, such as
-`[state, clock]` or `[data, items, 2, price]`. Neither is raised for a value no
-tag reaches. Ordinary values are escaped even in triple braces; this does not
+`[state, clock]` or `[data, items, 2, price]`. Unused functions and improper
+lists do not raise these errors. Ordinary values are escaped even in triple braces; this does not
 sanitize URLs, scripts, or CSS.
 """.
 render(Name, Ctx, #{templates := Templates} = Options) ->

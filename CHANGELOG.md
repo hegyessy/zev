@@ -57,7 +57,7 @@
   to be ignored: remove them.
 
 - **An identity-service outage no longer looks like a wave of bad
-  credentials.** The WebSocket adapter logs an error when your
+  credentials.** The socket or channel worker logs an error when your
   `authenticate/1` or `authorize/3` raises, naming the callback and the
   exception class. An authentication exception returns `forbidden`. An
   authorization exception in the channel worker during a join returns
@@ -102,9 +102,9 @@
 - **A Mustache page renders whatever else request state holds.** A function,
   or a map with integer, tuple or string keys, anywhere in `state`, `data` or
   `params` failed every page, including pages that never read it, and render
-  time grew with unread state. Rendering now reads only the entries a template
-  names. Templates can name integer and string keys, as in
-  `{{state.cart.1}}`. A tag that reaches a function raises
+  time grew with unread state. Rendering now skips map entries whose
+  keys appear nowhere in the template or its partials. Templates can name integer and string keys, as in
+  `{{state.cart.1}}`. A tag that selects a function as its value raises
   `{template_lambdas_not_supported, Path}`, where `Path` is for example
   `[state, clock]`; code that matched the bare atom
   `template_lambdas_not_supported` must match the tuple.
