@@ -2,7 +2,7 @@ An Erlang service, a terminal client and a [Live page](/docs/live-components#sha
 
 ## Run the example {#start}
 
-Use a checkout of Ze'ev 0.14.0. From its root with Erlang/OTP 28, rebar3 and a C compiler for SQLite, run these commands.
+Use a checkout of Ze'ev 0.15.0. From its root with Erlang/OTP 28, rebar3 and a C compiler for SQLite, run these commands.
 
 @snippet channels_run "Terminal · repository root" terminal
 
@@ -52,7 +52,7 @@ Use positive integer request IDs through 9007199254740991, unique while outstand
 
 ## Move a card over HTTP and watch it live {#tutorial}
 
-One editor will move a card from `todo` to `doing`. A signed-in browser will show the change without polling. A second copy of the HTTP request will recover the same receipt. Use the 0.14.0 checkout for this walkthrough.
+One editor will move a card from `todo` to `doing`. A signed-in browser will show the change without polling. A second copy of the HTTP request will recover the same receipt. Use the 0.15.0 checkout for this walkthrough.
 
 **Start with the generated routes.** In a new app with a matching CLI and runtime, run `bin/zev add channels`, `bin/zev g channel updates`, `bin/zev g api messages` and `bin/zev test`. Expect passing tests for both handlers. POST a JSON object with `"message":"hello"` to `/api/messages` to get a byte count of 5. An empty object returns HTTP 422 with `fields.message` set to `expected_text`. The native socket at `/socket/updates` denies joins until you implement authentication and authorization. Use the [CLI reference](/docs/cli#generate-channel) for custom paths.
 

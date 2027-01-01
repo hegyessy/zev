@@ -1,5 +1,5 @@
 {application, zev_markdown, [
     {description, "Static Markdown templates and metadata"},
-    {vsn, "0.14.0"}, {modules, []}, {registered, []},
+    {vsn, "0.15.0"}, {modules, []}, {registered, []},
     {applications, [kernel, stdlib, zev_files, zev_view, mork]}
 ]}.

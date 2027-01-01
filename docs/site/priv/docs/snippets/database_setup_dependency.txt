@@ -1,2 +1,2 @@
-{zev_store, "~> 0.14.0"},
-{zev_sqlite, "~> 0.14.0"}
+{zev_store, "~> 0.15.0"},
+{zev_sqlite, "~> 0.15.0"}

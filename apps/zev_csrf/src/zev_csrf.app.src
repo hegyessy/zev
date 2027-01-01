@@ -1,5 +1,5 @@
 {application, zev_csrf, [
     {description, "Session-bound CSRF protection for forms and browser APIs"},
-    {vsn, "0.14.0"}, {modules, []}, {registered, []},
+    {vsn, "0.15.0"}, {modules, []}, {registered, []},
     {applications, [kernel, stdlib, crypto, zev_http, zev_session]}
 ]}.

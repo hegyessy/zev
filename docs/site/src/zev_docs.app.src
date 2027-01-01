@@ -1,6 +1,6 @@
 {application, zev_docs, [
     {description, "Ze'ev documentation website"},
-    {vsn, "0.14.0"},
+    {vsn, "0.15.0"},
     {modules, []},
     {registered, []},
     {applications, [kernel, stdlib, zev, zev_markdown, zev_static]},

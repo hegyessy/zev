@@ -1,5 +1,5 @@
 {application, zev_env, [
     {description, "Explicit, validated environment configuration"},
-    {vsn, "0.14.0"}, {modules, []}, {registered, []},
+    {vsn, "0.15.0"}, {modules, []}, {registered, []},
     {applications, [kernel, stdlib]}
 ]}.
