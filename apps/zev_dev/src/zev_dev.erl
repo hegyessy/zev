@@ -37,17 +37,38 @@ Starts a supervised watcher for an already running application atom.
 - `source_dir`: application directory; defaults to `Root` if it contains `src/`,
   otherwise `Root/apps/APP`.
 
-Starts `zev_dev` dependencies; returns `{ok, Pid}` or supervisor error.
-Source directory must exist; invalid options raise errors. Recompilation requires
-`rebar3` on PATH. End the session with `stop/1`.
+Starts `zev_dev` dependencies; returns `{ok, Pid}`, `{error, {not_started, App}}`
+when the application is not running, or a supervisor error such as
+`{error, {already_started, Pid}}` for a second watcher of one application.
+
+A mistake in `Options` raises `{invalid_option, dev, Key, Reason}` before
+anything starts:
+
+- `options`: `expected_map`, or `{unknown_keys, Keys}` with the sorted keys.
+- `browser_reload`: `expected_boolean`.
+- `reload_transport`: `expected_sse_or_polling`.
+- `source_dir`: `expected_path` for anything but a file name, or
+  `expected_directory_with_src` when the directory, given or worked out from
+  `Root`, has no `src` directory in it.
+
+Recompilation requires `rebar3` on PATH. End the session with `stop/1`.
 """.
-start(App, Root, Options) when is_atom(App), is_map(Options) ->
-    true = maps:without([browser_reload, reload_transport, source_dir], Options) =:= #{},
-    true = is_boolean(maps:get(browser_reload, Options, true)),
-    true = lists:member(maps:get(reload_transport, Options, sse), [sse, polling]),
-    {ok, _} = application:ensure_all_started(zev_dev),
-    supervisor:start_child(zev_dev_sup, #{id => App,
-        start => {?MODULE, start_link, [App, filename:absname(Root), Options]}}).
+start(App, Root, Options) when is_atom(App) ->
+    ok = zev_options:allowed(Options, [browser_reload, reload_transport, source_dir], dev),
+    ok = zev_options:require(is_boolean(maps:get(browser_reload, Options, true)),
+        dev, browser_reload, expected_boolean),
+    ok = zev_options:require(lists:member(maps:get(reload_transport, Options, sse), [sse, polling]),
+        dev, reload_transport, expected_sse_or_polling),
+    _ = source(App, path(Root), Options),
+    %% Checked here as well as in the watcher: the supervisor wraps a failure to
+    %% start in its own report of the child, which hides the reason.
+    case lists:keymember(App, 1, application:which_applications()) of
+        true ->
+            {ok, _} = application:ensure_all_started(zev_dev),
+            supervisor:start_child(zev_dev_sup, #{id => App,
+                start => {?MODULE, start_link, [App, filename:absname(Root), Options]}});
+        false -> {error, {not_started, App}}
+    end.
 -doc """
 Stops/removes the watcher, disables browser reload, and cleans any active build
 without stopping the application. Returns `ok` or supervisor error, including
@@ -77,14 +98,7 @@ start_link(App, Root, Options) ->
 init({App, Root, Options}) ->
     process_flag(trap_exit, true),
     true = lists:keymember(App, 1, application:which_applications()),
-    %% The CLI knows the selected app folder. Keep the traditional defaults for
-    %% callers starting a watcher directly in a flat or umbrella project.
-    DefaultSource = case filelib:is_dir(filename:join(Root, "src")) of
-        true -> Root;
-        false -> filename:join([Root, "apps", atom_to_list(App)])
-    end,
-    Source = path(maps:get(source_dir, Options, DefaultSource)),
-    true = filelib:is_dir(filename:join(Source, "src")),
+    Source = source(App, Root, Options),
     Ebin = filename:join(code:lib_dir(App), "ebin"),
     %% Starting must not depend on every file being readable at this instant;
     %% without a snapshot, the first poll that reads the files sets the baseline.
@@ -167,6 +181,24 @@ terminate(_, #{browser := Browser, build := Build}) ->
         _ -> ok
     end,
     ok.
+
+%% The CLI knows the selected app folder. Keep the traditional defaults for
+%% callers starting a watcher directly in a flat or umbrella project.
+source(App, Root, Options) ->
+    Source = case Options of
+        #{source_dir := Directory} ->
+            Name = try unicode:characters_to_list(Directory) catch error:badarg -> invalid end,
+            ok = zev_options:require(is_list(Name), dev, source_dir, expected_path),
+            filename:absname(Name);
+        #{} ->
+            case filelib:is_dir(filename:join(Root, "src")) of
+                true -> Root;
+                false -> filename:join([Root, "apps", atom_to_list(App)])
+            end
+    end,
+    ok = zev_options:require(filelib:is_dir(filename:join(Source, "src")),
+        dev, source_dir, expected_directory_with_src),
+    Source.
 
 timer() -> erlang:send_after(500, self(), poll).
 notice(Format, Args) -> logger:notice("Ze'ev dev: " ++ Format, Args).

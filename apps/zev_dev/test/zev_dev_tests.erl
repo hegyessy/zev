@@ -442,6 +442,36 @@ watcher_restarts(Root, _) ->
     ?assert(is_process_alive(Third)),
     ?assertMatch(#{result := ready}, zev_dev:status(zev_dev_fixture)).
 
+%% A mistake in the call is reported at the call, by name, before anything starts.
+start_errors_test_() ->
+    {timeout, 60, fun() -> watched_fixture(fun start_errors/2) end}.
+
+start_errors(Root, Temp) ->
+    Start = fun(Options) -> zev_dev:start(zev_dev_fixture, Root, Options) end,
+    ?assertError({invalid_option, dev, options, {unknown_keys, [reload, transport]}},
+        Start(#{transport => sse, reload => true})),
+    ?assertError({invalid_option, dev, options, expected_map}, Start([{browser_reload, false}])),
+    ?assertError({invalid_option, dev, browser_reload, expected_boolean}, Start(#{browser_reload => no})),
+    ?assertError({invalid_option, dev, reload_transport, expected_sse_or_polling},
+        Start(#{reload_transport => websocket})),
+    ?assertError({invalid_option, dev, source_dir, expected_path}, Start(#{source_dir => 42})),
+    %% The folder must be an application's: the one holding its `src`.
+    ?assertError({invalid_option, dev, source_dir, expected_directory_with_src},
+        Start(#{source_dir => filename:join(Root, "src")})),
+    ?assertError({invalid_option, dev, source_dir, expected_directory_with_src},
+        Start(#{source_dir => unicode:characters_to_binary(filename:join(Temp, "missing"))})),
+    %% Without the option, the folder is worked out from the project root.
+    ?assertError({invalid_option, dev, source_dir, expected_directory_with_src},
+        zev_dev:start(zev_dev_fixture, Temp)),
+    ok = application:stop(zev_dev_fixture),
+    ?assertEqual({error, {not_started, zev_dev_fixture}}, Start(#{browser_reload => false})),
+    {ok, _} = application:ensure_all_started(zev_dev),
+    ?assertEqual({error, not_found}, zev_dev:status(zev_dev_fixture)),
+    %% Nothing is left behind to get in the way of the corrected call.
+    {ok, _} = application:ensure_all_started(zev_dev_fixture),
+    {ok, _} = Start(#{browser_reload => false}),
+    ?assertMatch(#{result := ready}, zev_dev:status(zev_dev_fixture)).
+
 %% Runs `Fun(Root, Temp)` with the fixture application started from an empty
 %% project in `Root`; `Temp` is its unwatched parent. `Fun` starts the watcher.
 watched_fixture(Fun) ->
