@@ -15,10 +15,11 @@ cd "$WORK"
 "$ROOT/scripts/package_cli.sh" "$WORK/cli"
 PATH="$WORK/cli/bin:$PATH"
 export PATH
-# Check the README's text-only app and its replacement home-page test too.
+# Check the README's garden app using the generated page tests.
 cd "$WORK"
-zev new hello_app
-cd hello_app
+zev new garden --minimal
+cd garden
+bin/zev add html
 escript "$ROOT/scripts/prepare_docs_tutorial" minimal "$PWD"
 bin/zev test
 printf '%s\n' 'README minimal app passed.'
