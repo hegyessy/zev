@@ -42,6 +42,45 @@ unsafe_urls_test_() ->
         <<"<javascript:alert(1)>">>
     ]].
 
+%% CommonMark keeps a % that starts no escape as text. One literal percent
+%% sign in a destination must not fail the document or the collection.
+stray_percent_in_destination_test() ->
+    Html = fun(Source) -> string:trim(maps:get(html, compile(Source)), trailing, "\n") end,
+    ?assertEqual(~B'<p><a href="/sale?label=50%25&amp;ref=1" title="50% off">Sale</a></p>',
+        Html(~B'[Sale](/sale?label=50%&ref=1 "50% off")')),
+    ?assertEqual(~B'<p><a href="/a%25zz">x</a></p>', Html(~"[x](/a%zz)")),
+    ?assertEqual(~B'<p><img src="/chart%25zz.png" alt="Chart" /></p>', Html(~"![Chart](/chart%zz.png)")),
+    ?assertEqual(~B'<p><a href="/a%25zz">x</a></p>', Html(~"[x][ref]\n\n[ref]: /a%zz\n")),
+    ?assertEqual(~B'<p><a href="/a%25zz">x</a></p>', Html(~"[x](/a&percnt;zz)")),
+    contains(Html(~"<https://example.com/50%off>"), ~B'href="https://example.com/50%25off"'),
+    %% Escapes beside the stray % keep their meaning and are written once.
+    ?assertEqual(~B'<p><a href="/a%20b/caf%C3%A9?q=%25zz#c%25">x</a></p>',
+        Html(~"[x](/a%20b/caf%C3%A9?q=%zz#c%)")),
+    ?assertEqual(Html(~"[x](/a%20b)"), binary:replace(Html(~"[x](/a%20b%zz)"), ~"%25zz", <<>>)),
+    %% The scheme check still reads the decoded destination.
+    [?assertError(unsafe_markdown_url, compile(Source)) || Source <- [
+        ~"[x](javascript:alert%zz)", ~"[x](%6aavascript:alert%zz)", ~"[x](java%0Ascript:alert%zz)"]],
+    with_directory(fun(Dir) ->
+        ok = file:write_file(filename:join(Dir, "sale.md"), ~"# Sale\n\n[Sale](/sale?label=50%off)\n"),
+        Prepared = zev_markdown:prepare(Dir, #{}),
+        contains(zev_markdown:render(~"sale", #{}, Prepared), ~B'href="/sale?label=50%25off"')
+    end).
+
+%% Mork writes destinations as UTF-8 text and cannot keep other escaped bytes.
+undecodable_destination_test() ->
+    ?assertError({invalid_markdown_url, ~"/caf%E9"}, compile(~"[Menu](/caf%E9)")),
+    ?assertError({invalid_markdown_url, ~"https://example.com/%FF"}, compile(~"<https://example.com/%FF>")),
+    ?assertError({invalid_markdown_url, ~"/a%C3%zz"}, compile(~"[x](/a%C3%zz)")),
+    Long = <<"/", (binary:copy(~"é", 200))/binary, "%FF">>,
+    Start = <<"/", (binary:copy(~"é", 79))/binary>>,
+    ?assertError({invalid_markdown_url, Start}, compile(<<"[x](", Long/binary, ")">>)),
+    with_directory(fun(Dir) ->
+        File = filename:join(Dir, "menu.md"),
+        ok = file:write_file(File, ~"# Menu\n\n[Menu](/caf%E9)\n"),
+        ?assertError({markdown_load_failed, ~"menu", File, {error, {invalid_markdown_url, ~"/caf%E9"}}},
+            zev_markdown:prepare(Dir, #{}))
+    end).
+
 attribute_entities_test() ->
     Html = maps:get(html, compile(~"""
         [link](https://example.com "&QUOT; onmouseover=&QUOT;bad")

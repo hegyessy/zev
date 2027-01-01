@@ -27,7 +27,8 @@ worker has a bounded heap and five-second timeout. File failures preserve
 exception class and wrap reasons as `{markdown_load_failed, Name, Path, Reason}`.
 Reasons include `markdown_size_limit`, `invalid_markdown_utf8`, `markdown_parse_timeout`,
 `{markdown_worker_failed, ExitReason}`, and `{error, CompileReason}` for worker
-compilation exceptions. Discovery errors precede this wrapper.
+compilation exceptions, such as `{error, {invalid_markdown_url, Start}}`.
+Discovery errors precede this wrapper.
 """.
 prepare(Directory, Options) ->
     validate_options(Options),
@@ -153,10 +154,16 @@ numeric suffixes for repeats. Explicit `{#id}` suffixes require an ASCII letter
 followed by letters, digits, underscores, or hyphens; already-used explicit IDs
 raise `{duplicate_heading_id, Id}`.
 
+In a link or image destination, a `%` that does not start an escape such as
+`%20` is text: the link is kept and that `%` is written as `%25`, so the
+destination `/sale?label=50%off` links to `/sale?label=50%25off`. Escapes must
+decode to UTF-8: `/caf%C3%A9` is accepted and `/caf%E9` is rejected.
+
 Errors: `{unknown_markdown_options, Keys}`, `invalid_trusted_html`, `invalid_linkify`,
 `invalid_frontmatter_parser`, `{invalid_frontmatter_field, Field}` for invalid
-promoted fields, `unsafe_markdown_url` for rejected schemes. Malformed URL
-decoding can fail; parser errors propagate.
+promoted fields, `unsafe_markdown_url` for rejected schemes, and
+`{invalid_markdown_url, Start}` for escapes that are not UTF-8, where `Start`
+is at most the first 80 characters of the destination. Parser errors propagate.
 """.
 compile(Source, Options) when is_binary(Source), is_map(Options) ->
     validate_options(Options),
