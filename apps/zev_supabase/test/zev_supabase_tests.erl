@@ -1,5 +1,6 @@
 -module(zev_supabase_tests).
 -include_lib("eunit/include/eunit.hrl").
+-include_lib("public_key/include/public_key.hrl").
 
 configuration_test() ->
     Base = #{url => ~"https://example.supabase.co", key => ~"sb_publishable_test"},
@@ -40,8 +41,8 @@ credentials_and_query_test() ->
             ?assertMatch({_, _}, binary:match(C, ~"Prefer: return=representation\r\n")),
             ?assertEqual(nomatch, binary:match(C, ~"alice.jwt"))
         end,
-        ?assertEqual({error, unavailable}, zev_supabase:request(Client, get, ~"https://evil.test", [], anonymous, undefined)),
-        ?assertEqual({error, unavailable}, zev_supabase:request(Client, get, ~"/auth/v1/user", [],
+        ?assertEqual({error, invalid_request}, zev_supabase:request(Client, get, ~"https://evil.test", [], anonymous, undefined)),
+        ?assertEqual({error, invalid_request}, zev_supabase:request(Client, get, ~"/auth/v1/user", [],
                                                         {user, ~"bad\r\nInjected: yes"}, undefined))
     end),
     zev_supabase_test_tls:with_server(Handler, #{key => ~"sb_secret_test"}, fun(Client) ->
@@ -50,7 +51,7 @@ credentials_and_query_test() ->
             ?assertMatch({_, _}, binary:match(S, ~"apikey: sb_secret_test\r\n")),
             ?assertEqual(nomatch, binary:match(S, ~"Authorization:"))
         end,
-        ?assertEqual({error, unavailable}, zev_supabase:request(Client, get, ~"/rest/v1/todos", [], anonymous, undefined))
+        ?assertEqual({error, invalid_request}, zev_supabase:request(Client, get, ~"/rest/v1/todos", [], anonymous, undefined))
     end).
 
 concurrent_credentials_test() ->
@@ -68,6 +69,14 @@ concurrent_credentials_test() ->
             after 1000 -> error(missing_result) end
         end, [~"alice.jwt", ~"bob.jwt"])
     end).
+
+response_framing_test() ->
+    check(~"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n[]", #{}, {ok, 200, []}),
+    Header = ~"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n[]\r\n0\r\n",
+    check(<<Header/binary, "X-Count: 0\r\n\r\n">>, #{}, {ok, 200, []}),
+    check(<<Header/binary, "Bad Name: v\r\n\r\n">>, #{}, {error, invalid_response}),
+    Large = binary:copy(~"x", 65537),
+    check(<<"HTTP/1.1 200 OK\r\nX-Large: ", Large/binary, "\r\n\r\n[]">>, #{}, {error, invalid_response}).
 
 response_bounds_test() ->
     check(~"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n", #{max_body => 10}, {error, response_too_large}),
@@ -133,3 +142,70 @@ check(Response, Options, Expected) ->
     zev_supabase_test_tls:with_server(fun(_) -> Response end, Options,
         fun(Client) -> ?assertEqual(Expected, req(Client)) end).
 req(Client) -> zev_supabase:request(Client, get, ~"/rest/v1/todos", [], anonymous, undefined).
+
+malformed_provider_test_() -> {timeout, 20, fun() ->
+    lists:foreach(fun(Fields) ->
+        check(iolist_to_binary([~"HTTP/1.1 200 OK\r\n", Fields]), #{}, {error, invalid_response})
+    end, [
+        ~"Content-Length: 2\r\nCONTENT-LENGTH: 2\r\n\r\n{}",
+        ~"Content-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n{}",
+        ~"Transfer-Encoding: chunked\r\ntransfer-encoding: chunked\r\n\r\n",
+        ~"Transfer-Encoding: gzip\r\n\r\n",
+        ~"Transfer-Encoding: chunked\r\n\r\n+2\r\n{}\r\n0\r\n\r\n",
+        ~"Transfer-Encoding: chunked\r\n\r\n2\r\n{}xx0\r\n\r\n",
+        ~"Content-Length: 2\n\r\n\r\n{}",
+        ~"Bad Name: v\r\n\r\n{}",
+        <<255, ": v\r\n\r\n{}">>,
+        <<"X-Test: ", 255, "\r\n\r\n{}">>
+    ]),
+    check(~"HTTP/1.1 200\n\r\nContent-Length: 2\r\n\r\n{}", #{}, {error, invalid_response})
+end}.
+
+invalid_inputs_test() ->
+    lists:foreach(fun({Email, Password}) ->
+        ?assertEqual({error, unauthorized}, zev_supabase_auth:sign_in(#{}, Email, Password))
+    end, [{<<>>, ~"p"}, {~"a", <<>>}, {<<255>>, ~"p"}, {~"a", <<255>>},
+          {binary:copy(~"e", 321), ~"p"}, {~"a", binary:copy(~"p", 4097)}]).
+
+ip_literal_test() ->
+    [begin
+        ip_literal(Family, 1, {ok, 200, []}),
+        ip_literal(Family, 2, {error, unavailable})
+    end || Family <- [inet, inet6]].
+
+ip_literal(Family, Last, Expected) ->
+    {Loopback, Host, SAN} = case Family of
+        inet -> {{127,0,0,1}, ~"127.0.0.1", <<127,0,0,Last>>};
+        inet6 -> {{0,0,0,0,0,0,0,1}, ~"[::1]", <<Last:128>>}
+    end,
+    {ok, _} = application:ensure_all_started(ssl),
+    Alt = #'Extension'{extnID = ?'id-ce-subjectAltName', critical = false,
+        extnValue = [{iPAddress, SAN}]},
+    Key = {key, {namedCurve, secp256r1}},
+    Cert = public_key:pkix_test_data(#{root => [Key, {digest, sha256}], intermediates => [],
+        peer => [Key, {digest, sha256}, {extensions, [Alt]}]}),
+    {ok, Listener} = ssl:listen(0, [Family, binary, {active, false}, {ip, Loopback} | Cert]),
+    {ok, {_, Port}} = ssl:sockname(Listener),
+    Authority = iolist_to_binary([Host, $:, integer_to_binary(Port)]),
+    Client = zev_supabase:new(#{url => <<"https://", Authority/binary>>,
+        key => ~"sb_publishable_test", cacerts => proplists:get_value(cacerts, Cert)}),
+    Parent = self(),
+    Server = spawn_link(fun() ->
+        {ok, S} = ssl:transport_accept(Listener, 2000),
+        case ssl:handshake(S, 2000) of
+            {ok, TLS} ->
+                {ok, Request} = ssl:recv(TLS, 0, 2000),
+                Parent ! {self(), Request},
+                ok = ssl:send(TLS, zev_supabase_test_tls:reply(200, [])),
+                ssl:close(TLS);
+            {error, _} -> Parent ! {self(), denied}
+        end
+    end),
+    try
+        ?assertEqual(Expected, req(Client)),
+        receive
+            {Server, denied} when Last =:= 2 -> ok;
+            {Server, Data} when Last =:= 1 ->
+                ?assertNotEqual(nomatch, binary:match(Data, <<"Host: ", Authority/binary, "\r\n">>))
+        after 2000 -> error(missing_request) end
+    after ssl:close(Listener) end.
