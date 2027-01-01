@@ -75,6 +75,51 @@ resource_failure_diagnostic_test() ->
     end)
     after file:del_dir_r(Root) end.
 
+%% A template that cannot be loaded stops startup, and the diagnostic names its file.
+template_failure_diagnostic_test_() ->
+    Layout = {"layouts/site", ~"<main>{{{content}}}</main>"},
+    [fun() -> template_failure(maps:from_list([Layout | Files]), Cause, Pieces) end ||
+        {Files, Cause, Pieces} <- [
+            {[{"team", ~"<ul>{{#data.members}}<li>{{name}}</li></ul>"}],
+                {invalid_template, ~"team", {unclosed_section, ~"data.members"}},
+                ["Template file: team.mustache", "no closing {{/data.members}}"]},
+            %% The mistake is in the included file, not the page that includes it.
+            {[{"page", ~"{{> components/card}}"}, {"components/card", ~"<b>{{name}</b>"}],
+                {invalid_template, ~"components/card", unclosed_tag},
+                ["Template file: components/card.mustache", "closing braces"]},
+            {[{"team", ~"{{#data.members}}{{> components/card}}{{/data.members}}"}],
+                {invalid_template, ~"team", {missing_partial, ~"components/card"}},
+                ["Template file: team.mustache", "Includes: {{> components/card}}",
+                    "Create components/card.mustache"]},
+            {[{"team page", ~"text"}],
+                {invalid_template_name, ~"team page"},
+                ["Template file: team page.mustache", "Rename the file"]}
+        ]].
+
+template_failure(Files, Cause, Pieces) ->
+    Root = filename:join(os:getenv("TMPDIR", "/tmp"),
+        "zev-template-diagnostic-" ++ integer_to_list(erlang:unique_integer([positive]))),
+    maps:foreach(fun(Name, Source) ->
+        File = filename:join(Root, Name ++ ".mustache"),
+        ok = filelib:ensure_dir(File),
+        ok = file:write_file(File, Source)
+    end, Files),
+    try capture(fun(Ref) ->
+        Result = zev:start(zev_test_hello_app,
+            #{port => 0, static => false, views => #{directory => Root}}),
+        ?assertMatch({error, _}, Result),
+        Report = event(Ref),
+        ?assertMatch(#{event := zev_site_start_failed, class := error,
+            reason := {renderer_prepare_failed, mustache, zev_mustache, Cause}}, Report),
+        {"~ts", [Message]} = zev_errors:format_report(Report),
+        [?assertNotEqual(nomatch, binary:match(Printed, unicode:characters_to_binary(Piece))) ||
+            Printed <- [Message, zev_errors:format(Result)], Piece <- Pieces],
+        ?assertEqual(nomatch, binary:match(Message, ~"unexpected exception")),
+        ?assertEqual(undefined, zev_resources:whereis_name(zev_test_hello_app)),
+        no_event(Ref)
+    end)
+    after file:del_dir_r(Root) end.
+
 capture(Fun) ->
     Ref = make_ref(),
     ok = logger:add_handler(zev_bundle_capture, ?MODULE,

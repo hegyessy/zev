@@ -28,7 +28,7 @@ A tag names a map entry by its key, which can be a binary, a string, an atom or 
 
 When a tag such as `{{state.clock}}` selects a function as its value, rendering stops with the error `{template_lambdas_not_supported, [state, clock]}`. The list is the path to the function: here, `clock` inside `state`. Looking up a field on a function, as in `{{state.clock.now}}`, treats the field as missing. Call the function in your page or middleware and pass its result instead.
 
-When a field is missing from the current item, Mustache looks in the enclosing sections. Supply the fields each item needs to avoid displaying an outer value by accident. A missing included template fails at load time. Choose template names in your code rather than accepting them from a request.
+When a field is missing from the current item, Mustache looks in the enclosing sections. Supply the fields each item needs to avoid displaying an outer value by accident. A template that leaves a section unclosed, or includes a template that does not exist, stops the site from starting. The message names the file to open, such as `team.mustache`. Choose template names in your code rather than accepting them from a request.
 
 ## Go further {#next}
 
