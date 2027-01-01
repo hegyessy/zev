@@ -50,6 +50,10 @@ run(startup, Opts) ->
         wait(fun({error, {migration_required, _}}) -> true; (_) -> false end),
         ?assertMatch({error, {migration_required, _}}, borrow(fun(_) -> error(ran) end)),
         ?assertMatch({error, {migration_required, _}}, timed(1000, fun(_) -> error(ran) end)),
+        wait(fun(_) ->
+            {ok, #{startup := Failures}} = zev_pool:retirements(?MODULE),
+            Failures > 0
+        end),
         ok = setup(Opts),
         ready(1),
         ?assertEqual({ok, []}, borrow(fun books/1)),
@@ -140,6 +144,7 @@ check(abandoned) ->
     ?assertEqual({ok, []}, borrow(fun books/1)),
     ?assertMatch({ok, _}, borrow(fun create/1));
 check(expired) ->
+    ?assertMatch({ok, #{lease_timeout := 0}}, zev_pool:retirements(?MODULE)),
     Result = borrow(fun(S) -> zev_store:transaction(S, fun(Tx) ->
         {ok, _} = create(Tx),
         ready(1),
@@ -147,6 +152,7 @@ check(expired) ->
         ok
     end) end),
     ?assertEqual({error, unavailable}, Result),
+    ?assertMatch({ok, #{lease_timeout := 1, worker_exit := 0}}, zev_pool:retirements(?MODULE)),
     ?assertEqual({ok, []}, borrow(fun books/1));
 check(waiting) ->
     Parent = self(),

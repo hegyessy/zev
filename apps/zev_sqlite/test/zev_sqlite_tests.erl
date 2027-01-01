@@ -152,3 +152,14 @@ uncertain_rollback_test() ->
         ?assertEqual({error, unavailable}, zev_store:all(S, library_member)),
         ?assertNot(is_process_alive(element(1, S)))
     end).
+
+seed_commit_and_rollback_test() -> with_database(fun(File) ->
+    Options = #{models => library:models(), database => File},
+    Add = fun(S) -> zev_store:create(S, library_member, #{name => ~"Ada"}) end,
+    Abort = fun(S) -> {ok, _} = Add(S), {error, declined} end,
+    ?assertThrow({database_error, _}, zev_store:maintenance(seed, Options#{seed => Abort}, #{})),
+    ok = zev_store:maintenance(seed, Options#{seed => Add}, #{}),
+    {ok, Db} = zev_store:open(File, library:models()),
+    try ?assertMatch({ok, [#{name := ~"Ada"}]}, zev_store:all(Db, library_member))
+    after zev_store:close(Db) end
+end).

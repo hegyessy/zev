@@ -79,7 +79,7 @@ two lists. Use `snapshot/2` when both must show the same moment.
 -doc "A bounded list of rows and either a continuation or the end of the result.".
 -type page() :: #{rows := [zev_model:row()], next := continuation() | done}.
 
--doc "Open a SQLite filename (or `\":memory:\"`) without changing its schema.".
+-doc "Open a SQLite filename (or `\":memory:\"`) without changing its schema. The caller owns the linked connection and waits without a deadline as in `open/3`.".
 -spec open(unicode:chardata(), [module()]) -> {ok, store()} | failure().
 open(File, Models) -> open(zev_sqlite, File, Models).
 
