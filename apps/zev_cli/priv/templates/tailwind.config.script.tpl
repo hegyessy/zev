@@ -1,5 +1,5 @@
 %% The compiler is build-only: the running release needs only generated CSS.
-TailwindDep = {zev_tailwind, "~> 0.15.0"},
+TailwindDep = {zev_tailwind, "~> 0.16.0"},
 Deps = proplists:get_value(deps, CONFIG, []),
 %% Shared checkouts already own the library in project_app_dirs.
 WithTool = case proplists:is_defined(project_app_dirs, CONFIG) orelse

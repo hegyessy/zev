@@ -1,5 +1,5 @@
 {application, zev_content, [
     {description, "Prepared content collections with article lookup and listings"},
-    {vsn, "0.15.0"}, {modules, []}, {registered, []},
+    {vsn, "0.16.0"}, {modules, []}, {registered, []},
     {applications, [kernel, stdlib, crypto, zev_files, zev_http, zev_view, zev_router]}
 ]}.

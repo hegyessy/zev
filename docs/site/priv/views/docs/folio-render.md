@@ -1,6 +1,6 @@
 In Chapter 1 you opened a single note on your computer. Now give two writers the same HTTPS address, change a note together and replace the running app. Can both writers still open their bookmark and edit?
 
-Continue in `folio/` after [the database exercise](/docs/folio-operations). Compare your files with [chapter 14](https://github.com/hegyessy/zev-notes/tree/chapter-14). Use disposable data. This exercise creates a paid service and disk. You can build the release locally before deciding whether to pay for hosting.
+Continue in `folio/` after [the database exercise](/docs/folio-operations). Compare your files with [chapter 14](https://github.com/hegyessy/zev-notes/tree/chapter-14). The Linux image has been tested locally behind HTTPS. Verification on Render is still pending. Use disposable data. This exercise creates a paid service and disk. You can build the release locally before deciding whether to pay for hosting.
 
 ## Build a release {#release}
 

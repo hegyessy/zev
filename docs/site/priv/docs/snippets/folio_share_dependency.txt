@@ -1,1 +1,1 @@
-    {zev_channels, "~> 0.15.0"},
+    {zev_channels, "~> 0.16.0"},
