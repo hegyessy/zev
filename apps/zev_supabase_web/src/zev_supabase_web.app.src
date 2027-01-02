@@ -1,6 +1,6 @@
 {application, zev_supabase_web, [
     {description, "Optional Supabase browser and API authentication integration"},
-    {vsn, "0.15.0"},
+    {vsn, "0.16.0"},
     {modules, []},
     {registered, []},
     {optional_applications, [mnesia, zev_session_mnesia]},

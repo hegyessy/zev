@@ -85,7 +85,7 @@ Build a small notebook in [the Folio tutorial](docs/site/priv/views/docs/folio-f
 
 ### Upgrade an app
 
-Read the [0.15.0 release notes](https://hegyessy.github.io/zev-docs/docs/release-0-15-0/)
+Read the [0.16.0 release notes](https://hegyessy.github.io/zev-docs/docs/release-0-16-0/)
 before upgrading. In your app folder, stop the server and preview the changes
 with `bin/zev upgrade --dry-run`. Run `bin/zev upgrade` to apply the update
 and run the tests.

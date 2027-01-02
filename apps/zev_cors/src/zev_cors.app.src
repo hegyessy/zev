@@ -1,5 +1,5 @@
 {application, zev_cors, [
     {description, "Explicit browser cross-origin response permissions"},
-    {vsn, "0.15.0"}, {modules, []}, {registered, []},
+    {vsn, "0.16.0"}, {modules, []}, {registered, []},
     {applications, [kernel, stdlib, zev_http]}
 ]}.

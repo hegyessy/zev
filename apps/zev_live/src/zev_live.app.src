@@ -1,6 +1,6 @@
 {application, zev_live, [
     {description, "Independent server-rendered components for ordinary HTML pages"},
-    {vsn, "0.15.0"}, {modules, []},
+    {vsn, "0.16.0"}, {modules, []},
     {registered, [zev_live_sup, zev_live_workers, zev_live_registry]},
     {applications, [kernel, stdlib, crypto, cowlib, zev_web, zev_session, zev_csrf, zev_http, zev_channels]},
     {mod, {zev_live_app, []}}

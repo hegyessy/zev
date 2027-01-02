@@ -1,6 +1,6 @@
 {application, zev_cli, [
     {description, "Project scaffolding, installed CLI, and rebar3 command shortcuts"},
-    {vsn, "0.15.0"},
+    {vsn, "0.16.0"},
     {modules, []},
     {registered, []},
     {applications, [kernel, stdlib]}
