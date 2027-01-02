@@ -118,7 +118,11 @@ If the candidate changes, run validation again before merging.
 | Live, assets, asset processing, Markdown and content | Component behavior, files, rendering and collections in installed apps |
 | Docs browser | The running site and browser assertions, with a test build available even after resuming in a fresh checkout |
 
-Distribution runs the user guides and blog once. The separate content check
+Distribution runs the user guides and blog once. The user guides build
+Folio through all fourteen chapters with the candidate packages, including
+two writers, revoked access, draft recovery and OTP release assembly. See
+[the deployment checks](documentation.md#folio-release-checks) for the
+separate hosting exercise. The separate content check
 uses `escript scripts/test_content --collections`. On their own,
 `scripts/test_docs.sh` and `escript scripts/test_content` still include the
 guides and the blog respectively. Browser checks use their normal engine

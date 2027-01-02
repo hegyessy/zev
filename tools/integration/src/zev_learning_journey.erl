@@ -10,6 +10,7 @@ check(Root, Work, Env0) ->
     Bundle = filename:join(Work, "installed CLI"),
     run([filename:join(Repository, "scripts/package_cli.sh"), Bundle], Repository, Env0),
     Env = [{"ZEV_DATABASE", false}, {"PATH", filename:join(Bundle, "bin") ++ ":" ++ os:getenv("PATH")} | Env0],
+    folio(Root, Journey, Env, Version),
     bootstrap(Root, Journey, Env),
     App = filename:join(Journey, "fieldnotes"),
     commands(Root, "fieldnotes_hello_generate", App, Env),
@@ -80,6 +81,298 @@ check(Root, Work, Env0) ->
     cors(Root, App, Env, Version),
     ct:pal("Passed: one cumulative Fieldnotes consumer, all chapter checkpoints, browser journeys, "
         "and a source-hidden relocated release with persistent records.").
+
+%% The second chapter replaces the first note with an index in the same app.
+folio(Root, Journey, Env, Version) ->
+    Bootstrap = zev_tool_guide:sample(Root, "folio_bootstrap"),
+    [~"zev new folio --minimal", ~"cd folio"] = binary:split(string:trim(Bootstrap), ~"\n", [global]),
+    run(["sh", "-eu", "-c", binary_to_list(Bootstrap)], Journey, Env),
+    App = filename:join(Journey, "folio"),
+    copy(Root, App, [{"folio_first", "src/folio.erl"}, {"folio_home", "priv/views/home.mustache"},
+        {"folio_first_tests", "test/folio_tests.erl"}]),
+    run(["bin/zev", "build"], App, Env),
+    run(["bin/zev", "test"], App, Env),
+    pins(App, Version),
+    copy(Root, App, [{"folio_notebook", "src/folio.erl"}, {"folio_index", "priv/views/home.mustache"},
+        {"folio_layout", "priv/views/layouts/site.mustache"}, {"folio_note", "priv/views/note.mustache"},
+        {"folio_css", "priv/static/site.css"}, {"folio_notebook_tests", "test/folio_tests.erl"}]),
+    run(["bin/zev", "test"], App, Env),
+    pins(App, Version),
+    development_server(App, Env, "/", ~"Before the ferry", fun(_, _, Base) ->
+        ct:pal("~ts", [zev_tool_browser:run(Root, "folio_test.ts", ["-A"], Root,
+            [{"ZEV_TEST_BASE", Base} | Env], 90000)])
+    end),
+    commands(Root, "folio_sessions", App, Env),
+    copy(Root, App, [{"folio_writing", "src/folio.erl"},
+        {"folio_samples", "src/folio_samples.erl"},
+        {"folio_memory", "src/folio_notes.erl"},
+        {"folio_editor", "priv/views/editor.mustache"},
+        {"folio_delete", "priv/views/delete.mustache"},
+        {"folio_writing_index", "priv/views/home.mustache"},
+        {"folio_read", "priv/views/note.mustache"},
+        {"folio_writing_css", "priv/static/site.css"},
+        {"folio_writing_tests", "test/folio_tests.erl"}]),
+    run(["bin/zev", "build"], App, Env),
+    run(["bin/zev", "test"], App, Env),
+    pins(App, Version),
+    folio_writing(Root, App, Env),
+    commands(Root, "folio_data", App, Env),
+    copy(Root, App, [{"folio_model", "src/folio_note.erl"},
+        {"folio_store", "src/folio_notes.erl"},
+        {"folio_storage_app", "src/folio.erl"},
+        {"folio_storage_tests", "test/folio_tests.erl"}]),
+    run(["bin/zev", "build"], App, Env),
+    run(["bin/zev", "test"], App, Env),
+    pins(App, Version),
+    commands(Root, "folio_setup", App, Env),
+    folio_writing(Root, App, Env),
+    folio_restart(App, Env),
+    Config = filename:join(App, "rebar.config"),
+    Dependency = zev_tool_guide:sample(Root, "folio_dependency"),
+    Original = zev_tool_files:read(Config),
+    ok = file:write_file(Config, binary:replace(Original, ~"{deps, [",
+        <<"{deps, [", Dependency/binary>>)),
+    copy(Root, App, [{"folio_format", "src/folio_markdown.erl"},
+        {"folio_preview_app", "src/folio.erl"},
+        {"folio_preview", "priv/static/preview.js"},
+        {"folio_preview_editor", "priv/views/editor.mustache"},
+        {"folio_formatted", "priv/views/note.mustache"},
+        {"folio_preview_css", "priv/static/site.css"},
+        {"folio_preview_tests", "test/folio_tests.erl"},
+        {"folio_preview_apps", "src/folio.app.src"}]),
+    folio_build(App, Env, Version),
+    folio_writing(Root, App, Env),
+    folio_browser(Root, App, Env, "folio_preview_test.ts"),
+    copy(Root, App, [{"folio_search_app", "src/folio.erl"},
+        {"folio_search_note", "src/folio_note.erl"},
+        {"folio_tag", "src/folio_tag.erl"},
+        {"folio_search", "src/folio_search.erl"},
+        {"folio_tagged_store", "src/folio_notes.erl"},
+        {"folio_filters", "priv/views/home.mustache"},
+        {"folio_tagged_editor", "priv/views/editor.mustache"},
+        {"folio_tagged_read", "priv/views/note.mustache"},
+        {"folio_search_css", "priv/static/site.css"},
+        {"folio_search_tests", "test/folio_tests.erl"}]),
+    folio_build(App, Env, Version),
+    commands(Root, "folio_migrate", App, Env),
+    development_server(App, Env, "/", ~"A bookmark", fun(_, _, _) -> ok end),
+    folio_writing(Root, App, Env),
+    folio_browser(Root, App, Env, "folio_preview_test.ts"),
+    folio_browser(Root, App, Env, "folio_search_test.ts"),
+    copy(Root, App, [{"folio_idle_app", "src/folio.erl"},
+        {"folio_idle_editor", "priv/views/editor.mustache"},
+        {"folio_idle_css", "priv/static/site.css"},
+        {"folio_idle_script", "priv/static/autosave.js"},
+        {"folio_idle_tests", "test/folio_tests.erl"}]),
+    folio_build(App, Env, Version),
+    folio_writing(Root, App, Env),
+    folio_browser(Root, App, Env, "folio_autosave_test.ts"),
+    Legacy = folio_create(App, Env, ~"A bookmark", #{
+        ~"title" => ~"Old notebook", ~"body" => ~"Keep these words.", ~"tags" => ~"harbour"}),
+    copy(Root, App, [{"folio_private_apps", "src/folio.app.src"},
+        {"folio_private_password", "src/folio_password.erl"},
+        {"folio_private_writer", "src/folio_writer.erl"},
+        {"folio_private_command", "bin/writer"},
+        {"folio_private_note", "src/folio_note.erl"},
+        {"folio_private_store", "src/folio_notes.erl"},
+        {"folio_private_search", "src/folio_search.erl"},
+        {"folio_private_auth", "src/folio_auth.erl"},
+        {"folio_private_app", "src/folio.erl"},
+        {"folio_private_layout", "priv/views/layouts/site.mustache"},
+        {"folio_private_login", "priv/views/login.mustache"},
+        {"folio_private_delete", "priv/views/delete.mustache"},
+        {"folio_private_css", "priv/static/site.css"},
+        {"folio_private_idle", "priv/static/autosave.js"},
+        {"folio_private_tests", "test/folio_tests.erl"}]),
+    folio_build(App, Env, Version),
+    commands(Root, "folio_migrate", App, Env),
+    Writers = string:trim(zev_tool_guide:sample(Root, "folio_private_create")),
+    [folio_writer(App, Env, Line) || Line <- binary:split(Writers, ~"\n", [global])],
+    development_server(App, Env, "/login", ~"Open notebook", fun(_, _, Base) ->
+        ct:pal("~ts", [zev_tool_browser:run(Root, "folio_private_test.ts", ["-A"], Root,
+            [{"ZEV_TEST_BASE", Base}, {"FOLIO_UPGRADE", Legacy}, {"FOLIO_SHOTS", false} | Env], 90000)])
+    end),
+    Live = zev_tool_guide:sample(Root, "folio_live_dependency"),
+    ok = zev_tool_files:replace(Config, ~"{deps, [", ["{deps, [", Live]),
+    copy(Root, App, [{"folio_live_app", "src/folio.erl"},
+        {"folio_live_apps", "src/folio.app.src"},
+        {"folio_live_preview", "src/folio_preview.erl"},
+        {"folio_live_editor", "priv/views/editor.mustache"},
+        {"folio_live_script", "priv/static/preview.js"},
+        {"folio_live_tests", "test/folio_tests.erl"}]),
+    folio_build(App, Env, Version),
+    development_server(App, Env, "/login", ~"Open notebook", fun(_, _, Base) ->
+        [ct:pal("~ts", [zev_tool_browser:run(Root, Script, ["-A"], Root,
+            [{"ZEV_TEST_BASE", Base}, {"FOLIO_UPGRADE", Legacy}, {"FOLIO_SHOTS", false} | Env], 90000)])
+         || Script <- ["folio_live_test.ts", "folio_private_test.ts"]]
+    end),
+    Channels = zev_tool_guide:sample(Root, "folio_share_dependency"),
+    ok = zev_tool_files:replace(Config, ~"{deps, [", ["{deps, [", Channels]),
+    copy(Root, App, [{"folio_share_app", "src/folio.erl"},
+        {"folio_share_apps", "src/folio.app.src"},
+        {"folio_share_access", "src/folio_access.erl"},
+        {"folio_share_model", "src/folio_share.erl"},
+        {"folio_share_store", "src/folio_notes.erl"},
+        {"folio_share_room", "src/folio_room.erl"},
+        {"folio_share_people", "src/folio_people.erl"},
+        {"folio_share_view", "priv/views/sharing.mustache"},
+        {"folio_share_layout", "priv/views/layouts/site.mustache"},
+        {"folio_share_home", "priv/views/home.mustache"},
+        {"folio_share_note", "priv/views/note.mustache"},
+        {"folio_share_editor", "priv/views/editor.mustache"},
+        {"folio_share_delete", "priv/views/delete.mustache"},
+        {"folio_share_css", "priv/static/site.css"},
+        {"folio_share_autosave", "priv/static/autosave.js"},
+        {"folio_share_preview", "priv/static/preview.js"},
+        {"folio_share_tests", "test/folio_tests.erl"}]),
+    folio_build(App, Env, Version),
+    commands(Root, "folio_migrate", App, Env),
+    development_server(App, Env, "/login", ~"Open notebook", fun(_, _, Base) ->
+        [ct:pal("~ts", [zev_tool_browser:run(Root, Script, ["-A"], Root,
+            [{"ZEV_TEST_BASE", Base}, {"FOLIO_UPGRADE", Legacy}, {"FOLIO_SHOTS", false} | Env], 90000)])
+         || Script <- ["folio_private_test.ts", "folio_live_test.ts", "folio_share_test.ts"]]
+    end),
+    copy(Root, App, [{"folio_together_app", "src/folio.erl"},
+        {"folio_together_store", "src/folio_notes.erl"},
+        {"folio_together_room", "src/folio_room.erl"},
+        {"folio_together_people", "src/folio_people.erl"},
+        {"folio_together_editor", "priv/views/editor.mustache"},
+        {"folio_together_css", "priv/static/site.css"},
+        {"folio_together_autosave", "priv/static/autosave.js"},
+        {"folio_together_preview", "priv/static/preview.js"},
+        {"folio_together_tests", "test/folio_tests.erl"}]),
+    folio_build(App, Env, Version),
+    development_server(App, Env, "/login", ~"Open notebook", fun(_, _, Base) ->
+        [ct:pal("~ts", [zev_tool_browser:run(Root, Script, ["-A"], Root,
+            [{"ZEV_TEST_BASE", Base}, {"FOLIO_UPGRADE", Legacy}, {"FOLIO_SHOTS", false} | Env], 120000)])
+         || Script <- ["folio_private_test.ts", "folio_live_test.ts", "folio_share_test.ts",
+                       "folio_together_test.ts"]]
+    end),
+    copy(Root, App, [{"folio_files_app", "src/folio.erl"},
+        {"folio_files_store", "src/folio_notes.erl"},
+        {"folio_files_model", "src/folio_file.erl"},
+        {"folio_files_part", "src/folio_part.erl"},
+        {"folio_files_cleanup", "src/folio_cleanup.erl"},
+        {"folio_files_editor", "priv/views/editor.mustache"},
+        {"folio_files_note", "priv/views/note.mustache"},
+        {"folio_files_delete", "priv/views/delete.mustache"},
+        {"folio_files_css", "priv/static/site.css"},
+        {"folio_files_autosave", "priv/static/autosave.js"},
+        {"folio_files_script", "priv/static/files.js"},
+        {"folio_files_tests", "test/folio_tests.erl"}]),
+    folio_build(App, Env, Version),
+    commands(Root, "folio_migrate", App, Env),
+    development_server(App, Env, "/login", ~"Open notebook", fun(_, _, Base) ->
+        [ct:pal("~ts", [zev_tool_browser:run(Root, Script, ["-A"], Root,
+            [{"ZEV_TEST_BASE", Base}, {"FOLIO_UPGRADE", Legacy}, {"FOLIO_SHOTS", false} | Env], 120000)])
+         || Script <- ["folio_private_test.ts", "folio_live_test.ts", "folio_share_test.ts",
+                       "folio_together_test.ts", "folio_files_test.ts"]]
+    end),
+    copy(Root, App, [{"folio_recovery_model", "src/folio_history.erl"},
+        {"folio_recovery_store", "src/folio_notes.erl"},
+        {"folio_recovery_app", "src/folio.erl"},
+        {"folio_recovery_note", "priv/views/note.mustache"},
+        {"folio_recovery_history", "priv/views/history.mustache"},
+        {"folio_recovery_delete", "priv/views/delete.mustache"},
+        {"folio_recovery_layout", "priv/views/layouts/site.mustache"},
+        {"folio_recovery_editor", "priv/views/editor.mustache"},
+        {"folio_recovery_drafts", "priv/static/drafts.js"},
+        {"folio_recovery_autosave", "priv/static/autosave.js"},
+        {"folio_recovery_css", "priv/static/site.css"},
+        {"folio_recovery_tests", "test/folio_tests.erl"}]),
+    folio_build(App, Env, Version),
+    commands(Root, "folio_migrate", App, Env),
+    development_server(App, Env, "/login", ~"Open notebook", fun(_, _, Base) ->
+        [ct:pal("~ts", [zev_tool_browser:run(Root, Script, ["-A"], Root,
+            [{"ZEV_TEST_BASE", Base}, {"FOLIO_UPGRADE", Legacy}, {"FOLIO_SHOTS", false} | Env], 120000)])
+         || Script <- ["folio_private_test.ts", "folio_together_test.ts", "folio_files_test.ts",
+                       "folio_recovery_test.ts"]]
+    end),
+    Pg = zev_tool_guide:sample(Root, "folio_ops_dependency"),
+    ok = file:write_file(Config, binary:replace(zev_tool_files:read(Config), ~"{deps, [",
+        <<"{deps, [", Pg/binary>>)),
+    copy(Root, App, [{"folio_ops_database", "src/folio_database.erl"},
+        {"folio_ops_apps", "src/folio.app.src"},
+        {"folio_ops_store", "src/folio_notes.erl"},
+        {"folio_ops_app", "src/folio.erl"},
+        {"folio_ops_writer", "src/folio_writer.erl"},
+        {"folio_ops_import", "bin/import_sqlite.py"},
+        {"folio_ops_probe", "bin/read_probe.py"},
+        {"folio_ops_tests", "test/folio_tests.erl"}]),
+    Local = [{"FOLIO_DB", "sqlite"} | Env],
+    folio_build(App, Local, Version),
+    commands(Root, "folio_migrate", App, Local),
+    development_server(App, Local, "/login", ~"Open notebook", fun(_, _, Base) ->
+        [ct:pal("~ts", [zev_tool_browser:run(Root, "folio_database_test.ts", ["-A"], Root,
+            [{"ZEV_TEST_BASE", Base}, {"FOLIO_CHECKPOINT", Step} | Local], 120000)])
+         || Step <- ["prepare", "verify"]]
+    end),
+    copy(Root, App, [{"folio_deploy_app", "src/folio.erl"},
+        {"folio_deploy_auth", "src/folio_auth.erl"},
+        {"folio_deploy_release", "src/folio_release.erl"},
+        {"folio_deploy_tests", "test/folio_release_tests.erl"},
+        {"folio_deploy_start", "bin/render"},
+        {"folio_deploy_image", "Dockerfile"},
+        {"folio_deploy_ignore", ".dockerignore"},
+        {"folio_deploy_blueprint", "render.yaml"}]),
+    folio_build(App, Local, Version),
+    development_server(App, Local, "/login", ~"Open notebook", fun(_, _, Base) ->
+        [ct:pal("~ts", [zev_tool_browser:run(Root, Script, ["-A"], Root,
+            [{"ZEV_TEST_BASE", Base}, {"FOLIO_UPGRADE", Legacy}, {"FOLIO_SHOTS", false} | Local], 120000)])
+         || Script <- ["folio_private_test.ts", "folio_share_test.ts", "folio_together_test.ts"]]
+    end),
+    commands(Root, "folio_deploy_build", App, Local),
+    ct:pal("Passed Folio chapters 1 to 14 with the local database.").
+
+folio_writer(App, Env, <<"sh bin/writer ", Name/binary>> = Line) ->
+    Command = string:lexemes(binary_to_list(Line), " "),
+    Process = zev_tool_process:start(Command, #{cwd => App, env => Env, pty => true}),
+    try
+        Password = <<"Only for testing å "/utf8, Name/binary>>,
+        [begin
+            zev_tool_process:output(Process, Prompt, 10000),
+            ok = zev_tool_process:send(Process, <<Password/binary, "\n">>)
+        end || Prompt <- [~"Password ", ~"Repeat password:"]],
+        #{status := 0, output := Output} = zev_tool_process:until(Process,
+            fun(#{status := S}) -> S =/= running end, 15000),
+        nomatch = binary:match(Output, Password),
+        contains(Output, <<"Created writer ", Name/binary>>)
+    after zev_tool_process:stop(Process) end.
+
+folio_build(App, Env, Version) ->
+    run(["bin/zev", "build"], App, Env),
+    run(["bin/zev", "test"], App, Env),
+    {ok, Config} = file:consult(filename:join(App, "rebar.config")),
+    Deps = proplists:get_value(deps, Config),
+    {mork, "1.12.3"} = lists:keyfind(mork, 1, Deps),
+    Requirement = "~> " ++ binary_to_list(Version),
+    [Requirement] = lists:usort([V || {Name, V} <- Deps, Name =/= mork]),
+    zev_tool_distribution:locked(App, Version).
+
+folio_create(App, Env, Expected, Draft) ->
+    development_server(App, Env, "/", Expected, fun(_, Client, Base) ->
+        Form = zev_tool_http:get(Client, Base ++ "/new"),
+        Fields = maps:merge(maps:from_list(zev_tool_html:fields(Form)), Draft),
+        {ok, {{_, 303, _}, Headers, _}} = zev_tool_http:post_form(Client, Base ++ "/new",
+            maps:to_list(Fields), [{"origin", Base}], []),
+        "/notes/" ++ _ = proplists:get_value("location", Headers)
+    end).
+
+folio_restart(App, Env) ->
+    Path = folio_create(App, Env, ~"Before the ferry", #{
+        ~"title" => ~"A bookmark", ~"body" => ~"Read this after restarting."}),
+    development_server(App, Env, "/", ~"A bookmark", fun(_, Client, Base) ->
+        contains(zev_tool_http:get(Client, Base ++ Path), ~"Read this after restarting.")
+    end).
+
+folio_writing(Root, App, Env) ->
+    folio_browser(Root, App, Env, "folio_write_test.ts").
+
+folio_browser(Root, App, Env, Script) ->
+    development_server(App, Env, "/", ~"New note", fun(_, _, Base) ->
+        ct:pal("~ts", [zev_tool_browser:run(Root, Script, ["-A"], Root,
+            [{"ZEV_TEST_BASE", Base}, {"FOLIO_SHOTS", false} | Env], 90000)])
+    end).
 
 bootstrap(Root, Journey, Env) ->
     %% Execute the displayed shell commands unchanged, selecting the separately
@@ -168,12 +461,15 @@ shell_example(Root, Server, Name, Expected) ->
     zev_tool_process:output(Server, ["[\r\n]", Marker, "\r?\n"], 15000).
 
 development_server(App, Env, Check) ->
+    development_server(App, Env, "/hello/Ada", ~"Hello, Ada.", Check).
+
+development_server(App, Env, Path, Expected, Check) ->
     Port = zev_tool_http:free_port(), Base = "http://127.0.0.1:" ++ integer_to_list(Port),
     Server = zev_tool_process:start(["bin/zev", "server", "--port", integer_to_list(Port), "--no-reload"],
         #{cwd => App, env => [{"APP_ORIGIN", false} | Env], pty => true}),
     Client = zev_tool_http:open(zev_learning_journey),
     try
-        zev_tool_guide:serving(Server, Client, Base, "/hello/Ada", ~"Hello, Ada."),
+        zev_tool_guide:serving(Server, Client, Base, Path, Expected),
         Result = Check(Server, Client, Base),
         zev_tool_process:quit(Server),
         Result

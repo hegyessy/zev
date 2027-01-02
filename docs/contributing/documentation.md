@@ -330,6 +330,88 @@ anchors, an extra README code block, and malformed SVG. Use
 displayed models and seed code, checks rollback and an additive SQLite upgrade,
 and verifies records after recovery and refusal of an unsafe change.
 
+Run `escript scripts/test_user_guides` to build Folio from the displayed minimal project commands.
+It runs the note test before replacing the files for the notebook, checks the
+package pins at both steps and exercises navigation with JavaScript disabled
+in `tools/browser/folio_test.ts`. Chapter 3 uses `tools/browser/folio_write_test.ts`
+for two-tab edits, validation and confirmation without scripts. Chapter 4 repeats
+the form checks on SQLite, saves a note, stops the server and opens the saved
+path on a new server. Chapter 5 checks the pinned parser and exercises the
+editor and preview at the split threshold in `tools/browser/folio_preview_test.ts`.
+Chapter 6 upgrades the same notebook, verifies the old bookmark is still listed,
+and checks pagination and history in `tools/browser/folio_search_test.ts`.
+The chapter 6 follow-up adds `tools/browser/folio_autosave_test.ts` to check
+a delayed create, another writer, text composition, validation and a lost
+request in Chromium and WebKit. To check form restoration in Firefox too,
+install the matching Playwright Firefox build. With Folio running against
+a disposable database, run the following from `tools/browser/`.
+
+```sh
+ZEV_TEST_BASE=http://127.0.0.1:4000 ZEV_TEST_BROWSERS=firefox deno test --frozen -A folio_autosave_test.ts
+```
+
+Chapter 7 runs both writer commands in a terminal against the same migrated
+database. It checks that neither password is echoed. The browser test in
+`tools/browser/folio_private_test.ts` opens the old bookmark as its owner,
+checks a separate writer without scripts, and tries autosave from an old tab
+after switching accounts. Run it only against the disposable test notebook.
+
+Chapter 8 adds Live to the generated app, repeats the session tests and uses
+`tools/browser/folio_live_test.ts` for delayed updates, composition, fallback,
+reconnection and the boundary between preview and autosave.
+
+Chapter 9 upgrades that database, repeats the private and Live tests and runs
+`tools/browser/folio_share_test.ts`. It uses separate browser profiles to check
+invitations, scoped links, role changes, an open draft, revocation and presence
+across tabs. The test expects the disposable owner and lee accounts from
+the chapter 7 exercise and removes its shared note and membership.
+
+Chapter 10 runs the earlier access and preview checks again. In
+`tools/browser/folio_together_test.ts`, two browser profiles edit a new shared
+note. Check convergence, selection, a delayed read, repeated notifications,
+composition, overlapping edits, a stale resolution, reconnect and revocation.
+The Live test counts saves separately from read-only revision checks.
+
+Chapter 11 adds two tables to the same notebook. The transfer exercise in
+`tools/browser/folio_files_test.ts` uses a disposable binary fixture a little
+over 3 MiB. It holds a part during autosave, cancels it, drops a successful
+finalization reply, compares downloaded bytes, revokes an editor during
+finalization and removes the file and note. Run with the default 8 MiB limit.
+For the separate ceiling check, start a disposable seeded instance with
+`FOLIO_FILE_MIB=32` and the journey owner. In `tools/browser`, set
+`ZEV_TEST_BASE` to its loopback URL and run
+`FOLIO_TEST_CEILING=1 deno test --frozen -A folio_files_limit_test.ts`.
+Check the complete 128-part download and rejection one byte over the limit.
+
+Chapter 12 adds the history table and reruns access, collaboration and files.
+`tools/browser/folio_recovery_test.ts` drops a committed create response,
+reopens an offline draft against changed text, races a restore with a second
+tab and checks sign-out cleanup. Use a disposable browser profile.
+
+Chapter 13 adds the released PostgreSQL adapter. The cumulative journey builds
+the displayed files on SQLite. Repeat the PostgreSQL exercise when changing
+the importer or upgrading the adapter. For this TLS exercise, use a disposable
+owner with the journey password. Run `deno test --frozen -A folio_database_test.ts`
+in `tools/browser` with `ZEV_TEST_BASE` set to the loopback URL. Set
+`FOLIO_CHECKPOINT=prepare` on SQLite, `verify` after import and `restored` on
+the isolated restore only. Verify the original again, then check certificate
+rejection, a refused second import, a late rollback, an outage and the read probe.
+
+Chapter 14 builds the displayed OTP release, including the startup and
+database readiness tests. The distribution check runs this same journey. It repeats the
+privacy, sharing and two-writer checks on the final application before
+assembling the release. It uses SQLite and does not run the PostgreSQL
+import, the Docker image or `bin/render`. Record those rehearsals separately
+in the linked chapter issues.
+Keep the paid Render exercise separate. For deployment changes, deploy an
+empty disk behind HTTPS and verify two writers, an upgrade and a restart
+with sample data. Check an absent mount fails and the health check sets
+no session cookie. Never use the journey passwords on a hosted service.
+
+Compare the displayed files with the matching
+chapter tag in the app repository when editing a chapter. Verification uses
+the local package fixture and needs no access to that repository.
+
 Run `escript scripts/test_user_guides` for the cumulative Fieldnotes chapters:
 greeting, shared layout/components, live interaction, invalid forms, a second
 generated resource, session/API writes, styles and page scripts, and a relocated
@@ -499,6 +581,32 @@ frames. Only its browser contexts ignore its one-day test certificate. OpenSSL
 and permission to open local sockets are required; no host trust-store changes
 or real account credentials are used. The canonical app and relocated release
 also check the included client asset's HEAD, ETag and gzip responses.
+
+### Folio release checks
+
+The [notebook project](https://github.com/hegyessy/zev/issues/111) exercises
+the existing packages. Ship the tutorial and the executable checks together.
+Keep the following boundaries when updating those checks.
+
+- In chapter 8 the editable textarea stays outside the Live preview. Keep the
+  numbered draft copy and HTTP fallback in Folio. A delayed preview must never
+  replace text the writer typed more recently.
+- Chapter 10 uses a notebook hint to reread a saved revision. Keep line merging
+  and the choice to review an overlap in the app. Chapter 12 also owns the
+  draft identifier, expiration and history limits.
+- Chapter 11 transfers a 3 MiB file in twelve requests and stores Base64 text.
+  Defer a binary model field until SQLite and PostgreSQL can round-trip the
+  same arbitrary bytes, including zero and invalid UTF-8, through backup and
+  restore. The app’s file limits do not change Ze’ev’s request limits.
+- Keep the single writer, disk mount, account bootstrap and rollout procedure
+  in the example. The host controls the disk and TLS. A larger pool or another
+  replica would require new concurrency tests for access changes and file counts.
+
+The original app checkpoints stay on the 0.15 series. A new app follows the
+current CLI and displayed requirements. No framework API or schema migration is
+needed for this tutorial release. Test the candidate with `escript scripts/release validate`. Separately rehearse the last chapter with disposable accounts on a
+paid service when deployment files change. Never provision a service as part
+of an automated release check.
 
 ## Supabase HTTP transport investigation
 
