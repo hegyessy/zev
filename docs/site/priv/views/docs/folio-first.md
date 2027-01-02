@@ -2,7 +2,7 @@ Build **Folio**, a notebook that starts with one note and a short reminder. By t
 
 ## Start a notebook {#start}
 
-Follow [Installation](/docs/installation) for Erlang/OTP 28, rebar3 and the Ze’ev CLI. Run `zev --version` from your projects folder. The [chapter 1 checkpoint](https://github.com/hegyessy/zev-notes/tree/chapter-01) uses Ze’ev 0.15.0. The checkpoints keep their original dependencies. If you start with a newer CLI, follow the matching version of the guide and stay with that package series throughout. To build it yourself, start in a folder that has no `folio/` directory.
+Follow [Installation](/docs/installation) for Erlang/OTP 28, rebar3 and the Ze’ev CLI. Run `zev --version` from your projects folder. The [chapter 1 checkpoint](https://github.com/hegyessy/zev-notes/tree/chapter-01) uses Ze’ev 0.15.0. The checkpoints keep their original dependencies. If you start from a checkpoint, [upgrade the app](/docs/versioning#development) to the same release as this guide before adding dependencies. If you start with a newer CLI, follow the matching version of the guide and stay with that package series throughout. To build it yourself, start in a folder that has no `folio/` directory.
 
 @snippet folio_bootstrap "Terminal · your projects folder" terminal
 
